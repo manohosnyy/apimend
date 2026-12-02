@@ -336,3 +336,94 @@ def test_call_span_covers_a_multi_line_call() -> None:
 
     assert call_span(source, line=3, column=5) == (3, 6)
     assert call_span(source, line=1, column=1) is None
+
+
+@pytest.mark.parametrize(
+    ("source", "site"),
+    [
+        pytest.param(
+            """\
+            body = {"source": tok}
+            send = lambda body: requests.post(URL, json=body)
+            """,
+            (2, 21),
+            id="lambda-parameter-shadows-outer-name",
+        ),
+        pytest.param(
+            """\
+            body = {"source": tok}
+            if body["source"].startswith("tok_"):
+                requests.post(URL, json=body)
+            """,
+            (3, 5),
+            id="later-read-of-the-old-key",
+        ),
+        pytest.param(
+            """\
+            body = {"source": tok}
+            body.update(extra)
+            requests.post(URL, json=body)
+            """,
+            (3, 1),
+            id="mutating-method-may-re-add-the-key",
+        ),
+        pytest.param(
+            """\
+            body = {"amount": 1}
+            b2 = body
+            b2["source"] = tok
+            requests.post(URL, json=body)
+            """,
+            (4, 1),
+            id="alias-sets-the-key",
+        ),
+        pytest.param(
+            """\
+            def pay():
+                body = {"amount": 1}
+                def add():
+                    body["source"] = tok
+                add()
+                requests.post(URL, json=body)
+            """,
+            (6, 5),
+            id="nested-function-sets-the-key",
+        ),
+        pytest.param(
+            """\
+            body = {"amount": 1}
+            add_source(body, tok)
+            requests.post(URL, json=body)
+            """,
+            (3, 1),
+            id="helper-sets-the-key",
+        ),
+    ],
+)
+def test_unresolved_when_the_name_escapes_or_is_read(source: str, site: tuple[int, int]) -> None:
+    out, statuses = _rename(source, [site])
+
+    assert statuses == ["unresolved"]
+    assert out == dedent(source)
+
+
+def test_call_in_a_class_body_uses_the_class_binding() -> None:
+    out, statuses = _rename(
+        """\
+        body = {"source": 1}
+        class C:
+            body = {"source": 2}
+            r = requests.post(URL, json=body)
+        """,
+        [(4, 9)],
+    )
+
+    assert statuses == ["applied"]
+    assert out == dedent(
+        """\
+        body = {"source": 1}
+        class C:
+            body = {"payment_method": 2}
+            r = requests.post(URL, json=body)
+        """
+    )

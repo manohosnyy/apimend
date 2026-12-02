@@ -234,9 +234,47 @@ class _RenameAnalysis:
         current = node
         while not isinstance(current, cst.Module):
             current = self._parents[current]
-            if isinstance(current, cst.FunctionDef):
+            if isinstance(current, _SCOPE_NODES):
                 return current
         return current
+
+    def _is_reference(self, node: cst.Name) -> bool:
+        """A use of a variable, not an attribute name (`x.body`) or keyword (`body=`)."""
+        parent = self._parents[node]
+        if isinstance(parent, cst.Attribute) and parent.attr is node:
+            return False
+        return not (isinstance(parent, cst.Arg) and parent.keyword is node)
+
+    def _check_uses(self, name: str, call: cst.Call, nodes: list[cst.CSTNode]) -> None:
+        """The dict may only be read where we can see it: passed to this call, or
+        indexed by keys other than the renamed ones. Any other use (passed to a
+        helper, aliased, a method call, used from a nested scope) could read or
+        re-add the old key, so the site is left for a human."""
+        passed = {id(arg.value) for arg in call.args}
+        keys = {self._from_key, self._to_key}
+        for node in nodes:
+            if isinstance(node, _SCOPE_NODES) and any(
+                isinstance(inner, cst.Name) and inner.value == name and self._is_reference(inner)
+                for inner in _descendants(node)
+            ):
+                raise _Outcome("unresolved", f"`{name}` is used in a nested scope")
+            if not (
+                isinstance(node, cst.Name)
+                and node.value == name
+                and self._is_reference(node)
+                and self._contexts.get(node) == ExpressionContext.LOAD
+                and id(node) not in passed
+            ):
+                continue
+            parent = self._parents[node]
+            if isinstance(parent, cst.Subscript) and parent.value is node:
+                if self._contexts.get(parent) in (ExpressionContext.STORE, ExpressionContext.DEL):
+                    continue  # renamed or flagged by _subscript_stores
+                key = _subscript_key(parent)
+                if key is not None and key.evaluated_value not in keys:
+                    continue
+                raise _Outcome("unresolved", f"`{name}` is read by key elsewhere")
+            raise _Outcome("unresolved", f"`{name}` is used elsewhere; it may be read or changed")
 
     def _in_scope(self, scope: cst.CSTNode) -> list[cst.CSTNode]:
         """Every node in `scope`, not descending into nested functions/classes/lambdas."""
@@ -255,6 +293,8 @@ class _RenameAnalysis:
 
     def _name(self, name: str, call: cst.Call, edits: _Edits) -> SiteStatus:
         scope = self._scope_of(call)
+        if isinstance(scope, cst.Lambda):
+            raise _Outcome("unresolved", f"`{name}` is used inside a lambda")
         if isinstance(scope, cst.FunctionDef) and any(
             p.name.value == name for p in _params(scope.params)
         ):
@@ -278,6 +318,7 @@ class _RenameAnalysis:
         value = self._bound_value(target)
         if value is None or not self._is_mapping(value) or self._start(target) > self._start(call):
             raise _Outcome("unresolved", f"`{name}` is not bound to a dict literal before the call")
+        self._check_uses(name, call, nodes)
         extra = self._subscript_stores(name, nodes, edits)
         status = self._mapping(value, edits, extra_keys=extra == "unknown")
         return "applied" if extra == "applied" else status
@@ -321,6 +362,16 @@ class _RenameAnalysis:
                 edits.nodes[id(key)] = _renamed_string(key, self._to_key)
                 result = "applied"
         return result
+
+
+def _descendants(node: cst.CSTNode) -> list[cst.CSTNode]:
+    found: list[cst.CSTNode] = []
+    stack = list(node.children)
+    while stack:
+        current = stack.pop()
+        found.append(current)
+        stack.extend(current.children)
+    return found
 
 
 def _params(params: cst.Parameters) -> list[cst.Param]:

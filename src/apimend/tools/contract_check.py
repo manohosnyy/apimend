@@ -25,6 +25,7 @@ from openapi_core.datatypes import RequestParameters
 from pydantic import BaseModel, ConfigDict, ValidationError
 from werkzeug.datastructures import Headers, ImmutableMultiDict
 
+from apimend.errors import ToolError
 from apimend.models import CheckResult, ContractViolation, OperationRef
 from apimend.tools.checks import TEST_TIMEOUT, run_tests
 from apimend.tools.http_resolver import match_path, strip_server
@@ -132,10 +133,27 @@ def _message(error: BaseException) -> str:
     return prefix + str(error)
 
 
+def _reject_external_refs(doc: Mapping[str, Any]) -> None:
+    """Only in-document `$ref`s (`#/...`) are allowed: resolving any other would make
+    openapi-core read local files or fetch URLs named by a possibly untrusted spec."""
+    stack: list[object] = [doc]
+    while stack:
+        node = stack.pop()
+        if isinstance(node, Mapping):
+            mapping = cast(Mapping[str, object], node)
+            ref = mapping.get("$ref")
+            if isinstance(ref, str) and not ref.startswith("#"):
+                raise ToolError(f"OpenAPI spec uses an external $ref ({ref!r}); not supported")
+            stack.extend(mapping.values())
+        elif isinstance(node, list):
+            stack.extend(cast(list[object], node))
+
+
 def validate_requests(
     recordings: Sequence[RecordedRequest], spec: Mapping[str, Any]
 ) -> ContractResult:
     """Validate the recordings that target one of the spec's servers."""
+    _reject_external_refs(spec)
     index = SpecIndex.from_document(spec)
     openapi = OpenAPI.from_dict(dict(spec))
     checked = skipped = 0

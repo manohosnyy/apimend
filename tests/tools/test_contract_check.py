@@ -8,6 +8,7 @@ from typing import Any
 
 import pytest
 
+from apimend.errors import ToolError
 from apimend.models import OperationRef
 from apimend.tools.contract_check import RecordedRequest, read_recordings, validate_requests
 
@@ -148,3 +149,14 @@ def test_read_recordings_counts_errors_and_tolerates_missing_file(tmp_path: Path
 
     assert [r.url for r in recordings] == [f"{API}/v1/charges"]
     assert errors == 2
+
+
+@pytest.mark.parametrize(
+    "ref", ["http://169.254.169.254/latest/meta-data", "file:///etc/passwd", "other.json#/x"]
+)
+def test_external_refs_are_rejected_before_any_resolution(spec: dict[str, Any], ref: str) -> None:
+    hostile = json.loads(json.dumps(spec))
+    hostile["components"]["schemas"]["CreateChargeRequest"] = {"$ref": ref}
+
+    with pytest.raises(ToolError, match=r"external \$ref"):
+        validate_requests([_post({"amount": 1})], hostile)

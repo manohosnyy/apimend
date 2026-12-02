@@ -12,6 +12,7 @@ from typing import Protocol
 
 from apimend.models import (
     ChangeEvent,
+    Delivery,
     ImpactReport,
     MigrationPlan,
     Patch,
@@ -44,6 +45,12 @@ class Verifier(Protocol):
     """Judges a `Patch` on its own: it never sees how the Fixer reasoned."""
 
     async def verify(self, patch: Patch, state: RunState) -> VerificationReport: ...
+
+
+class Liaison(Protocol):
+    """Writes the PRs and issues for `state.decisions`. It never opens them itself."""
+
+    async def compose(self, state: RunState) -> list[Delivery]: ...
 
 
 class Orchestrator(Protocol):

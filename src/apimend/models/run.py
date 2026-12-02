@@ -9,6 +9,7 @@ from uuid import uuid4
 from pydantic import BaseModel, ConfigDict, Field
 
 from apimend.models.change import ChangeEvent
+from apimend.models.delivery import Decision, Delivery
 from apimend.models.fix import Patch
 from apimend.models.impact import ImpactReport
 from apimend.models.plan import MigrationPlan
@@ -24,6 +25,7 @@ class Stage(StrEnum):
     PLANNED = "planned"
     FIXED = "fixed"
     VERIFIED = "verified"
+    ROUTED = "routed"
 
 
 def _new_run_id() -> str:
@@ -42,6 +44,8 @@ class RunState(BaseModel):
     plans: list[MigrationPlan] = Field(default_factory=list[MigrationPlan])
     patch: Patch | None = None
     verification: VerificationReport | None = None
+    decisions: list[Decision] = Field(default_factory=list[Decision])
+    deliveries: list[Delivery] = Field(default_factory=list[Delivery])
 
     @property
     def source_dir(self) -> Path:

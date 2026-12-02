@@ -1,0 +1,134 @@
+"""Liaison: writes what a reviewer needs to see, for each change the policy routed.
+
+`StaticLiaison` is the templated version (S3, no LLM). Changes routed to `draft_pr` or
+`pr` share one pull request (draft unless every one of them is `pr`); changes routed
+to `issue` share one issue; `skip` and `report` produce nothing (the run's summary
+covers them). Every body ends with the hidden metadata block that dedup reads back.
+It returns `Delivery` models only: opening them is the orchestrator's job.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Sequence
+from typing import Literal
+
+from apimend.models import (
+    ChangeEvent,
+    Decision,
+    Delivery,
+    PRMeta,
+    RunState,
+    SiteOutcome,
+    VerificationReport,
+)
+from apimend.tools.github import render_meta
+
+_NEVER_MERGES = "apimend never merges: a human reviews and merges this change."
+
+
+def _cell(text: str) -> str:
+    return text.replace("|", "\\|").replace("\r", " ").replace("\n", " ")
+
+
+def _change_section(state: RunState, event: ChangeEvent, decision: Decision) -> list[str]:
+    impact = next((r for r in state.impacts if r.change_id == event.change_id), None)
+    outcomes: dict[tuple[str, int, int], SiteOutcome] = {}
+    if state.patch is not None:
+        outcomes = {
+            (o.file, o.line, o.column): o
+            for o in state.patch.outcomes
+            if o.change_id == event.change_id
+        }
+    meta = f"**Operation:** `{event.operation}` · **Fixability:** `{event.fixability}`"
+    if event.sunset_at:
+        meta += f" · **Sunset:** {event.sunset_at.isoformat()}"
+    lines = [f"### `{event.change_id}`", "", event.summary.strip(), "", meta, ""]
+    lines += [f"**Routing:** {'; '.join(decision.reasons)}", ""]
+    if event.guidance:
+        lines += [f"> {_cell(event.guidance.strip())}", ""]
+    if event.evidence:
+        lines += ["**Evidence**", "", *(f"- {url}" for url in event.evidence), ""]
+    lines += ["| Call site | Client | Status | Detail |", "|---|---|---|---|"]
+    for site in impact.call_sites if impact else []:
+        outcome = outcomes.get((site.file, site.line, site.column))
+        status = outcome.status if outcome else "not changed"
+        detail = _cell(outcome.detail) if outcome else ""
+        lines.append(
+            f"| {_cell(site.file)}:{site.line}:{site.column} | {site.client} | {status} "
+            f"| {detail} |"
+        )
+    return [*lines, ""]
+
+
+def _verification_section(report: VerificationReport | None) -> list[str]:
+    if report is None:
+        return ["## Verification", "", "No fix was applied, so nothing was verified.", ""]
+    lines = ["## Verification", "", "| Check | Status | Summary |", "|---|---|---|"]
+    lines += [f"| {c.name} | {c.status} | {_cell(c.summary)} |" for c in report.checks]
+    lines.append("")
+    if report.contract_violations:
+        lines += ["**Contract violations**", ""]
+        lines += [
+            f"- `{v.method} {_cell(v.path)}`: {_cell(v.message)}"
+            for v in report.contract_violations
+        ]
+        lines.append("")
+    return lines
+
+
+class StaticLiaison:
+    async def compose(self, state: RunState) -> list[Delivery]:
+        events = {e.change_id: e for e in state.events}
+        to_pr = [d for d in state.decisions if d.action in ("draft_pr", "pr")]
+        to_issue = [d for d in state.decisions if d.action == "issue"]
+        deliveries: list[Delivery] = []
+        if to_pr:
+            draft = any(d.action == "draft_pr" for d in to_pr)
+            deliveries.append(
+                self._delivery(state, events, to_pr, kind="pull_request", draft=draft)
+            )
+        if to_issue:
+            deliveries.append(self._delivery(state, events, to_issue, kind="issue", draft=False))
+        return deliveries
+
+    def _delivery(
+        self,
+        state: RunState,
+        events: dict[str, ChangeEvent],
+        decisions: Sequence[Decision],
+        *,
+        kind: Literal["pull_request", "issue"],
+        draft: bool,
+    ) -> Delivery:
+        first = events[decisions[0].change_id]
+        ids = [d.change_id for d in decisions]
+        n = len(ids)
+        noun = "change" if n == 1 else "changes"
+        if kind == "pull_request":
+            title = f"fix({first.provider}): migrate to API {first.to_version}"
+            intro = (
+                f"Migrates {n} {noun} from {first.provider} API {first.from_version} to "
+                f"{first.to_version}. The fix was verified against the {first.to_version} "
+                "spec, not just the repo's tests."
+            )
+            action = "draft_pr" if draft else "pr"
+        else:
+            title = f"{first.provider} API {first.to_version}: action needed"
+            intro = (
+                f"{n} {noun} in {first.provider} API {first.to_version} affect this repo "
+                "and could not be fixed and verified automatically."
+            )
+            action = "issue"
+        lines = [intro, "", "## Changes", ""]
+        for decision in decisions:
+            lines += _change_section(state, events[decision.change_id], decision)
+        lines += _verification_section(state.verification)
+        meta = PRMeta(release=first.release, run_id=state.run_id, action=action, change_ids=ids)
+        lines += ["---", "", _NEVER_MERGES, "", render_meta(meta)]
+        return Delivery(
+            kind=kind,
+            draft=draft,
+            title=title,
+            body="\n".join(lines) + "\n",
+            change_ids=ids,
+        )

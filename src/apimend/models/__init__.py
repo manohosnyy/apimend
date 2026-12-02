@@ -11,7 +11,7 @@ from apimend.models.change import (
     Severity,
     TransformSpec,
 )
-from apimend.models.delivery import Action, Autonomy, Decision
+from apimend.models.delivery import Action, Autonomy, Decision, Delivery
 from apimend.models.fix import Patch, SiteOutcome, SiteStatus
 from apimend.models.impact import CallSite, ImpactReport
 from apimend.models.memory import PRMeta, TrackedItem
@@ -36,6 +36,7 @@ __all__ = [
     "CheckStatus",
     "ContractViolation",
     "Decision",
+    "Delivery",
     "FixStrategy",
     "Fixability",
     "ImpactReport",

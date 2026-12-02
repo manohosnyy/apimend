@@ -20,3 +20,15 @@ class Decision(BaseModel):
     change_id: str
     action: Action
     reasons: list[str] = Field(default_factory=list[str])
+
+
+class Delivery(BaseModel):
+    """A PR or issue the Liaison wrote. The orchestrator opens it; agents never do."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    kind: Literal["pull_request", "issue"]
+    draft: bool = False
+    title: str
+    body: str
+    change_ids: list[str] = Field(min_length=1)

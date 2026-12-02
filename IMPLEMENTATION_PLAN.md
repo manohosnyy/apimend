@@ -16,7 +16,7 @@ Design references: `docs/design-doc.md`, `docs/manifest-spec.md`. Rules for work
 - Keep each PR to one task within a slice where possible.
 
 ### Global Definition of Done (every slice)
-- [x] `ruff check`, `ruff format --check`, `pyright` (strict) and `pytest` pass in CI.
+- [ ] `ruff check`, `ruff format --check`, `pyright` (strict) and `pytest` pass in CI.
 - [ ] Unit tests make no network or real model calls.
 - [ ] New behavior has fixture-based tests; new transforms have before/after tests.
 - [ ] Hard rules in `CLAUDE.md` still hold (no LLM in `tools/`, agents use tools only, secrets untouched).

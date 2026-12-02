@@ -230,3 +230,42 @@ def test_secret_config_patterns_ignore_case(path: str) -> None:
     [violation] = find_violations(_diff(path, ["A=1"], ["A=2"]))
 
     assert violation.rule == "secret_config_touched"
+
+
+def test_quoted_non_ascii_paths_are_decoded() -> None:
+    quoted_a, quoted_b = '"a/d\\303\\274/server.pem"', '"b/d\\303\\274/server.pem"'
+    diff = (
+        f"diff --git {quoted_a} {quoted_b}\n--- {quoted_a}\n+++ {quoted_b}\n@@ -1 +1 @@\n-A\n+B\n"
+    )
+
+    [violation] = find_violations(diff)
+
+    assert (violation.file, violation.rule) == ("dü/server.pem", "secret_config_touched")
+
+
+def test_unparseable_diff_git_line_fails_closed() -> None:
+    diff = 'diff --git "a/unterminated b/x\n'
+
+    assert [v.rule for v in find_violations(diff)] == ["uninspectable_change"]
+
+
+def test_workflow_directory_match_ignores_case() -> None:
+    diff = _diff(".GitHub/Workflows/ci.yml", ["  T: ${{ secrets.A }}"], ["  T: ${{ secrets.A }}"])
+
+    assert "secret_config_touched" in {v.rule for v in find_violations(diff)}
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "key = os.environ.get('API_KEY' + suffix)",
+        "key = os.getenv('API_' + 'KEY')",
+        "key = os.environb[b'API_KEY']",
+        "key = os.getenvb(b'API_KEY')",
+    ],
+)
+def test_partially_literal_env_access_is_non_literal(line: str) -> None:
+    [violation] = find_violations(_diff("app.py", [], [line]))
+
+    assert violation.rule == "secret_reference_changed"
+    assert "non-literal" in violation.detail

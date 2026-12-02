@@ -48,8 +48,8 @@ SECRET_CONFIG_PATTERNS = (
 )
 _REFERENCE = re.compile(
     r"""environ\s*\[\s*['"](?P<a>[^'"]+)['"]\s*\]"""
-    r"""|environ\.get\(\s*['"](?P<b>[^'"]+)['"]"""
-    r"""|getenv\(\s*['"](?P<c>[^'"]+)['"]"""
+    r"""|environ\.get\(\s*['"](?P<b>[^'"]+)['"]\s*[,)]"""
+    r"""|getenv\(\s*['"](?P<c>[^'"]+)['"]\s*[,)]"""
     r"""|\bsecrets\.(?P<d>[A-Za-z_][A-Za-z0-9_]*)"""
 )
 _CREDENTIALS: tuple[tuple[str, re.Pattern[str]], ...] = tuple(
@@ -71,10 +71,11 @@ _CREDENTIALS: tuple[tuple[str, re.Pattern[str]], ...] = tuple(
 )
 
 
-_ENV_ACCESS = re.compile(r"\b(?:environ|getenv)\b")
+_ENV_ACCESS = re.compile(r"\b(?:environb?|getenvb?)\b")
 _NON_LITERAL = "<non-literal environment access>"
 _HUNK = re.compile(r"@@ -\d+(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
-_DIFF_GIT = re.compile(r"diff --git a/(.*) b/(.*)$")
+_DIFF_GIT = re.compile(r"a/(.*) b/(.*)$")
+_C_ESCAPES = {"a": 7, "b": 8, "t": 9, "n": 10, "v": 11, "f": 12, "r": 13, '"': 34, "\\": 92}
 
 
 class SecretViolation(BaseModel):
@@ -102,11 +103,64 @@ class _FileDiff:
             self.paths.append(path)
 
 
+class _Unparseable(Exception):
+    pass
+
+
+def _read_quoted(text: str) -> tuple[str, str]:
+    """Decode git's C-quoted path at the start of `text`; return (path, rest)."""
+    raw = bytearray()
+    i = 1
+    while i < len(text):
+        char = text[i]
+        if char == '"':
+            return raw.decode("utf-8", errors="replace"), text[i + 1 :]
+        if char != "\\":
+            raw += char.encode("utf-8")
+            i += 1
+            continue
+        escape = text[i + 1 : i + 2]
+        if escape in _C_ESCAPES:
+            raw.append(_C_ESCAPES[escape])
+            i += 2
+        elif re.fullmatch(r"[0-7]{3}", text[i + 1 : i + 4]):
+            raw.append(int(text[i + 1 : i + 4], 8))
+            i += 4
+        else:
+            raise _Unparseable(text)
+    raise _Unparseable(text)
+
+
+def _path_token(text: str) -> str:
+    """A `---` / `+++` / `rename` path: C-quoted, or plain up to a tab."""
+    if text.startswith('"'):
+        return _read_quoted(text)[0]
+    return text.split("\t", 1)[0]
+
+
 def _strip_prefix(path: str) -> str | None:
-    path = path.split("\t", 1)[0]
     if path == "/dev/null":
         return None
     return path[2:] if path.startswith(("a/", "b/")) else path
+
+
+def _diff_git_paths(rest: str) -> tuple[str, str]:
+    """The two paths of `diff --git <a> <b>`, quoted or not."""
+    if '"' not in rest:
+        match = _DIFF_GIT.match(rest)
+        if match is None:
+            raise _Unparseable(rest)
+        return match.group(1), match.group(2)
+    if rest.startswith('"'):
+        first, rest = _read_quoted(rest)
+        rest = rest.removeprefix(" ")
+    else:
+        first, _, rest = rest.partition(' "')
+        rest = '"' + rest
+    second = _read_quoted(rest)[0] if rest.startswith('"') else rest
+    if not first.startswith("a/") or not second.startswith("b/"):
+        raise _Unparseable(rest)
+    return first[2:], second[2:]
 
 
 class _Parser:
@@ -130,8 +184,11 @@ class _Parser:
     def feed(self, line: str) -> None:
         if self._old > 0 or self._new > 0:
             self._hunk_line(line)
-        else:
+            return
+        try:
             self._header_line(line)
+        except _Unparseable:
+            self._current().uninspectable = "unparseable diff header"
 
     def finish(self) -> list[_FileDiff]:
         if (self._old > 0 or self._new > 0) and self._file is not None:
@@ -161,19 +218,20 @@ class _Parser:
             self._old = self._new = 0
 
     def _header_line(self, line: str) -> None:
-        if match := _DIFF_GIT.match(line):
+        if line.startswith("diff --git "):
             file = self._start_file()
-            file.add_path(match.group(1))
-            file.add_path(match.group(2))
+            old, new = _diff_git_paths(line[len("diff --git ") :])
+            file.add_path(old)
+            file.add_path(new)
         elif line.startswith("--- "):
             # Reuse the file a `diff --git` line opened; a plain diff starts a new one.
             current = self._file
             file = current if current is not None and not current.hunks else self._start_file()
-            file.add_path(_strip_prefix(line[4:]))
+            file.add_path(_strip_prefix(_path_token(line[4:])))
         elif line.startswith("+++ "):
-            self._current().add_path(_strip_prefix(line[4:]))
+            self._current().add_path(_strip_prefix(_path_token(line[4:])))
         elif line.startswith(("rename from ", "rename to ", "copy from ", "copy to ")):
-            self._current().add_path(line.split(" ", 2)[2])
+            self._current().add_path(_path_token(line.split(" ", 2)[2]))
         elif line.startswith(("Binary files ", "GIT binary patch")):
             self._current().uninspectable = "binary change"
         elif line.startswith("@@"):
@@ -217,7 +275,7 @@ def _secret_config_path(file: _FileDiff) -> str | None:
         path = PurePosixPath(name)
         if any(fnmatchcase(path.name.lower(), p) for p in SECRET_CONFIG_PATTERNS):
             return name
-        in_workflows = path.parts[:2] == (".github", "workflows")
+        in_workflows = tuple(p.lower() for p in path.parts[:2]) == (".github", "workflows")
         if in_workflows and any("secrets." in text for text in changed):
             return name
     return None

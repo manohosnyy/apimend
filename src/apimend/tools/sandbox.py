@@ -1,0 +1,200 @@
+"""The only place apimend shells out: isolated subprocesses and git worktrees.
+
+Commands never go through a shell, run in their own process group (killed whole on
+timeout), and see only an allowlisted environment, so apimend's own credentials
+(`GITHUB_TOKEN`, model keys) never reach the consumer code being tested.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import os
+import shutil
+import signal
+import tempfile
+from collections.abc import AsyncGenerator, Mapping, Sequence
+from contextlib import asynccontextmanager, suppress
+from dataclasses import dataclass
+from pathlib import Path
+
+from pydantic import BaseModel, ConfigDict
+
+from apimend.errors import SandboxError
+from apimend.log import get_logger
+
+_log = get_logger("apimend.tools.sandbox")
+
+ENV_ALLOWLIST = (
+    "PATH",
+    "HOME",
+    "LANG",
+    "LC_ALL",
+    "LC_CTYPE",
+    "TMPDIR",
+    "TEMP",
+    "TMP",
+    "SYSTEMROOT",
+    "USERPROFILE",
+)
+MAX_OUTPUT_BYTES = 1_048_576  # keep the last 1 MiB of each stream
+DEFAULT_TIMEOUT = 60.0
+_CHUNK = 65_536
+_BOT_IDENTITY = ("-c", "user.name=apimend", "-c", "user.email=apimend@localhost")
+
+
+class CommandResult(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    argv: tuple[str, ...]
+    returncode: int
+    stdout: str
+    stderr: str
+
+
+def _child_env(extra: Mapping[str, str] | None) -> dict[str, str]:
+    env = {k: v for k, v in os.environ.items() if k in ENV_ALLOWLIST}
+    env.update(extra or {})
+    return env
+
+
+async def _tail(stream: asyncio.StreamReader | None) -> str:
+    if stream is None:
+        return ""
+    buf = bytearray()
+    while chunk := await stream.read(_CHUNK):
+        buf += chunk
+        if len(buf) > MAX_OUTPUT_BYTES:
+            del buf[: len(buf) - MAX_OUTPUT_BYTES]
+    return buf.decode("utf-8", errors="replace")
+
+
+def _kill_group(proc: asyncio.subprocess.Process) -> None:
+    with suppress(ProcessLookupError, PermissionError):
+        os.killpg(proc.pid, signal.SIGKILL)
+
+
+async def run_command(
+    argv: Sequence[str],
+    *,
+    cwd: Path,
+    timeout: float = DEFAULT_TIMEOUT,
+    env: Mapping[str, str] | None = None,
+) -> CommandResult:
+    """Run `argv` (no shell). A non-zero exit is returned; a timeout or a missing
+    executable raises `SandboxError`."""
+    args = tuple(argv)
+    try:
+        proc = await asyncio.create_subprocess_exec(
+            *args,
+            cwd=cwd,
+            env=_child_env(env),
+            stdin=asyncio.subprocess.DEVNULL,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+            start_new_session=True,
+        )
+    except FileNotFoundError as exc:
+        raise SandboxError(f"executable not found: {args[0]}") from exc
+    except OSError as exc:
+        raise SandboxError(f"cannot start {args[0]}: {exc}") from exc
+
+    async def collect() -> tuple[str, str, int]:
+        out, err = await asyncio.gather(_tail(proc.stdout), _tail(proc.stderr))
+        return out, err, await proc.wait()
+
+    try:
+        stdout, stderr, code = await asyncio.wait_for(collect(), timeout)
+    except TimeoutError as exc:
+        _kill_group(proc)
+        await proc.wait()
+        _log.warning("sandbox.timeout", executable=args[0], timeout=timeout)
+        raise SandboxError(f"{args[0]} timed out after {timeout:.0f}s") from exc
+    finally:
+        # The direct child exited; descendants it left behind must not outlive the run.
+        _kill_group(proc)
+    return CommandResult(argv=args, returncode=code, stdout=stdout, stderr=stderr)
+
+
+async def run_git(args: Sequence[str], *, cwd: Path, timeout: float = DEFAULT_TIMEOUT) -> str:
+    """Run git; raise `SandboxError` with git's stderr on failure. Returns stdout."""
+    result = await run_command(["git", *args], cwd=cwd, timeout=timeout)
+    if result.returncode != 0:
+        raise SandboxError(f"git {args[0]} failed: {result.stderr.strip()}")
+    return result.stdout
+
+
+@dataclass(frozen=True)
+class Worktree:
+    git_root: Path  # top level of the user's repository
+    root: Path  # top level of the worktree
+    repo_dir: Path  # the scanned repo inside the worktree (may be a subdirectory)
+    base_commit: str
+
+
+async def create_worktree(repo: Path) -> Worktree:
+    """A detached worktree of `repo`'s HEAD in a fresh temp dir."""
+    repo = repo.resolve()
+    probe = await run_command(["git", "rev-parse", "--show-toplevel"], cwd=repo)
+    if probe.returncode != 0:
+        raise SandboxError(f"{repo} is not inside a git repository")
+    git_root = Path(probe.stdout.strip()).resolve()
+    base = (await run_git(["rev-parse", "HEAD"], cwd=git_root)).strip()
+    root = Path(tempfile.mkdtemp(prefix="apimend-")).resolve() / "worktree"
+    try:
+        await run_git(["worktree", "add", "--quiet", "--detach", str(root), "HEAD"], cwd=git_root)
+    except SandboxError:
+        shutil.rmtree(root.parent, ignore_errors=True)
+        raise
+    _log.info("sandbox.worktree_created", base_commit=base)
+    return Worktree(
+        git_root=git_root,
+        root=root,
+        repo_dir=root / repo.relative_to(git_root),
+        base_commit=base,
+    )
+
+
+async def remove_worktree(wt: Worktree) -> None:
+    try:
+        await run_git(["worktree", "remove", "--force", str(wt.root)], cwd=wt.git_root)
+    finally:
+        shutil.rmtree(wt.root.parent, ignore_errors=True)
+        with suppress(SandboxError):
+            await run_git(["worktree", "prune"], cwd=wt.git_root)
+
+
+@asynccontextmanager
+async def worktree(repo: Path) -> AsyncGenerator[Worktree, None]:
+    wt = await create_worktree(repo)
+    try:
+        yield wt
+    finally:
+        await remove_worktree(wt)
+
+
+async def diff(repo_dir: Path) -> str:
+    """Unified diff of uncommitted changes, paths relative to `repo_dir`."""
+    return await run_git(["diff", "--no-color", "--no-ext-diff", "--relative"], cwd=repo_dir)
+
+
+async def changed_files(repo_dir: Path) -> list[str]:
+    out = await run_git(["diff", "--name-only", "--relative"], cwd=repo_dir)
+    return sorted(line for line in out.splitlines() if line)
+
+
+async def commit_branch(wt: Worktree, *, branch: str, files: Sequence[str], message: str) -> str:
+    """Commit exactly `files` (relative to `repo_dir`) on a new local branch; return its sha."""
+    check = await run_command(["git", "check-ref-format", "--branch", branch], cwd=wt.root)
+    if check.returncode != 0:
+        raise SandboxError(f"invalid branch name: {branch!r}")
+    exists = await run_command(
+        ["git", "rev-parse", "--verify", "--quiet", f"refs/heads/{branch}"], cwd=wt.root
+    )
+    if exists.returncode == 0:
+        raise SandboxError(f"branch {branch} already exists; delete it or choose another name")
+    await run_git(["switch", "--quiet", "-c", branch], cwd=wt.root)
+    await run_git(["add", "--", *files], cwd=wt.repo_dir)
+    await run_git([*_BOT_IDENTITY, "commit", "--quiet", "-m", message], cwd=wt.root)
+    sha = (await run_git(["rev-parse", "HEAD"], cwd=wt.root)).strip()
+    _log.info("sandbox.branch_committed", branch=branch, files=len(files))
+    return sha

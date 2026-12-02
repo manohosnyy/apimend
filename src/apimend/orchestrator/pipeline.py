@@ -190,7 +190,11 @@ async def fix(
             )
             try:
                 commit = await sandbox.commit_branch(
-                    wt, branch=branch_name, files=patch.files, message=message
+                    wt,
+                    branch=branch_name,
+                    files=patch.files,
+                    expected_diff=patch.diff,
+                    message=message,
                 )
             except SandboxError as exc:
                 # Keep the verified result: the report still says what was checked.

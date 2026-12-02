@@ -173,9 +173,21 @@ async def worktree(repo: Path) -> AsyncGenerator[Worktree, None]:
         await remove_worktree(wt)
 
 
+# Fixed prefixes and no textconv: the output must not depend on the user's git config,
+# so the working-tree diff and the staged diff of the same change compare equal.
+_DIFF_OPTIONS = (
+    "--no-color",
+    "--no-ext-diff",
+    "--no-textconv",
+    "--src-prefix=a/",
+    "--dst-prefix=b/",
+    "--relative",
+)
+
+
 async def diff(repo_dir: Path) -> str:
     """Unified diff of uncommitted changes, paths relative to `repo_dir`."""
-    return await run_git(["diff", "--no-color", "--no-ext-diff", "--relative"], cwd=repo_dir)
+    return await run_git(["diff", *_DIFF_OPTIONS], cwd=repo_dir)
 
 
 async def changed_files(repo_dir: Path) -> list[str]:
@@ -201,8 +213,15 @@ async def check_new_branch(repo: Path, branch: str) -> None:
     await _check_branch(git_root, branch)
 
 
-async def commit_branch(wt: Worktree, *, branch: str, files: Sequence[str], message: str) -> str:
+async def commit_branch(
+    wt: Worktree, *, branch: str, files: Sequence[str], expected_diff: str, message: str
+) -> str:
     """Commit exactly `files` (relative to `repo_dir`) on a new local branch; return its sha.
+
+    The staged change must equal `expected_diff` (the verified `diff()` output): the
+    repo's tests ran in this worktree and could have changed the files since, and the
+    commit must hold what was verified and passed the secret guard, nothing else.
+    Paths are literal, so a file name is never read as pathspec magic.
 
     The commit is made on the detached worktree HEAD and the branch is created only
     afterwards, atomically (`update-ref` with an empty old value refuses an existing
@@ -211,7 +230,11 @@ async def commit_branch(wt: Worktree, *, branch: str, files: Sequence[str], mess
     agents the sandbox does not pass through. The user reviews the branch anyway.
     """
     await _check_branch(wt.root, branch)
-    await run_git(["add", "--", *files], cwd=wt.repo_dir)
+    await run_git(["--literal-pathspecs", "add", "--", *files], cwd=wt.repo_dir)
+    staged = await run_git(["diff", "--cached", *_DIFF_OPTIONS], cwd=wt.repo_dir)
+    if staged != expected_diff:
+        await run_git(["reset", "--quiet"], cwd=wt.root)
+        raise SandboxError("the fixed files changed after verification; nothing was committed")
     await run_git(
         [
             *_BOT_IDENTITY,

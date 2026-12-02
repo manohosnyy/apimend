@@ -61,7 +61,7 @@ markers = [
 [tool.ruff]
 line-length = 100
 target-version = "py311"
-src = ["src", "examples/sample-repo"]
+src = ["src", "examples/sample-repo", "examples/sample-repo-wrapped"]
 extend-exclude = [".superpowers"]
 
 [tool.ruff.lint]

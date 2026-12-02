@@ -103,6 +103,8 @@ apimend/
 ├── src/apimend/
 │   ├── cli.py                  # `apimend scan | fix | run`
 │   ├── config.py               # loads + validates .apimend.yml
+│   ├── errors.py               # exception hierarchy (ApimendError and subclasses)
+│   ├── log.py                  # structlog setup; redacts headers, bodies, tokens
 │   ├── models/                 # shared typed state — depends on nothing else
 │   │   ├── change.py           # ChangeEvent
 │   │   ├── impact.py           # ImpactReport, CallSite
@@ -238,5 +240,6 @@ Problem: every GitHub Action run starts on a fresh machine, but agents must reme
 | Name | **apimend** (PyPI name free as of 2026-12-02; CLI `apimend`, config `.apimend.yml`) | — |
 | Registry-defined kinds | v1 list + governance | Manifest spec §10 |
 | Auth changes | `change_auth_header` transform + secret-safety policy | Manifest spec §11 |
+| pydantic-ai distribution | `pydantic-ai-slim`; provider extras added per need, so installs don't pull every provider SDK | §5, §6 |
 
 New questions go here as they arise.

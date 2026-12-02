@@ -48,6 +48,7 @@ version = "0.1.0.dev0"
 source = { editable = "." }
 dependencies = [
     { name = "ast-grep-py" },
+    { name = "httpx" },
     { name = "libcst" },
     { name = "openapi-core" },
     { name = "pydantic" },
@@ -59,7 +60,6 @@ dependencies = [
 
 [package.dev-dependencies]
 dev = [
-    { name = "httpx" },
     { name = "openapi-spec-validator" },
     { name = "pyright" },
     { name = "pytest" },
@@ -72,6 +72,7 @@ dev = [
 [package.metadata]
 requires-dist = [
     { name = "ast-grep-py", specifier = ">=0.51.3" },
+    { name = "httpx", specifier = ">=0.27" },
     { name = "libcst", specifier = ">=1.9.0" },
     { name = "openapi-core", specifier = ">=0.23.1" },
     { name = "pydantic", specifier = ">=2.7" },
@@ -83,7 +84,6 @@ requires-dist = [
 
 [package.metadata.requires-dev]
 dev = [
-    { name = "httpx", specifier = ">=0.29.0" },
     { name = "openapi-spec-validator", specifier = ">=0.7" },
     { name = "pyright", specifier = ">=1.1.390" },
     { name = "pytest", specifier = ">=8.0" },

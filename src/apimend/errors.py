@@ -27,6 +27,10 @@ class SecretGuardError(ToolError):
     """A diff was rejected because it touches a credential value, reference or secret config."""
 
 
+class GitHubError(ToolError):
+    """A GitHub API call or a push to GitHub failed."""
+
+
 class AgentError(ApimendError):
     """An agent failed to produce valid structured output after its retries."""
 

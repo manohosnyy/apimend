@@ -25,7 +25,7 @@ class StaticAnalyst:
         self._resolved: dict[Path, list[ResolvedCall]] = {}
 
     async def analyze(self, event: ChangeEvent, state: RunState) -> ImpactReport:
-        resolved = await self._resolved_calls(state.repo)
+        resolved = await self._resolved_calls(state.source_dir)
         sites = [
             CallSite(
                 file=r.call.file,

@@ -91,21 +91,21 @@ S0 → S1 → S2 → S3 ─────────────→ S8
 **Scope:** deterministic Planner and Fixer, `tools/sandbox.py`, `tools/checks.py`, `tools/contract_check.py`, `tools/secret_guard.py`, Verifier (deterministic part).
 
 **Tasks**
-- [ ] `models/`: `MigrationPlan`, `FixStrategy`, `VerificationReport`.
-- [ ] `tools/sandbox.py`: git worktree per run; async subprocess with timeout and no `shell=True`; the only place allowed to shell out.
-- [ ] Transform engine: `rename_field` implemented with `libcst` for dict literals and keyword args passed as `json=` / `data=` / `params=`.
-- [ ] `tools/checks.py`: run pytest, ruff, and the repo's type checker if configured; parse results.
-- [ ] **`tools/contract_check.py` (the moat):** a pytest plugin injected during verification that records outgoing requests at the client layer (`requests.Session.send`, `httpx.Client.send`, `httpx.AsyncClient.send`), *before* mocking libraries intercept them, and validates each against the `to_version` spec with `openapi-core`.
-- [ ] `tools/secret_guard.py`: reject diffs that add literal credentials, change which env var or secret is referenced, or touch secret config.
-- [ ] Planner: route by `fixability` (only `auto` handled now). Fixer: apply transforms. Verifier: checks + contract check + secret guard → `VerificationReport`.
-- [ ] `apimend fix <repo> --local`: creates a local branch with the diff and writes `apimend-report.md`.
+- [x] `models/`: `MigrationPlan`, `FixStrategy`, `VerificationReport`.
+- [x] `tools/sandbox.py`: git worktree per run; async subprocess with timeout and no `shell=True`; the only place allowed to shell out.
+- [x] Transform engine: `rename_field` implemented with `libcst` for dict literals and keyword args passed as `json=` / `data=` / `params=`.
+- [x] `tools/checks.py`: run pytest, ruff, and the repo's type checker if configured; parse results.
+- [x] **`tools/contract_check.py` (the moat):** a pytest plugin injected during verification that records outgoing requests at the client layer (`requests.Session.send`, `httpx.Client.send`, `httpx.AsyncClient.send`), *before* mocking libraries intercept them, and validates each against the `to_version` spec with `openapi-core`.
+- [x] `tools/secret_guard.py`: reject diffs that add literal credentials, change which env var or secret is referenced, or touch secret config.
+- [x] Planner: route by `fixability` (only `auto` handled now). Fixer: apply transforms. Verifier: checks + contract check + secret guard → `VerificationReport`.
+- [x] `apimend fix <repo> --local`: creates a local branch with the diff and writes `apimend-report.md`.
 
 **Done when**
-- [ ] After `fix`, the sample repo's tests pass **and** the contract check passes against the new spec.
-- [ ] Negative test: a deliberately wrong fix (e.g. renamed to the wrong field) passes the repo's mocked tests but **fails** the contract check.
-- [ ] Negative test: a diff touching an API key reference is blocked by `secret_guard`.
+- [x] After `fix`, the sample repo's tests pass **and** the contract check passes against the new spec.
+- [x] Negative test: a deliberately wrong fix (e.g. renamed to the wrong field) passes the repo's mocked tests but **fails** the contract check.
+- [x] Negative test: a diff touching an API key reference is blocked by `secret_guard`.
 
-**Demo:** `uv run apimend fix examples/sample-repo --local`, then show the diff and report.
+**Demo:** `uv run apimend fix examples/sample-repo --local --manifest src/apimend/registry/providers/acmepay/acmepay-2026-11-01.yaml --spec tests/fixtures/acmepay/openapi-2026-05-01.json --to-spec tests/fixtures/acmepay/openapi-2026-11-01.json`, then `git show apimend/acmepay-2026-11-01` and `apimend-report.md` (`--spec`/`--to-spec` until S6; the run commits a local branch in this repo, so delete it with `git branch -D apimend/acmepay-2026-11-01` before running again).
 
 ---
 

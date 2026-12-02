@@ -80,3 +80,12 @@ def test_server_urls_with_variables_are_dropped() -> None:
     }
 
     assert SpecIndex.from_document(doc).servers == ("https://api.example",)
+
+
+def test_load_spec_document_returns_the_mapping(fixtures_dir: Path) -> None:
+    from apimend.tools.openapi_spec import load_spec_document
+
+    doc = load_spec_document(fixtures_dir / "acmepay" / "openapi-2026-11-01.json")
+
+    assert doc["info"]["version"] == "2026-11-01"
+    assert "/v1/charges" in doc["paths"]

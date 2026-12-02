@@ -1,0 +1,162 @@
+from __future__ import annotations
+
+from datetime import date
+from pathlib import Path
+
+from apimend.models import (
+    CallSite,
+    ChangeEvent,
+    CheckResult,
+    CheckStatus,
+    ContractViolation,
+    ImpactReport,
+    MigrationPlan,
+    OperationRef,
+    Patch,
+    RunState,
+    SiteOutcome,
+    Stage,
+    VerificationReport,
+)
+from apimend.orchestrator.pipeline import FixResult
+from apimend.report import render_report
+
+CHANGE = "acmepay/2026-11-01/charges-source-renamed"
+OP = OperationRef(method="POST", path="/v1/charges")
+DIFF = "--- a/acme_shop/billing.py\n+++ b/acme_shop/billing.py\n@@ -1 +1 @@\n-a\n+b\n"
+
+
+def _result(
+    *,
+    guard: CheckStatus = "passed",
+    contract: CheckStatus = "passed",
+    violations: list[ContractViolation] | None = None,
+    branch: str | None = "apimend/acmepay-2026-11-01",
+) -> FixResult:
+    event = ChangeEvent(
+        change_id=CHANGE,
+        provider="acmepay",
+        release="acmepay-2026-11-01",
+        from_version="2026-05-01",
+        to_version="2026-11-01",
+        kind="request-property-removed",
+        category="breaking",
+        severity="error",
+        operation=OP,
+        location="request.body",
+        pointer="/source",
+        fixability="auto",
+        provenance="community",
+        summary="`source` replaced by `payment_method` on charge creation.",
+        sunset_at=date(2027, 5, 1),
+        guidance="Exchange card tokens first.",
+    )
+    site = CallSite(
+        file="acme_shop/billing.py",
+        line=15,
+        column=16,
+        client="requests",
+        operation=OP,
+        url="https://api.acmepay.example/v1/charges",
+    )
+    state = RunState(
+        repo=Path("/r"),
+        stage=Stage.VERIFIED,
+        events=[event],
+        impacts=[ImpactReport(change_id=CHANGE, call_sites=[site])],
+        plans=[
+            MigrationPlan(
+                change_id=CHANGE,
+                strategy="codemod",
+                operation=OP,
+                location="request.body",
+                sites=[site],
+                reason="auto: deterministic rename_field transform",
+            )
+        ],
+        patch=Patch(
+            diff=DIFF,
+            files=["acme_shop/billing.py"],
+            outcomes=[
+                SiteOutcome(
+                    change_id=CHANGE,
+                    file="acme_shop/billing.py",
+                    line=15,
+                    column=16,
+                    status="applied",
+                )
+            ],
+        ),
+        verification=VerificationReport(
+            checks=[
+                CheckResult(name="secret_guard", status=guard, summary="g"),
+                CheckResult(name="tests", status="passed", summary="11 passed"),
+                CheckResult(name="contract", status=contract, summary="c", details=["d1"]),
+            ],
+            contract_violations=violations or [],
+        ),
+    )
+    return FixResult(
+        state=state,
+        release_id="acmepay-2026-11-01",
+        to_version="2026-11-01",
+        branch=branch,
+        commit="0123456789abcdef0123" if branch else None,
+    )
+
+
+def test_report_for_verified_run() -> None:
+    report = render_report(_result())
+
+    assert report.startswith("# apimend report: acmepay-2026-11-01\n")
+    assert "**Verified**" in report
+    assert "`apimend/acmepay-2026-11-01` (0123456789ab)" in report
+    assert CHANGE in report
+    assert "sunset 2027-05-01" in report
+    assert "Exchange card tokens first." in report
+    assert "| acme_shop/billing.py:15:16 | requests | applied |" in report
+    assert "| tests | passed | 11 passed |" in report
+    assert "| contract | passed | c |" in report
+    assert "```diff\n" + DIFF in report
+
+
+def test_report_for_unverified_run_says_no_branch() -> None:
+    report = render_report(_result(contract="failed", branch=None))
+
+    assert "**Not verified**" in report
+    assert "No branch created." in report
+
+
+def test_report_omits_diff_when_secret_guard_failed() -> None:
+    report = render_report(_result(guard="failed", branch=None))
+
+    assert "```diff" not in report
+    assert "withheld" in report
+
+
+def test_report_lists_contract_violations() -> None:
+    violation = ContractViolation(
+        method="POST",
+        path="/v1/charges",
+        operation=OP,
+        message="Additional properties are not allowed ('payment_methods' was unexpected)",
+    )
+
+    report = render_report(_result(contract="failed", violations=[violation], branch=None))
+
+    assert "## Contract violations" in report
+    assert (
+        "- `POST /v1/charges`: Additional properties are not allowed "
+        "('payment_methods' was unexpected)"
+    ) in report
+
+
+def test_report_with_nothing_to_fix() -> None:
+    result = _result()
+    state = result.state.model_copy(update={"plans": [], "patch": None, "verification": None})
+    report = render_report(
+        FixResult(state=state, release_id="r", to_version="v", branch=None, commit=None)
+    )
+
+    assert "Nothing to fix" in report
+    assert "## Verification" not in report

@@ -34,8 +34,12 @@ jobs:
         run: uv run ruff format --check .
       - name: Pyright (strict)
         run: uv run pyright
+      - name: Install sample repo env (used by the S2 fix/verify tests)
+        run: uv sync --locked --directory examples/sample-repo
       - name: Unit tests (no network, no model calls)
         run: uv run pytest
+        env:
+          APIMEND_REQUIRE_SAMPLE_VENV: "1"
       - name: CLI smoke test
         run: uv run apimend --version
 

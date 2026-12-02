@@ -42,6 +42,20 @@ class OperationRef(BaseModel):
         return hash((self.method, self.path))
 
 
+class RenameFieldSpec(BaseModel):
+    """`rename_field` (manifest spec §6): the payload key at `from_pointer` becomes `to_pointer`."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    transform: Literal["rename_field"] = "rename_field"
+    from_pointer: str
+    to_pointer: str
+
+
+# A discriminated union on `transform` once a second transform is supported.
+TransformSpec = RenameFieldSpec
+
+
 class ChangeEvent(BaseModel):
     """A manifest change, flattened for the rest of the pipeline."""
 
@@ -64,3 +78,5 @@ class ChangeEvent(BaseModel):
     deprecated_at: date | None = None
     sunset_at: date | None = None
     evidence: list[str] = Field(default_factory=list[str])
+    transforms: list[TransformSpec] = Field(default_factory=list[TransformSpec])
+    guidance: str | None = None

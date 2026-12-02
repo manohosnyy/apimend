@@ -9,10 +9,17 @@ from pydantic import ValidationError
 from apimend.models import (
     CallSite,
     ChangeEvent,
+    CheckResult,
+    ContractViolation,
     ImpactReport,
+    MigrationPlan,
     OperationRef,
+    Patch,
+    RenameFieldSpec,
     RunState,
+    SiteOutcome,
     Stage,
+    VerificationReport,
 )
 
 
@@ -96,3 +103,97 @@ def test_models_are_frozen() -> None:
 
     with pytest.raises(ValidationError):
         state.stage = Stage.WATCHED  # type: ignore[misc]
+
+
+def _checks(**statuses: str) -> list[CheckResult]:
+    return [
+        CheckResult.model_validate({"name": name, "status": status, "summary": ""})
+        for name, status in statuses.items()
+    ]
+
+
+def test_verification_passes_only_when_required_checks_pass() -> None:
+    ok = {"secret_guard": "passed", "tests": "passed", "contract": "passed"}
+
+    assert VerificationReport(checks=_checks(**ok, lint="skipped")).passed
+    assert not VerificationReport(checks=_checks(**{**ok, "contract": "failed"})).passed
+    assert not VerificationReport(checks=_checks(secret_guard="passed", tests="passed")).passed
+    assert not VerificationReport(checks=_checks(**ok, lint="error")).passed
+    assert not VerificationReport(checks=_checks(**ok, types="failed")).passed
+
+
+def test_verification_check_lookup() -> None:
+    report = VerificationReport(checks=_checks(tests="failed"))
+
+    tests = report.check("tests")
+    assert tests is not None
+    assert tests.status == "failed"
+    assert report.check("contract") is None
+
+
+def _outcome(status: str) -> SiteOutcome:
+    return SiteOutcome.model_validate(
+        {
+            "change_id": "acmepay/2026-11-01/charges-source-renamed",
+            "file": "acme_shop/billing.py",
+            "line": 15,
+            "column": 16,
+            "status": status,
+        }
+    )
+
+
+def test_patch_applied_reflects_outcomes() -> None:
+    assert not Patch(diff="", files=[], outcomes=[_outcome("not_present")]).applied
+    assert Patch(diff="d", files=["a.py"], outcomes=[_outcome("applied")]).applied
+
+
+def test_run_state_source_dir_prefers_workspace() -> None:
+    assert RunState(repo=Path("/r")).source_dir == Path("/r")
+    assert RunState(repo=Path("/r"), workspace=Path("/w")).source_dir == Path("/w")
+
+
+def test_change_event_round_trips_transforms() -> None:
+    event = _event().model_copy(
+        update={
+            "transforms": [RenameFieldSpec(from_pointer="/source", to_pointer="/payment_method")],
+            "guidance": "Exchange tokens first.",
+        }
+    )
+
+    restored = ChangeEvent.model_validate_json(event.model_dump_json())
+
+    assert restored == event
+    assert restored.transforms[0].transform == "rename_field"
+
+
+def test_migration_plan_and_full_run_state_round_trip() -> None:
+    plan = MigrationPlan(
+        change_id=_event().change_id,
+        strategy="codemod",
+        operation=_event().operation,
+        location="request.body",
+        transforms=[RenameFieldSpec(from_pointer="/source", to_pointer="/payment_method")],
+        sites=[_site()],
+        reason="auto: deterministic rename_field transform",
+    )
+    state = RunState(
+        repo=Path("/r"),
+        stage=Stage.VERIFIED,
+        plans=[plan],
+        patch=Patch(diff="d", files=["a.py"], outcomes=[_outcome("applied")]),
+        verification=VerificationReport(
+            checks=_checks(secret_guard="passed"),
+            contract_violations=[
+                ContractViolation(
+                    method="POST",
+                    path="/v1/charges",
+                    operation=_event().operation,
+                    message="'payment_method' is a required property",
+                )
+            ],
+            requests_checked=3,
+        ),
+    )
+
+    assert RunState.model_validate_json(state.model_dump_json()) == state

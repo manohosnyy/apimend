@@ -1,0 +1,246 @@
+"""S2 acceptance: `apimend fix --local` on a git copy of the sample repo."""
+
+from __future__ import annotations
+
+import asyncio
+from pathlib import Path
+
+import pytest
+from typer.testing import CliRunner, Result
+
+from apimend.cli import app
+from apimend.tools.sandbox import run_git
+
+ROOT = Path(__file__).resolve().parents[1]
+MANIFEST = ROOT / "src/apimend/registry/providers/acmepay/acmepay-2026-11-01.yaml"
+OLD_SPEC = ROOT / "tests/fixtures/acmepay/openapi-2026-05-01.json"
+NEW_SPEC = ROOT / "tests/fixtures/acmepay/openapi-2026-11-01.json"
+BRANCH = "apimend/acmepay-2026-11-01"
+
+runner = CliRunner()
+
+
+def _fix(repo: Path, python: Path, report: Path, *, manifest: Path = MANIFEST) -> Result:
+    return runner.invoke(
+        app,
+        [
+            "fix",
+            str(repo),
+            "--local",
+            "--manifest",
+            str(manifest),
+            "--spec",
+            str(OLD_SPEC),
+            "--to-spec",
+            str(NEW_SPEC),
+            "--python",
+            str(python),
+            "--report",
+            str(report),
+        ],
+    )
+
+
+def _git(repo: Path, *args: str) -> str:
+    return asyncio.run(run_git(list(args), cwd=repo))
+
+
+def test_fix_rewrites_all_sites_and_verifies_against_the_new_spec(
+    sample_git_repo: Path, sample_python: Path, tmp_path: Path
+) -> None:
+    report = tmp_path / "apimend-report.md"
+
+    result = _fix(sample_git_repo, sample_python, report)
+
+    assert result.exit_code == 0, result.stderr + result.stdout
+    assert result.stdout.startswith("Verified: 3 call sites rewritten in 2 files.")
+    assert BRANCH in result.stdout
+    changed = _git(sample_git_repo, "diff", "--name-only", "main", BRANCH).split()
+    assert changed == ["acme_shop/billing.py", "acme_shop/checkout.py"]
+    diff = _git(sample_git_repo, "diff", "main", BRANCH)
+    assert diff.count('+            "payment_method": source,') == 1
+    assert '"source":' not in "".join(ln for ln in diff.splitlines() if ln.startswith("+"))
+    text = report.read_text(encoding="utf-8")
+    assert "| tests | passed |" in text
+    assert "| contract | passed |" in text
+    worktrees = _git(sample_git_repo, "worktree", "list").strip().splitlines()
+    assert len(worktrees) == 1
+
+
+def test_fix_with_a_wrong_rename_is_not_verified(
+    sample_git_repo: Path, sample_python: Path, tmp_path: Path
+) -> None:
+    manifest = tmp_path / "wrong.yaml"
+    manifest.write_text(
+        MANIFEST.read_text().replace("to: /payment_method", "to: /payment_methods"),
+        encoding="utf-8",
+    )
+    report = tmp_path / "apimend-report.md"
+
+    result = _fix(sample_git_repo, sample_python, report, manifest=manifest)
+
+    assert result.exit_code == 1
+    assert result.stdout.startswith("Not verified: contract. No branch created.")
+    assert _git(sample_git_repo, "branch", "--list", BRANCH).strip() == ""
+    text = report.read_text(encoding="utf-8")
+    assert "'payment_methods' was unexpected" in text
+    assert "| tests | passed |" in text
+
+
+def test_fix_leaves_the_users_working_tree_alone(
+    sample_git_repo: Path, sample_python: Path, tmp_path: Path
+) -> None:
+    readme = sample_git_repo / "README.md"
+    readme.write_text(readme.read_text() + "\nlocal edit\n", encoding="utf-8")
+
+    result = _fix(sample_git_repo, sample_python, tmp_path / "r.md")
+
+    assert result.exit_code == 0, result.stderr + result.stdout
+    assert readme.read_text().endswith("\nlocal edit\n")
+    assert _git(sample_git_repo, "rev-parse", "--abbrev-ref", "HEAD").strip() == "main"
+    assert '"source": source' in (sample_git_repo / "acme_shop" / "billing.py").read_text()
+    assert "README.md" not in _git(sample_git_repo, "diff", "--name-only", "main", BRANCH)
+
+
+def test_fix_refuses_to_overwrite_an_existing_branch(
+    sample_git_repo: Path, sample_python: Path, tmp_path: Path
+) -> None:
+    _git(sample_git_repo, "branch", BRANCH)
+    before = _git(sample_git_repo, "rev-parse", BRANCH)
+
+    result = _fix(sample_git_repo, sample_python, tmp_path / "r.md")
+
+    assert result.exit_code == 1
+    assert "already exists" in result.stderr
+    assert _git(sample_git_repo, "rev-parse", BRANCH) == before
+
+
+def test_fix_with_no_affected_sites_does_nothing(tmp_path: Path, sample_python: Path) -> None:
+    repo = tmp_path / "empty"
+    repo.mkdir()
+    (repo / "app.py").write_text("X = 1\n", encoding="utf-8")
+    _git(repo, "init", "-q", "-b", "main")
+    _git(repo, "add", "-A")
+    _git(repo, "-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "-m", "i")
+    report = tmp_path / "r.md"
+
+    result = _fix(repo, sample_python, report)
+
+    assert result.exit_code == 0, result.stderr
+    assert result.stdout.startswith("No affected call sites; nothing to fix.")
+    assert "Nothing to fix" in report.read_text(encoding="utf-8")
+
+
+def _spy_python(tmp_path: Path, real: Path) -> tuple[Path, Path]:
+    """An interpreter wrapper that leaves a marker when the repo's tests are started."""
+    marker = tmp_path / "tests-started"
+    spy = tmp_path / "spy-python"
+    spy.write_text(f'#!/bin/sh\ntouch "{marker}"\nexec "{real}" "$@"\n', encoding="utf-8")
+    spy.chmod(0o755)
+    return spy, marker
+
+
+def test_existing_branch_is_refused_before_any_test_runs(
+    sample_git_repo: Path, sample_python: Path, tmp_path: Path
+) -> None:
+    _git(sample_git_repo, "branch", BRANCH)
+    spy, marker = _spy_python(tmp_path, sample_python)
+
+    result = _fix(sample_git_repo, spy, tmp_path / "r.md")
+
+    assert result.exit_code == 1
+    assert "already exists" in result.stderr
+    assert not marker.exists()
+
+
+def test_invalid_to_spec_is_a_user_error_before_any_test_runs(
+    sample_git_repo: Path, sample_python: Path, tmp_path: Path
+) -> None:
+    bad = tmp_path / "bad.json"
+    bad.write_text(
+        NEW_SPEC.read_text().replace('"version": "2026-11-01"', '"versio": "x"'), encoding="utf-8"
+    )
+    spy, marker = _spy_python(tmp_path, sample_python)
+
+    result = runner.invoke(
+        app,
+        [
+            "fix",
+            str(sample_git_repo),
+            "--local",
+            "--manifest",
+            str(MANIFEST),
+            "--spec",
+            str(OLD_SPEC),
+            "--to-spec",
+            str(bad),
+            "--python",
+            str(spy),
+            "--report",
+            str(tmp_path / "r.md"),
+        ],
+    )
+
+    assert result.exit_code == 1
+    assert "not a valid OpenAPI document" in result.stderr
+    assert result.exception is None or isinstance(result.exception, SystemExit)
+    assert not marker.exists()
+
+
+def test_commit_failure_after_verification_still_writes_the_report(
+    sample_git_repo: Path, sample_python: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from apimend.errors import SandboxError
+    from apimend.tools import sandbox
+
+    async def failing_commit(*args: object, **kwargs: object) -> str:
+        raise SandboxError("git commit failed: boom")
+
+    monkeypatch.setattr(sandbox, "commit_branch", failing_commit)
+    report = tmp_path / "r.md"
+
+    result = _fix(sample_git_repo, sample_python, report)
+
+    assert result.exit_code == 1
+    assert result.stdout.startswith("Verified, but the branch was not created: git commit failed")
+    text = report.read_text(encoding="utf-8")
+    assert "Branch not created: git commit failed: boom" in text
+    assert _git(sample_git_repo, "branch", "--list", BRANCH).strip() == ""
+
+
+def test_pass_env_reaches_the_repos_tests(
+    sample_git_repo: Path, sample_python: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (sample_git_repo / "tests" / "test_env_needed.py").write_text(
+        "import os\n\ndef test_needs_env():\n    assert os.environ['SHOP_MODE'] == 'test'\n",
+        encoding="utf-8",
+    )
+    _git(sample_git_repo, "add", "-A")
+    _git(sample_git_repo, "-c", "user.name=t", "-c", "user.email=t@e", "commit", "-qm", "env")
+    monkeypatch.setenv("SHOP_MODE", "test")
+
+    without = _fix(sample_git_repo, sample_python, tmp_path / "a.md")
+    _git(sample_git_repo, "worktree", "prune")
+    with_env = runner.invoke(
+        app,
+        [
+            "fix",
+            str(sample_git_repo),
+            "--local",
+            "--manifest",
+            str(MANIFEST),
+            "--spec",
+            str(OLD_SPEC),
+            "--to-spec",
+            str(NEW_SPEC),
+            "--python",
+            str(sample_python),
+            "--report",
+            str(tmp_path / "b.md"),
+            "--pass-env",
+            "SHOP_MODE",
+        ],
+    )
+
+    assert without.exit_code == 1
+    assert with_env.exit_code == 0, with_env.stdout + with_env.stderr

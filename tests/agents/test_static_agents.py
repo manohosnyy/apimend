@@ -6,7 +6,7 @@ from pathlib import Path
 
 from apimend.agents.analyst import StaticAnalyst
 from apimend.agents.watcher import StaticWatcher
-from apimend.models import OperationRef, RunState
+from apimend.models import OperationRef, RenameFieldSpec, RunState
 from apimend.registry.loader import load_manifest
 from apimend.tools.openapi_spec import load_spec
 
@@ -31,6 +31,32 @@ def test_static_watcher_emits_one_event_per_change(tmp_path: Path) -> None:
     assert event.deprecated_at == date(2026, 5, 1)
     assert event.sunset_at == date(2027, 5, 1)
     assert event.evidence == ["https://docs.acmepay.example/changelog#2026-11-01"]
+
+
+def test_static_watcher_carries_transforms_and_guidance(tmp_path: Path) -> None:
+    [event] = asyncio.run(StaticWatcher(load_manifest(MANIFEST)).watch(RunState(repo=tmp_path)))
+
+    assert event.transforms == [
+        RenameFieldSpec(from_pointer="/source", to_pointer="/payment_method")
+    ]
+    assert event.guidance is not None
+    assert event.guidance.startswith("If `source` held a card token")
+
+
+def test_static_analyst_scans_the_workspace_when_set(tmp_path: Path) -> None:
+    repo, workspace = tmp_path / "repo", tmp_path / "workspace"
+    repo.mkdir()
+    workspace.mkdir()
+    (workspace / "app.py").write_text(
+        'import requests\nrequests.post("https://api.acmepay.example/v1/charges")\n',
+        encoding="utf-8",
+    )
+    state = RunState(repo=repo, workspace=workspace)
+    [event] = asyncio.run(StaticWatcher(load_manifest(MANIFEST)).watch(state))
+
+    report = asyncio.run(StaticAnalyst(load_spec(OLD_SPEC)).analyze(event, state))
+
+    assert [s.file for s in report.call_sites] == ["app.py"]
 
 
 def test_static_analyst_reports_only_the_target_operation(tmp_path: Path) -> None:

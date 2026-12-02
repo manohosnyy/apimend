@@ -1,12 +1,24 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Sequence
 from pathlib import Path
 
 import pytest
 
 from apimend.errors import ManifestError, ToolError
-from apimend.models import ChangeEvent, ImpactReport, OperationRef, RunState, Stage
+from apimend.models import (
+    CallSite,
+    ChangeEvent,
+    CheckResult,
+    ImpactReport,
+    MigrationPlan,
+    OperationRef,
+    Patch,
+    RunState,
+    Stage,
+    VerificationReport,
+)
 from apimend.orchestrator.pipeline import Pipeline, scan
 from apimend.registry.loader import load_manifest
 from apimend.tools.openapi_spec import SpecIndex
@@ -102,3 +114,110 @@ def test_scan_rejects_a_spec_without_absolute_servers(tmp_path: Path) -> None:
 
     with pytest.raises(ToolError, match="absolute server URL"):
         asyncio.run(scan(tmp_path, load_manifest(MANIFEST), spec))
+
+
+OP = OperationRef(method="POST", path="/v1/charges")
+
+
+class SiteAnalyst:
+    """One call site for change-1, none for change-2."""
+
+    async def analyze(self, event: ChangeEvent, state: RunState) -> ImpactReport:
+        if event.change_id.endswith("change-2"):
+            return ImpactReport(change_id=event.change_id)
+        site = CallSite(
+            file="a.py", line=1, column=1, client="requests", operation=OP, url="https://x/v1"
+        )
+        return ImpactReport(change_id=event.change_id, call_sites=[site])
+
+
+class FakePlanner:
+    def __init__(self) -> None:
+        self.calls: list[str] = []
+
+    async def plan(
+        self, event: ChangeEvent, impact: ImpactReport, state: RunState
+    ) -> MigrationPlan:
+        self.calls.append(event.change_id)
+        return MigrationPlan(
+            change_id=event.change_id,
+            strategy="codemod",
+            operation=event.operation,
+            location=event.location,
+            sites=impact.call_sites,
+            reason="r",
+        )
+
+
+class FakeFixer:
+    def __init__(self, diff: str = "diff --git a/a.py b/a.py\n") -> None:
+        self.diff = diff
+        self.plans: list[MigrationPlan] = []
+
+    async def fix(self, plans: Sequence[MigrationPlan], state: RunState) -> Patch:
+        self.plans = list(plans)
+        return Patch(diff=self.diff, files=["a.py"] if self.diff else [], outcomes=[])
+
+
+class FakeVerifier:
+    def __init__(self) -> None:
+        self.patches: list[Patch] = []
+
+    async def verify(self, patch: Patch, state: RunState) -> VerificationReport:
+        self.patches.append(patch)
+        return VerificationReport(checks=[CheckResult(name="tests", status="passed", summary="ok")])
+
+
+def test_pipeline_runs_plan_fix_verify_with_fakes(tmp_path: Path) -> None:
+    planner, fixer, verifier = FakePlanner(), FakeFixer(), FakeVerifier()
+    pipeline = Pipeline(
+        watcher=FakeWatcher(),
+        analyst=SiteAnalyst(),
+        planner=planner,
+        fixer=fixer,
+        verifier=verifier,
+    )
+
+    final = asyncio.run(pipeline.run(RunState(repo=tmp_path), stop_after=Stage.VERIFIED))
+
+    assert final.stage is Stage.VERIFIED
+    assert planner.calls == ["acmepay/2026-11-01/change-1"]
+    assert [p.change_id for p in final.plans] == ["acmepay/2026-11-01/change-1"]
+    assert fixer.plans == final.plans
+    assert verifier.patches == [final.patch]
+    assert final.verification is not None
+
+
+def test_pipeline_skips_verification_for_an_empty_patch(tmp_path: Path) -> None:
+    verifier = FakeVerifier()
+    pipeline = Pipeline(
+        watcher=FakeWatcher(),
+        analyst=SiteAnalyst(),
+        planner=FakePlanner(),
+        fixer=FakeFixer(diff=""),
+        verifier=verifier,
+    )
+
+    final = asyncio.run(pipeline.run(RunState(repo=tmp_path), stop_after=Stage.VERIFIED))
+
+    assert final.stage is Stage.VERIFIED
+    assert final.verification is None
+    assert verifier.patches == []
+
+
+def test_scan_pipeline_still_stops_after_analysis(tmp_path: Path) -> None:
+    planner = FakePlanner()
+    pipeline = Pipeline(watcher=FakeWatcher(), analyst=SiteAnalyst(), planner=planner)
+
+    final = asyncio.run(pipeline.run(RunState(repo=tmp_path)))
+
+    assert final.stage is Stage.ANALYZED
+    assert planner.calls == []
+
+
+def test_pipeline_without_later_stages_stops_where_they_are_missing(tmp_path: Path) -> None:
+    pipeline = Pipeline(watcher=FakeWatcher(), analyst=SiteAnalyst(), planner=FakePlanner())
+
+    final = asyncio.run(pipeline.run(RunState(repo=tmp_path), stop_after=Stage.VERIFIED))
+
+    assert final.stage is Stage.PLANNED

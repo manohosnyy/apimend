@@ -1,0 +1,54 @@
+"""`VerificationReport`: whether a fix is correct, not just green."""
+
+from __future__ import annotations
+
+from typing import ClassVar, Literal
+
+from pydantic import BaseModel, ConfigDict, Field
+
+from apimend.models.change import OperationRef
+
+CheckName = Literal["secret_guard", "tests", "contract", "lint", "types"]
+CheckStatus = Literal["passed", "failed", "skipped", "error"]
+
+
+class CheckResult(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    name: CheckName
+    status: CheckStatus
+    summary: str
+    details: list[str] = Field(default_factory=list[str])
+
+
+class ContractViolation(BaseModel):
+    """One recorded request that does not match the `to_version` spec."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    method: str
+    path: str
+    operation: OperationRef | None  # None when no spec operation matches the path
+    message: str
+
+
+class VerificationReport(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    REQUIRED_CHECKS: ClassVar[tuple[CheckName, ...]] = ("secret_guard", "tests", "contract")
+
+    checks: list[CheckResult]
+    contract_violations: list[ContractViolation] = Field(default_factory=list[ContractViolation])
+    requests_checked: int = 0
+
+    def check(self, name: CheckName) -> CheckResult | None:
+        return next((c for c in self.checks if c.name == name), None)
+
+    @property
+    def passed(self) -> bool:
+        """Every required check passed and no optional check failed or errored."""
+        required_ok = all(
+            (c := self.check(name)) is not None and c.status == "passed"
+            for name in self.REQUIRED_CHECKS
+        )
+        return required_ok and all(c.status in ("passed", "skipped") for c in self.checks)

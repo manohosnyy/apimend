@@ -1,15 +1,23 @@
 """Swap points: the protocols the pipeline is written against.
 
-Stage protocols let deterministic implementations (S1) and LLM agents (S4+) be used
+Stage protocols let deterministic implementations (S1, S2) and LLM agents (S4+) be used
 interchangeably; `Orchestrator` lets a future hosted service replace the in-process
 pipeline (design doc §5).
 """
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from typing import Protocol
 
-from apimend.models import ChangeEvent, ImpactReport, RunState
+from apimend.models import (
+    ChangeEvent,
+    ImpactReport,
+    MigrationPlan,
+    Patch,
+    RunState,
+    VerificationReport,
+)
 
 
 class Watcher(Protocol):
@@ -18,6 +26,24 @@ class Watcher(Protocol):
 
 class Analyst(Protocol):
     async def analyze(self, event: ChangeEvent, state: RunState) -> ImpactReport: ...
+
+
+class Planner(Protocol):
+    async def plan(
+        self, event: ChangeEvent, impact: ImpactReport, state: RunState
+    ) -> MigrationPlan: ...
+
+
+class Fixer(Protocol):
+    """Edits `state.source_dir` and returns the resulting diff."""
+
+    async def fix(self, plans: Sequence[MigrationPlan], state: RunState) -> Patch: ...
+
+
+class Verifier(Protocol):
+    """Judges a `Patch` on its own: it never sees how the Fixer reasoned."""
+
+    async def verify(self, patch: Patch, state: RunState) -> VerificationReport: ...
 
 
 class Orchestrator(Protocol):

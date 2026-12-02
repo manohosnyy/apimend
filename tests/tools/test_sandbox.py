@@ -1,0 +1,243 @@
+from __future__ import annotations
+
+import asyncio
+import os
+import sys
+import time
+from pathlib import Path
+
+import pytest
+
+from apimend.errors import SandboxError
+from apimend.tools.sandbox import (
+    changed_files,
+    commit_branch,
+    create_worktree,
+    diff,
+    run_command,
+    run_git,
+    worktree,
+)
+
+PY = sys.executable
+
+
+async def _init_repo(root: Path) -> Path:
+    (root / "sub").mkdir(parents=True)
+    (root / "sub" / "a.py").write_text("x = 1\n", encoding="utf-8")
+    await run_git(["init", "-q", "-b", "main"], cwd=root)
+    await run_git(["add", "-A"], cwd=root)
+    await run_git(
+        ["-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "-m", "init"],
+        cwd=root,
+    )
+    return root
+
+
+@pytest.fixture
+def git_repo(tmp_path: Path) -> Path:
+    return asyncio.run(_init_repo(tmp_path / "repo"))
+
+
+def test_run_command_returns_nonzero_without_raising(tmp_path: Path) -> None:
+    result = asyncio.run(run_command([PY, "-c", "import sys; sys.exit(3)"], cwd=tmp_path))
+
+    assert result.returncode == 3
+
+
+def test_run_command_captures_output(tmp_path: Path) -> None:
+    code = "import sys; print('out'); print('err', file=sys.stderr)"
+    result = asyncio.run(run_command([PY, "-c", code], cwd=tmp_path))
+
+    assert (result.stdout, result.stderr) == ("out\n", "err\n")
+
+
+def _alive(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    return True
+
+
+def test_run_command_timeout_kills_process_group(tmp_path: Path) -> None:
+    pid_file = tmp_path / "pid"
+    code = (
+        "import subprocess, sys, time\n"
+        f"p = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'])\n"
+        f"open({str(pid_file)!r}, 'w').write(str(p.pid))\n"
+        "time.sleep(60)\n"
+    )
+
+    with pytest.raises(SandboxError, match="timed out"):
+        asyncio.run(run_command([PY, "-c", code], cwd=tmp_path, timeout=2))
+
+    grandchild = int(pid_file.read_text())
+    deadline = time.monotonic() + 3
+    while _alive(grandchild) and time.monotonic() < deadline:
+        time.sleep(0.05)
+    assert not _alive(grandchild)
+
+
+def test_run_command_does_not_leak_parent_env(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("GITHUB_TOKEN", "x")
+    code = "import os; print(os.environ.get('GITHUB_TOKEN'), os.environ.get('EXTRA'))"
+
+    result = asyncio.run(run_command([PY, "-c", code], cwd=tmp_path, env={"EXTRA": "1"}))
+
+    assert result.stdout.strip() == "None 1"
+
+
+def test_run_command_missing_executable_raises_sandbox_error(tmp_path: Path) -> None:
+    with pytest.raises(SandboxError, match="not found"):
+        asyncio.run(run_command(["definitely-not-a-real-binary-xyz"], cwd=tmp_path))
+
+
+def test_run_command_keeps_only_the_tail_of_huge_output(tmp_path: Path) -> None:
+    code = "import sys; sys.stdout.write('a' * 3_000_000 + 'END')"
+
+    result = asyncio.run(run_command([PY, "-c", code], cwd=tmp_path))
+
+    assert result.stdout.endswith("END")
+    assert len(result.stdout) <= 1_048_576
+
+
+def test_run_git_raises_on_failure(tmp_path: Path) -> None:
+    with pytest.raises(SandboxError, match="git"):
+        asyncio.run(run_git(["rev-parse", "--verify", "nope"], cwd=tmp_path))
+
+
+def test_worktree_maps_subdirectory_and_cleans_up(git_repo: Path) -> None:
+    async def scenario() -> Path:
+        async with worktree(git_repo / "sub") as wt:
+            assert wt.repo_dir.name == "sub"
+            assert (wt.repo_dir / "a.py").read_text() == "x = 1\n"
+            assert wt.git_root == git_repo.resolve()
+            assert len(wt.base_commit) == 40
+            return wt.root
+
+    root = asyncio.run(scenario())
+
+    assert not root.exists()
+    listing = asyncio.run(run_git(["worktree", "list"], cwd=git_repo))
+    assert len(listing.strip().splitlines()) == 1
+
+
+def test_worktree_is_removed_when_body_raises(git_repo: Path) -> None:
+    roots: list[Path] = []
+
+    async def scenario() -> None:
+        async with worktree(git_repo) as wt:
+            roots.append(wt.root)
+            raise RuntimeError("boom")
+
+    with pytest.raises(RuntimeError, match="boom"):
+        asyncio.run(scenario())
+    assert not roots[0].exists()
+
+
+def test_worktree_outside_git_raises(tmp_path: Path) -> None:
+    with pytest.raises(SandboxError, match="not inside a git repository"):
+        asyncio.run(create_worktree(tmp_path))
+
+
+def test_diff_paths_are_relative_to_repo_dir(git_repo: Path) -> None:
+    async def scenario() -> tuple[str, list[str]]:
+        async with worktree(git_repo / "sub") as wt:
+            (wt.repo_dir / "a.py").write_text("x = 2\n", encoding="utf-8")
+            return await diff(wt.repo_dir), await changed_files(wt.repo_dir)
+
+    text, files = asyncio.run(scenario())
+
+    assert "--- a/a.py" in text
+    assert "+x = 2" in text
+    assert files == ["a.py"]
+
+
+def test_commit_branch_commits_only_named_files(git_repo: Path) -> None:
+    async def scenario() -> str:
+        async with worktree(git_repo / "sub") as wt:
+            (wt.repo_dir / "a.py").write_text("x = 2\n", encoding="utf-8")
+            (wt.repo_dir / "junk.txt").write_text("junk\n", encoding="utf-8")
+            return await commit_branch(wt, branch="apimend/x", files=["a.py"], message="fix: x")
+
+    sha = asyncio.run(scenario())
+
+    shown = asyncio.run(run_git(["show", "--name-only", "--format=", "apimend/x"], cwd=git_repo))
+    assert shown.strip() == "sub/a.py"
+    tip = asyncio.run(run_git(["rev-parse", "apimend/x"], cwd=git_repo))
+    assert tip.strip() == sha
+    head = asyncio.run(run_git(["rev-parse", "--abbrev-ref", "HEAD"], cwd=git_repo))
+    assert head.strip() == "main"
+    assert (git_repo / "sub" / "a.py").read_text() == "x = 1\n"
+
+
+def test_commit_branch_refuses_existing_branch(git_repo: Path) -> None:
+    asyncio.run(run_git(["branch", "apimend/x"], cwd=git_repo))
+    before = asyncio.run(run_git(["rev-parse", "apimend/x"], cwd=git_repo))
+
+    async def scenario() -> None:
+        async with worktree(git_repo) as wt:
+            (wt.repo_dir / "sub" / "a.py").write_text("x = 2\n", encoding="utf-8")
+            await commit_branch(wt, branch="apimend/x", files=["sub/a.py"], message="fix: x")
+
+    with pytest.raises(SandboxError, match="already exists"):
+        asyncio.run(scenario())
+    assert asyncio.run(run_git(["rev-parse", "apimend/x"], cwd=git_repo)) == before
+
+
+def test_commit_branch_rejects_invalid_branch_name(git_repo: Path) -> None:
+    async def scenario() -> None:
+        async with worktree(git_repo) as wt:
+            await commit_branch(wt, branch="bad..name", files=[], message="m")
+
+    with pytest.raises(SandboxError, match="invalid branch name"):
+        asyncio.run(scenario())
+
+
+def test_failed_commit_leaves_no_branch(git_repo: Path) -> None:
+    async def scenario() -> None:
+        async with worktree(git_repo) as wt:
+            await commit_branch(wt, branch="apimend/x", files=["sub/a.py"], message="m")
+
+    with pytest.raises(SandboxError, match="git commit failed"):
+        asyncio.run(scenario())  # nothing changed: the commit itself fails
+    listed = asyncio.run(run_git(["branch", "--list", "apimend/x"], cwd=git_repo))
+    assert listed.strip() == ""
+
+
+def test_commit_skips_the_repos_hooks_and_signing(git_repo: Path) -> None:
+    hook = git_repo / ".git" / "hooks" / "pre-commit"
+    hook.write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
+    hook.chmod(0o755)
+    asyncio.run(run_git(["config", "commit.gpgsign", "true"], cwd=git_repo))
+
+    async def scenario() -> str:
+        async with worktree(git_repo) as wt:
+            (wt.repo_dir / "sub" / "a.py").write_text("x = 2\n", encoding="utf-8")
+            return await commit_branch(wt, branch="apimend/x", files=["sub/a.py"], message="m")
+
+    sha = asyncio.run(scenario())
+
+    tip = asyncio.run(run_git(["rev-parse", "apimend/x"], cwd=git_repo))
+    assert tip.strip() == sha
+
+
+def test_changed_files_and_commit_handle_non_ascii_paths(git_repo: Path) -> None:
+    (git_repo / "sub" / "café.py").write_text("x = 1\n", encoding="utf-8")
+    asyncio.run(run_git(["add", "-A"], cwd=git_repo))
+    asyncio.run(
+        run_git(["-c", "user.name=t", "-c", "user.email=t@e", "commit", "-qm", "c"], cwd=git_repo)
+    )
+
+    async def scenario() -> tuple[list[str], str]:
+        async with worktree(git_repo / "sub") as wt:
+            (wt.repo_dir / "café.py").write_text("x = 2\n", encoding="utf-8")
+            files = await changed_files(wt.repo_dir)
+            return files, await commit_branch(wt, branch="apimend/x", files=files, message="m")
+
+    files, _ = asyncio.run(scenario())
+
+    assert files == ["café.py"]

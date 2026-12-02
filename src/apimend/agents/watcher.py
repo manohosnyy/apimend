@@ -7,7 +7,7 @@ from `apimend.orchestrator.interface` structurally (agents never import the orch
 
 from __future__ import annotations
 
-from apimend.models import ChangeEvent, RunState
+from apimend.models import ChangeEvent, RenameFieldSpec, RunState
 from apimend.registry.schema import Change, Manifest
 
 
@@ -39,4 +39,9 @@ class StaticWatcher:
             deprecated_at=lifecycle.deprecated_at if lifecycle else None,
             sunset_at=lifecycle.sunset_at if lifecycle else None,
             evidence=list(change.evidence),
+            transforms=[
+                RenameFieldSpec(from_pointer=t.rename_field.from_, to_pointer=t.rename_field.to)
+                for t in change.migration.transforms
+            ],
+            guidance=change.migration.guidance,
         )

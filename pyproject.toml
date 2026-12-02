@@ -15,6 +15,8 @@ classifiers = [
 ]
 dependencies = [
     "ast-grep-py>=0.51.3",
+    "libcst>=1.9.0",
+    "openapi-core>=0.23.1",
     "pydantic>=2.7",
     "pydantic-ai-slim>=1.0",
     "pyyaml>=6.0.4",
@@ -27,9 +29,13 @@ apimend = "apimend.cli:app"
 
 [dependency-groups]
 dev = [
+    "httpx>=0.29.0",
     "openapi-spec-validator>=0.7",
     "pyright>=1.1.390",
     "pytest>=8.0",
+    "requests>=2.34.2",
+    "responses>=0.26.3",
+    "respx>=0.23.1",
     "ruff>=0.8",
 ]
 
@@ -55,7 +61,7 @@ select = ["E", "F", "W", "I", "B", "UP", "SIM", "RUF", "S", "PT", "TID"]
 ignore = []
 
 [tool.ruff.lint.per-file-ignores]
-"tests/**" = ["S101"]
+"tests/**" = ["S101", "S105", "S106"]  # fake credentials exercise secret_guard
 "examples/**/tests/**" = ["S101", "S106"]  # fake card tokens like "tok_visa"
 
 [tool.ruff.lint.isort]

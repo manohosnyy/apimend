@@ -243,7 +243,7 @@ Problem: every GitHub Action run starts on a fresh machine, but agents must reme
 | Registry-defined kinds | v1 list + governance | Manifest spec §10 |
 | Auth changes | `change_auth_header` transform + secret-safety policy | Manifest spec §11 |
 | pydantic-ai distribution | `pydantic-ai-slim`; provider extras added per need, so installs don't pull every provider SDK | §5, §6 |
-| Spec source for `scan` before S6 | `--spec <file>`: the OpenAPI spec of the manifest's `from_version`; `scan` refuses a spec that lacks a manifest target. Replaced by `tools/sources.py` fetching in S6 | §7, plan S1 |
+| Spec source for `scan` before S6 | `--spec <file>`: the OpenAPI spec of the manifest's `from_version`; `scan` refuses a spec that lacks a manifest target or has no absolute, variable-free server URL (it would otherwise report a false all-clear). Replaced by `tools/sources.py` fetching in S6 | §7, plan S1 |
 | Stage interfaces | `Watcher` / `Analyst` protocols in `orchestrator/interface.py`; deterministic `StaticWatcher` / `StaticAnalyst` in `agents/` (S1); LLM agents implement the same protocols from S4. Agents satisfy them structurally and never import `orchestrator/` | §4, §7 |
 | `ChangeEvent` contents | Flattened manifest change (target, lifecycle, fixability, provenance, evidence); transforms are added when the Planner needs them (S2) | §4 |
 | Static scan file safety | `code_search` never follows symlinks, skips virtualenvs (any dir with `pyvenv.cfg`), hidden and build dirs, and files over 2 MiB: scanned repos may be untrusted PR contents | §7 |

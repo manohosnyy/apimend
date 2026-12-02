@@ -71,3 +71,12 @@ def test_load_spec_errors_name_the_file(tmp_path: Path, name: str, content: str 
 
     with pytest.raises(ToolError, match=name):
         load_spec(path)
+
+
+def test_server_urls_with_variables_are_dropped() -> None:
+    doc: dict[str, Any] = {
+        "servers": [{"url": "https://{region}.api.example"}, {"url": "https://api.example"}],
+        "paths": {},
+    }
+
+    assert SpecIndex.from_document(doc).servers == ("https://api.example",)

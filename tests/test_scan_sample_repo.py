@@ -88,3 +88,17 @@ def test_scan_with_an_invalid_manifest_is_a_user_error(tmp_path: Path) -> None:
     assert result.exit_code == 1
     assert "bad-manifest.yaml" in result.stderr
     assert result.stdout == ""
+
+
+def test_scan_with_a_spec_without_servers_is_a_user_error(tmp_path: Path) -> None:
+    spec = tmp_path / "relative.json"
+    spec.write_text(
+        json.dumps({"servers": [{"url": "/"}], "paths": {"/v1/charges": {"post": {}}}}),
+        encoding="utf-8",
+    )
+
+    result = _scan(spec=spec)
+
+    assert result.exit_code == 1
+    assert "absolute server URL" in result.stderr
+    assert result.stdout == ""

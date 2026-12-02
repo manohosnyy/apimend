@@ -35,7 +35,8 @@ class SpecIndex(BaseModel):
             url = (
                 cast(Mapping[Any, Any], server).get("url") if isinstance(server, Mapping) else None
             )
-            if isinstance(url, str) and url.startswith(("http://", "https://")):
+            # Server variables (`https://{region}.x`) can never match a literal URL.
+            if isinstance(url, str) and url.startswith(("http://", "https://")) and "{" not in url:
                 servers.append(url.rstrip("/"))
 
         operations: set[OperationRef] = set()

@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-from apimend.errors import ManifestError
+from apimend.errors import ManifestError, ToolError
 from apimend.models import ChangeEvent, ImpactReport, OperationRef, RunState, Stage
 from apimend.orchestrator.pipeline import Pipeline, scan
 from apimend.registry.loader import load_manifest
@@ -93,3 +93,12 @@ def test_scan_rejects_a_spec_missing_the_target(tmp_path: Path) -> None:
 
     assert "acmepay/2026-11-01/charges-source-renamed" in str(info.value)
     assert "POST /v1/charges" in str(info.value)
+
+
+def test_scan_rejects_a_spec_without_absolute_servers(tmp_path: Path) -> None:
+    spec = SpecIndex(
+        servers=(), operations=frozenset({OperationRef(method="POST", path="/v1/charges")})
+    )
+
+    with pytest.raises(ToolError, match="absolute server URL"):
+        asyncio.run(scan(tmp_path, load_manifest(MANIFEST), spec))

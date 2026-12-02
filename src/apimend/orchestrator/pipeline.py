@@ -12,7 +12,7 @@ from pathlib import Path
 
 from apimend.agents.analyst import StaticAnalyst
 from apimend.agents.watcher import StaticWatcher
-from apimend.errors import ManifestError
+from apimend.errors import ManifestError, ToolError
 from apimend.log import get_logger
 from apimend.models import RunState, Stage
 from apimend.orchestrator.interface import Analyst, Watcher
@@ -59,5 +59,8 @@ async def scan(repo: Path, manifest: Manifest, spec: SpecIndex) -> RunState:
     missing = missing_operation_targets(manifest, spec.operations)
     if missing:
         raise ManifestError("manifest targets are missing from the spec: " + "; ".join(missing))
+    if not spec.servers:
+        # Without one, no URL can resolve and the scan would report a false all-clear.
+        raise ToolError("the OpenAPI spec has no absolute server URL; cannot resolve call sites")
     pipeline = Pipeline(watcher=StaticWatcher(manifest), analyst=StaticAnalyst(spec))
     return await pipeline.run(RunState(repo=repo))

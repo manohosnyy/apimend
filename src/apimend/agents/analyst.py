@@ -45,8 +45,6 @@ class StaticAnalyst:
 
     async def _resolved_calls(self, repo: Path) -> list[ResolvedCall]:
         if repo not in self._resolved:
-            if not self._spec.servers:
-                _log.warning("analyst.spec_has_no_absolute_servers")
             calls = await asyncio.to_thread(find_http_calls, repo)
             resolved = [r for c in calls if (r := resolve_call(c, self._spec)) is not None]
             _log.info("analyst.calls_found", calls=len(calls), resolved=len(resolved))

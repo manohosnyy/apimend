@@ -16,7 +16,7 @@ Design references: `docs/design-doc.md`, `docs/manifest-spec.md`. Rules for work
 - Keep each PR to one task within a slice where possible.
 
 ### Global Definition of Done (every slice)
-- [ ] `ruff check`, `ruff format --check`, `pyright` (strict) and `pytest` pass in CI.
+- [x] `ruff check`, `ruff format --check`, `pyright` (strict) and `pytest` pass in CI.
 - [ ] Unit tests make no network or real model calls.
 - [ ] New behavior has fixture-based tests; new transforms have before/after tests.
 - [ ] Hard rules in `CLAUDE.md` still hold (no LLM in `tools/`, agents use tools only, secrets untouched).
@@ -54,7 +54,7 @@ S0 → S1 → S2 → S3 ─────────────→ S8
 - [x] `tests/fixtures/acmepay/openapi-2026-05-01.json` and `openapi-2026-11-01.json` (hand-written old and new specs).
 
 **Done when**
-- [ ] `uv run apimend --version` works and CI is green. *(`--version` works and every CI step passes locally on 3.11/3.13; tick once the first GitHub run is green.)*
+- [x] `uv run apimend --version` works and CI is green. *(First green GitHub run: PR #6, 2026-12-02.)*
 - [x] The sample repo's own tests pass against the *old* API shape.
 
 **Demo:** `uv run apimend --version` and a green CI run.

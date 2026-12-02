@@ -1,0 +1,637 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "AcmePay API",
+    "version": "2026-11-01",
+    "description": "Hand-written test fixture for AcmePay, a fictional payments provider (see docs/manifest-spec.md \u00a75). Not a real API."
+  },
+  "servers": [
+    {
+      "url": "https://api.acmepay.example"
+    }
+  ],
+  "security": [
+    {
+      "bearerAuth": []
+    },
+    {
+      "tokenAuth": []
+    }
+  ],
+  "paths": {
+    "/v1/charges": {
+      "post": {
+        "operationId": "CreateCharge",
+        "summary": "Create a charge",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/AcmeVersion"
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": false,
+            "description": "Optional. Retries with the same key return the original result instead of charging twice.",
+            "schema": {
+              "type": "string",
+              "maxLength": 255
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateChargeRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The created charge.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Charge"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Error"
+          },
+          "401": {
+            "$ref": "#/components/responses/Error"
+          },
+          "402": {
+            "$ref": "#/components/responses/Error"
+          },
+          "429": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      },
+      "get": {
+        "operationId": "ListCharges",
+        "summary": "List charges",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/AcmeVersion"
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 100,
+              "default": 100
+            }
+          },
+          {
+            "name": "customer",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "pattern": "^cus_"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "A page of charges.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ChargeList"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/v1/charges/{charge_id}": {
+      "get": {
+        "operationId": "RetrieveCharge",
+        "summary": "Retrieve a charge",
+        "parameters": [
+          {
+            "name": "charge_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^ch_"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/AcmeVersion"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The charge.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Charge"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Error"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/v1/refunds": {
+      "post": {
+        "operationId": "CreateRefund",
+        "summary": "Refund a charge",
+        "description": "Restricted keys need the `refunds:write` scope.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/AcmeVersion"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateRefundRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The refund.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refund"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Error"
+          },
+          "401": {
+            "$ref": "#/components/responses/Error"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/v1/payment_methods": {
+      "post": {
+        "operationId": "CreatePaymentMethod",
+        "summary": "Create a PaymentMethod from a card token",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/AcmeVersion"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreatePaymentMethodRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The PaymentMethod.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PaymentMethod"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Error"
+          },
+          "401": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    }
+  },
+  "webhooks": {
+    "charge.succeeded": {
+      "post": {
+        "summary": "A charge succeeded",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ChargeSucceededEvent"
+              },
+              "examples": {
+                "charge_succeeded": {
+                  "value": {
+                    "id": "evt_123",
+                    "object": "event",
+                    "type": "charge.succeeded",
+                    "created": 1767225601,
+                    "data": {
+                      "object": {
+                        "id": "ch_123",
+                        "object": "charge",
+                        "amount": 2000,
+                        "currency": "usd",
+                        "status": "succeeded",
+                        "payment_method": "pm_card_visa",
+                        "customer": null,
+                        "description": "Order #42",
+                        "created": 1767225600
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Acknowledged."
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "securitySchemes": {
+      "tokenAuth": {
+        "type": "apiKey",
+        "in": "header",
+        "name": "Authorization",
+        "description": "`Authorization: token <secret key>`. Deprecated since 2026-11-01, sunset 2027-11-01; use bearerAuth.",
+        "x-deprecated": true
+      },
+      "bearerAuth": {
+        "type": "http",
+        "scheme": "bearer"
+      }
+    },
+    "parameters": {
+      "AcmeVersion": {
+        "name": "Acme-Version",
+        "in": "header",
+        "required": false,
+        "description": "API version to use. Defaults to the account's pinned version.",
+        "schema": {
+          "type": "string",
+          "default": "2026-11-01"
+        }
+      }
+    },
+    "responses": {
+      "Error": {
+        "description": "Error.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      }
+    },
+    "schemas": {
+      "CreateChargeRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "amount",
+          "currency",
+          "payment_method"
+        ],
+        "properties": {
+          "amount": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "currency": {
+            "type": "string",
+            "pattern": "^[a-z]{3}$"
+          },
+          "payment_method": {
+            "type": "string",
+            "pattern": "^pm_",
+            "description": "PaymentMethod id (`pm_*`). Exchange card tokens via POST /v1/payment_methods.",
+            "examples": [
+              "pm_card_visa"
+            ]
+          },
+          "customer": {
+            "type": "string",
+            "pattern": "^cus_"
+          },
+          "description": {
+            "type": "string",
+            "maxLength": 500
+          }
+        }
+      },
+      "Charge": {
+        "type": "object",
+        "required": [
+          "id",
+          "object",
+          "amount",
+          "currency",
+          "status",
+          "payment_method",
+          "created"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^ch_"
+          },
+          "object": {
+            "const": "charge"
+          },
+          "amount": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "Amount in the smallest currency unit."
+          },
+          "currency": {
+            "type": "string",
+            "pattern": "^[a-z]{3}$"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "pending",
+              "succeeded",
+              "failed"
+            ]
+          },
+          "payment_method": {
+            "type": "string"
+          },
+          "customer": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "description": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "created": {
+            "type": "integer",
+            "description": "Unix timestamp."
+          }
+        }
+      },
+      "ChargeList": {
+        "type": "object",
+        "required": [
+          "object",
+          "data",
+          "has_more"
+        ],
+        "properties": {
+          "object": {
+            "const": "list"
+          },
+          "data": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Charge"
+            }
+          },
+          "has_more": {
+            "type": "boolean"
+          }
+        }
+      },
+      "CreateRefundRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "charge"
+        ],
+        "properties": {
+          "charge": {
+            "type": "string",
+            "pattern": "^ch_"
+          },
+          "amount": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "Defaults to the full charge amount."
+          },
+          "reason": {
+            "type": "string",
+            "enum": [
+              "duplicate",
+              "fraudulent",
+              "requested_by_customer"
+            ]
+          }
+        }
+      },
+      "Refund": {
+        "type": "object",
+        "required": [
+          "id",
+          "object",
+          "charge",
+          "amount",
+          "status",
+          "created"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^re_"
+          },
+          "object": {
+            "const": "refund"
+          },
+          "charge": {
+            "type": "string"
+          },
+          "amount": {
+            "type": "integer"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "pending",
+              "succeeded",
+              "failed"
+            ]
+          },
+          "created": {
+            "type": "integer"
+          }
+        }
+      },
+      "CreatePaymentMethodRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "type",
+          "token"
+        ],
+        "properties": {
+          "type": {
+            "const": "card"
+          },
+          "token": {
+            "type": "string",
+            "pattern": "^tok_"
+          }
+        }
+      },
+      "PaymentMethod": {
+        "type": "object",
+        "required": [
+          "id",
+          "object",
+          "type",
+          "created"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^pm_"
+          },
+          "object": {
+            "const": "payment_method"
+          },
+          "type": {
+            "const": "card"
+          },
+          "card": {
+            "type": "object",
+            "properties": {
+              "brand": {
+                "type": "string"
+              },
+              "last4": {
+                "type": "string",
+                "pattern": "^[0-9]{4}$"
+              }
+            }
+          },
+          "created": {
+            "type": "integer"
+          }
+        }
+      },
+      "ChargeSucceededEvent": {
+        "type": "object",
+        "required": [
+          "id",
+          "object",
+          "type",
+          "created",
+          "data"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^evt_"
+          },
+          "object": {
+            "const": "event"
+          },
+          "type": {
+            "const": "charge.succeeded"
+          },
+          "created": {
+            "type": "integer"
+          },
+          "data": {
+            "type": "object",
+            "required": [
+              "object"
+            ],
+            "properties": {
+              "object": {
+                "$ref": "#/components/schemas/Charge"
+              }
+            }
+          }
+        }
+      },
+      "Error": {
+        "type": "object",
+        "required": [
+          "error"
+        ],
+        "properties": {
+          "error": {
+            "type": "object",
+            "required": [
+              "type",
+              "code",
+              "message"
+            ],
+            "properties": {
+              "type": {
+                "type": "string",
+                "enum": [
+                  "card_error",
+                  "invalid_request_error",
+                  "authentication_error",
+                  "rate_limit_error",
+                  "api_error"
+                ]
+              },
+              "code": {
+                "type": "string",
+                "enum": [
+                  "card_declined",
+                  "card_velocity_exceeded",
+                  "expired_card",
+                  "insufficient_funds",
+                  "invalid_amount",
+                  "resource_missing",
+                  "rate_limited"
+                ]
+              },
+              "message": {
+                "type": "string"
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

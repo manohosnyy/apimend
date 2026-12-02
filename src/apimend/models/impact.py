@@ -17,11 +17,12 @@ class CallSite(BaseModel):
     file: str  # POSIX path relative to the repo root
     line: int = Field(ge=1)
     column: int = Field(ge=1)
-    client: str  # e.g. "requests", "httpx.AsyncClient"
+    client: str  # e.g. "requests", "httpx.AsyncClient", "acmepay.Charge.create" (SDK)
     operation: OperationRef
-    url: str  # resolved URL template; interpolations are "{}"
+    url: str | None = None  # resolved URL template ("{}" per interpolation); None if unknown
     confidence: float = Field(default=1.0, ge=0.0, le=1.0)
     found_by: Literal["static", "llm"] = "static"
+    reasoning: str | None = None  # why the LLM Analyst thinks the site is affected
 
 
 class ImpactReport(BaseModel):
@@ -31,3 +32,4 @@ class ImpactReport(BaseModel):
 
     change_id: str
     call_sites: list[CallSite] = Field(default_factory=list[CallSite])
+    notes: list[str] = Field(default_factory=list[str])  # e.g. why the LLM pass stopped

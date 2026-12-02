@@ -281,5 +281,6 @@ Problem: every GitHub Action run starts on a fresh machine, but agents must reme
 | Model resolution | `agents/base.py` only: `--model` override, else `models.<role>`, else `models.default`, else no LLM for that role. A model that can't be built (unknown provider, provider extra not installed, missing API key) is a `ConfigError` naming the fix | §6 |
 | Budget (S4) | One `RunBudget` per run from `budget.max_llm_cost_per_run`; each agent run gets the remainder as pydantic-ai's `cost_limit` plus a request limit (30). Costs come from the library's price table; a model it can't price (e.g. local) is counted as unpriced, logged once, and bounded only by the request limit. Agent errors never carry prompts or response bodies | §6, §8 |
 | Provider extras | `apimend[openai]`, `apimend[anthropic]` install `pydantic-ai-slim`'s provider extras; the base install pulls no provider SDK | §6 |
+| SDK call sites | A change's `sdk_symbols.python` are matched deterministically through the module's imports (`import pkg [as p]`, `from pkg import A [as X]`, `from pkg.A import b`); these sites are certain (`confidence=1.0`, `found_by=static`, `url` empty). The S2 transforms only rewrite raw HTTP calls, so the Fixer marks SDK sites `unresolved` until S5 | §4, manifest spec §4.1 |
 
 New questions go here as they arise.

@@ -10,6 +10,8 @@ from apimend.tools.code_search import (
     HttpCall,
     find_http_calls,
     find_http_calls_in_source,
+    find_sdk_calls,
+    find_sdk_calls_in_source,
 )
 
 SAMPLE_REPO = Path(__file__).resolve().parents[2] / "examples" / "sample-repo"
@@ -198,3 +200,62 @@ def test_hostile_method_argument_does_not_crash() -> None:
 
     assert call.method is None
     assert call.url_source == '"u"'
+
+
+SDK = ["acmepay.Charge.create"]
+
+
+def test_find_sdk_calls_import_styles() -> None:
+    source = dedent(
+        """\
+        import acmepay
+        import acmepay as ap
+        from acmepay import Charge
+        from acmepay import Charge as AcmeCharge
+        from acmepay.Charge import create
+
+        acmepay.Charge.create(amount=1, source="tok")
+        ap.Charge.create(amount=1)
+        Charge.create(amount=1)
+        x = AcmeCharge.create(
+            amount=1,
+        )
+        create(amount=1)
+        """
+    )
+    calls = find_sdk_calls_in_source(source, "app.py", SDK)
+
+    assert [(c.line, c.column, c.symbol) for c in calls] == [
+        (7, 1, "acmepay.Charge.create"),
+        (8, 1, "acmepay.Charge.create"),
+        (9, 1, "acmepay.Charge.create"),
+        (10, 5, "acmepay.Charge.create"),
+        (13, 1, "acmepay.Charge.create"),
+    ]
+    assert {c.file for c in calls} == {"app.py"}
+
+
+def test_find_sdk_calls_ignores_lookalikes() -> None:
+    source = dedent(
+        """\
+        import acmepay
+        import other
+
+        other.Charge.create()
+        acmepay.Charge.retrieve()
+        acmepay.Refund.create()
+        Charge.create()
+        """
+    )
+    assert find_sdk_calls_in_source(source, "app.py", SDK) == []
+
+
+def test_find_sdk_calls_walks_the_repo(tmp_path: Path) -> None:
+    (tmp_path / "pkg").mkdir()
+    (tmp_path / "pkg" / "a.py").write_text("import acmepay\nacmepay.Charge.create()\n")
+    (tmp_path / "b.py").write_text("print(1)\n")
+
+    calls = find_sdk_calls(tmp_path, SDK)
+
+    assert [(c.file, c.line) for c in calls] == [("pkg/a.py", 2)]
+    assert find_sdk_calls(tmp_path, []) == []

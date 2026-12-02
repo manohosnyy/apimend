@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import ast
 import os
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -27,6 +27,10 @@ CONSTRUCTORS: dict[str, dict[str, str]] = {
     "requests": {"Session": "requests.Session", "session": "requests.Session"},
     "httpx": {"Client": "httpx.Client", "AsyncClient": "httpx.AsyncClient"},
 }
+# Every `HttpCall.client` label: the call sites `rename_field` knows how to rewrite.
+HTTP_CLIENTS = frozenset(LIBRARIES) | frozenset(
+    label for table in CONSTRUCTORS.values() for label in table.values()
+)
 VERB_METHODS = frozenset({"get", "post", "put", "patch", "delete", "head", "options"})
 GENERIC_METHODS = frozenset({"request", "stream"})  # (method, url, ...)
 SKIPPED_DIRS = frozenset({"__pycache__", "node_modules", "site-packages", "build", "dist"})
@@ -47,6 +51,17 @@ class HttpCall(BaseModel):
     client: str  # requests | requests.Session | httpx | httpx.Client | httpx.AsyncClient
     method: str | None  # upper case; None when not a string literal
     url_source: str | None  # exact source text of the URL argument
+
+
+class SdkCall(BaseModel):
+    """A call to an SDK callable named in a manifest's `sdk_symbols`."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    file: str
+    line: int  # 1-based
+    column: int  # 1-based, start of the call expression
+    symbol: str  # the matched symbol, e.g. "acmepay.Charge.create"
 
 
 @dataclass(frozen=True)
@@ -82,9 +97,11 @@ def iter_python_files(root: Path) -> Iterator[Path]:
     yield from sorted(found)
 
 
-def find_http_calls(root: Path) -> list[HttpCall]:
-    """All HTTP calls under `root`, sorted by (file, line, column)."""
-    calls: list[HttpCall] = []
+def iter_python_sources(root: Path) -> Iterator[tuple[str, str]]:
+    """(relative POSIX path, text) of every readable source `iter_python_files` yields.
+
+    Files over `MAX_SOURCE_BYTES` and files that aren't UTF-8 are skipped with a warning.
+    """
     for path in iter_python_files(root):
         rel = path.relative_to(root).as_posix()
         try:
@@ -95,8 +112,87 @@ def find_http_calls(root: Path) -> list[HttpCall]:
         except (OSError, UnicodeDecodeError) as exc:
             _log.warning("code_search.skipped_file", file=rel, reason=type(exc).__name__)
             continue
+        yield rel, source
+
+
+def find_http_calls(root: Path) -> list[HttpCall]:
+    """All HTTP calls under `root`, sorted by (file, line, column)."""
+    calls: list[HttpCall] = []
+    for rel, source in iter_python_sources(root):
         calls.extend(find_http_calls_in_source(source, rel))
     return sorted(calls, key=lambda c: (c.file, c.line, c.column))
+
+
+def find_sdk_calls(root: Path, symbols: Sequence[str]) -> list[SdkCall]:
+    """Calls to any of `symbols` (dotted Python paths) under `root`, sorted."""
+    if not symbols:
+        return []
+    calls: list[SdkCall] = []
+    for rel, source in iter_python_sources(root):
+        calls.extend(find_sdk_calls_in_source(source, rel, symbols))
+    return sorted(calls, key=lambda c: (c.file, c.line, c.column))
+
+
+def find_sdk_calls_in_source(source: str, file: str, symbols: Sequence[str]) -> list[SdkCall]:
+    """Calls whose callee resolves to one of `symbols` through this module's imports.
+
+    `import pkg`, `import pkg as p`, `from pkg import A`, `from pkg import A as X` and
+    `from pkg.A import b` are followed; local rebindings and returned objects are not.
+    """
+    wanted = frozenset(symbols)
+    packages = {symbol.split(".", 1)[0] for symbol in wanted}
+    if not any(package in source for package in packages):
+        return []
+    root = SgRoot(source, "python").root()
+    aliases = _import_aliases(root)
+    if not aliases:
+        return []
+    calls: list[SdkCall] = []
+    for call in root.find_all(kind="call"):
+        function = call.field("function")
+        chain = _dotted(function) if function is not None else None
+        if not chain or chain[0] not in aliases:
+            continue
+        symbol = ".".join([aliases[chain[0]], *chain[1:]])
+        if symbol not in wanted:
+            continue
+        start = call.range().start
+        calls.append(
+            SdkCall(file=file, line=start.line + 1, column=start.column + 1, symbol=symbol)
+        )
+    return calls
+
+
+def _import_aliases(root: SgNode) -> dict[str, str]:
+    """Local name -> the dotted path it stands for, from absolute imports."""
+    aliases: dict[str, str] = {}
+    for stmt in root.find_all(kind="import_statement"):
+        for name, local in _imported_names(stmt, skip=None):
+            if local == name:  # `import pkg.sub` binds `pkg`
+                first = name.split(".", 1)[0]
+                aliases[first] = first
+            else:
+                aliases[local] = name
+    for stmt in root.find_all(kind="import_from_statement"):
+        module = stmt.field("module_name")
+        if module is None or module.kind() != "dotted_name":  # skip relative imports
+            continue
+        for name, local in _imported_names(stmt, skip=module):
+            aliases[local] = f"{module.text()}.{name}"
+    return aliases
+
+
+def _dotted(node: SgNode) -> list[str] | None:
+    """`a.b.c` -> ["a", "b", "c"]; None for anything but names and attributes."""
+    if node.kind() == "identifier":
+        return [node.text()]
+    if node.kind() == "attribute":
+        obj, attr = node.field("object"), node.field("attribute")
+        head = _dotted(obj) if obj is not None else None
+        if head is None or attr is None:
+            return None
+        return [*head, attr.text()]
+    return None
 
 
 def find_http_calls_in_source(source: str, file: str) -> list[HttpCall]:

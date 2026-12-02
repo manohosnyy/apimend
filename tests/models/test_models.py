@@ -197,3 +197,15 @@ def test_migration_plan_and_full_run_state_round_trip() -> None:
     )
 
     assert RunState.model_validate_json(state.model_dump_json()) == state
+
+
+def test_impact_report_notes_default_empty() -> None:
+    assert ImpactReport(change_id="x").notes == []
+
+
+def test_call_site_url_optional() -> None:
+    site = _site(url=None, client="acmepay.Charge.create", reasoning=None)
+
+    assert site.url is None
+    assert site.reasoning is None
+    assert _site(found_by="llm", reasoning="calls the wrapper").reasoning == "calls the wrapper"

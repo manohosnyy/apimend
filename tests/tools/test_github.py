@@ -234,6 +234,37 @@ def test_push_branch_pushes_to_bare_remote(local_repo: Path, remote_root: Path) 
     )
 
 
+def test_push_branch_works_from_a_shallow_clone(tmp_path: Path, remote_root: Path) -> None:
+    """actions/checkout clones with depth 1 by default; the remote already has the history."""
+    remote = remote_root / "acme" / "shop.git"
+    seed = tmp_path / "seed"
+    seed.mkdir()
+    _git(seed, "init", "-q", "-b", "main")
+    for n in ("1", "2"):
+        (seed / "a.txt").write_text(n)
+        _git(seed, "add", "a.txt")
+        _git(seed, "-c", "user.name=t", "-c", "user.email=t@x", "commit", "-q", "-m", n)
+    _git(seed, "push", "-q", str(remote), "main")
+    clone = tmp_path / "clone"
+    _git(tmp_path, "clone", "-q", "--depth", "1", remote.as_uri(), str(clone))
+    assert _git(clone, "rev-parse", "--is-shallow-repository").strip() == "true"
+    (clone / "a.txt").write_text("fixed")
+    _git(clone, "checkout", "-q", "-b", "apimend/x")
+    _git(clone, "-c", "user.name=t", "-c", "user.email=t@x", "commit", "-qam", "fix")
+
+    asyncio.run(
+        push_branch(
+            clone,
+            repo="acme/shop",
+            branch="apimend/x",
+            token=TOKEN,
+            server_url=remote_root.as_uri(),
+        )
+    )
+
+    assert _git(remote, "rev-parse", "refs/heads/apimend/x") == _git(clone, "rev-parse", "HEAD")
+
+
 def test_push_failure_message_never_contains_the_token(
     local_repo: Path, remote_root: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -268,6 +268,11 @@ async def push_branch(
         await sandbox.run_git(
             [*_ISOLATED_GIT, "init", "--quiet", "--bare", str(staging)], cwd=Path(tmp)
         )
+        # actions/checkout clones with depth 1: let the staging repo take a shallow history.
+        # GitHub already has the commits below the shallow boundary.
+        await sandbox.run_git(
+            [*_ISOLATED_GIT, "config", "receive.shallowUpdate", "true"], cwd=staging
+        )
         await sandbox.run_git(
             [*_ISOLATED_GIT, "push", "--quiet", "--no-verify", str(staging), f"{ref}:{ref}"],
             cwd=git_root,

@@ -269,3 +269,11 @@ def test_partially_literal_env_access_is_non_literal(line: str) -> None:
 
     assert violation.rule == "secret_reference_changed"
     assert "non-literal" in violation.detail
+
+
+def test_decoy_literal_cannot_cancel_a_dynamic_access() -> None:
+    line = "x = myenviron['K']; key = os.environ[name]"
+
+    violations = find_violations(_diff("app.py", [], [line]))
+
+    assert any("non-literal" in v.detail for v in violations)

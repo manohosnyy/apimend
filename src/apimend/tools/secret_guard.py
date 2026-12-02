@@ -46,12 +46,13 @@ SECRET_CONFIG_PATTERNS = (
     "credentials*",
     "*secret*",
 )
-_REFERENCE = re.compile(
+# A literal env reference, matched only at an `_ENV_ACCESS` token's own offset.
+_LITERAL_ENV = re.compile(
     r"""environ\s*\[\s*['"](?P<a>[^'"]+)['"]\s*\]"""
     r"""|environ\.get\(\s*['"](?P<b>[^'"]+)['"]\s*[,)]"""
     r"""|getenv\(\s*['"](?P<c>[^'"]+)['"]\s*[,)]"""
-    r"""|\bsecrets\.(?P<d>[A-Za-z_][A-Za-z0-9_]*)"""
 )
+_SECRETS_REF = re.compile(r"\bsecrets\.([A-Za-z_][A-Za-z0-9_]*)")
 _CREDENTIALS: tuple[tuple[str, re.Pattern[str]], ...] = tuple(
     (name, re.compile(pattern))
     for name, pattern in (
@@ -255,16 +256,20 @@ def _parse(diff: str) -> list[_FileDiff]:
 
 
 def _references(lines: list[str]) -> Counter[str]:
-    """Secret names referenced, plus a count of environment accesses with no literal name."""
+    """Secret names referenced, plus a count of environment accesses with no literal name.
+
+    Each `environ` / `getenv` token is classified at its own offset, so a literal
+    reference elsewhere on the line can never stand in for a dynamic one."""
     names: Counter[str] = Counter()
     for line in lines:
-        literal_env = 0
-        for match in _REFERENCE.finditer(line):
-            names[next(g for g in match.groups() if g is not None)] += 1
-            literal_env += match.group("d") is None
-        dynamic = len(_ENV_ACCESS.findall(line)) - literal_env
-        if dynamic > 0:
-            names[_NON_LITERAL] += dynamic
+        for match in _SECRETS_REF.finditer(line):
+            names[match.group(1)] += 1
+        for access in _ENV_ACCESS.finditer(line):
+            literal = _LITERAL_ENV.match(line, access.start())
+            if literal is None:
+                names[_NON_LITERAL] += 1
+            else:
+                names[next(g for g in literal.groups() if g is not None)] += 1
     return names
 
 

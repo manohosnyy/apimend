@@ -120,8 +120,22 @@ def configure_logging(
     )
 
 
+class _NamedLogger:
+    """Resolves the structlog logger on every call, never at creation time.
+
+    Modules create loggers at import time, before the CLI calls `configure_logging`.
+    `structlog.get_logger().bind()` would freeze structlog's defaults (stdout, debug
+    level) into such a logger and pollute `--json` output on stdout.
+    """
+
+    def __init__(self, name: str) -> None:
+        self._name = name
+
+    def __getattr__(self, attr: str) -> Any:
+        # Bind after creation: `get_logger(logger=...)` collides with wrap_logger's parameter.
+        return getattr(structlog.get_logger().bind(logger=self._name), attr)
+
+
 def get_logger(name: str) -> structlog.typing.FilteringBoundLogger:
-    """Return a bound logger tagged with `logger=<name>`."""
-    # Bind after creation: `get_logger(logger=...)` collides with wrap_logger's own parameter.
-    logger: structlog.typing.FilteringBoundLogger = structlog.get_logger().bind(logger=name)
-    return logger
+    """Return a logger tagged with `logger=<name>` that follows the current configuration."""
+    return cast(structlog.typing.FilteringBoundLogger, _NamedLogger(name))

@@ -13,11 +13,14 @@ import httpx
 import typer
 
 from apimend import __version__
+from apimend.agents.analyst import LLMAnalyst
+from apimend.agents.base import RunBudget, build_model, resolve_model
 from apimend.config import find_config
 from apimend.errors import ApimendError, ConfigError
 from apimend.log import configure_logging
 from apimend.models import RunState
 from apimend.orchestrator.github_run import GitHubTarget, RunResult, run_github
+from apimend.orchestrator.interface import Analyst
 from apimend.orchestrator.pipeline import FixResult
 from apimend.orchestrator.pipeline import fix as run_fix
 from apimend.orchestrator.pipeline import scan as run_scan
@@ -128,19 +131,30 @@ def _render_table(state: RunState) -> str:
         report = impacts.get(event.change_id)
         sites = report.call_sites if report else []
         total += len(sites)
+        lines.extend(f"  note: {note}" for note in (report.notes if report else []))
         if not sites:
             lines.append("  (no affected call sites)")
         locations = [f"{s.file}:{s.line}:{s.column}" for s in sites]
         loc_width = max(map(len, locations), default=0)
         client_width = max((len(s.client) for s in sites), default=0)
         for location, site in zip(locations, sites, strict=True):
-            lines.append(
-                f"  {location:<{loc_width}}  {site.client:<{client_width}}  {site.operation}"
-            )
+            row = f"  {location:<{loc_width}}  {site.client:<{client_width}}  {site.operation}"
+            if site.found_by == "llm":
+                lines.append(f"{row}  confidence={site.confidence:.2f} (llm)")
+                if site.reasoning:
+                    lines.append(f"    why: {site.reasoning}")
+            else:
+                lines.append(row)
     noun = "change" if len(state.events) == 1 else "changes"
     site_noun = "call site" if total == 1 else "call sites"
     lines.append(f"{total} affected {site_noun} across {len(state.events)} {noun}.")
     return "\n".join(lines)
+
+
+_NO_MODEL_NOTE = (
+    "note: LLM analysis off: no model configured "
+    "(set models.analyst or models.default in .apimend.yml, or pass --model)"
+)
 
 
 @app.command()
@@ -151,11 +165,47 @@ def scan(
     json_output: Annotated[
         bool, typer.Option("--json", help="Print the run state as JSON instead of a table.")
     ] = False,
+    model: Annotated[
+        str | None,
+        typer.Option(
+            "--model",
+            metavar="PROVIDER:MODEL",
+            help="Model for the LLM Analyst (default: models.analyst or models.default).",
+        ),
+    ] = None,
+    static: Annotated[
+        bool, typer.Option("--static", help="Use only the deterministic analysis, no model.")
+    ] = False,
+    config: Annotated[
+        Path | None,
+        typer.Option(help="Config file (default: <repo>/.apimend.yml if present)."),
+    ] = None,
 ) -> None:
     """Find call sites affected by API changes. Makes no edits."""
     with _user_errors():
-        state = asyncio.run(run_scan(repo, load_manifest(manifest), load_spec(spec)))
-        typer.echo(state.model_dump_json(indent=2) if json_output else _render_table(state))
+        if model is not None and static:
+            raise ConfigError("--model and --static cannot be used together")
+        spec_index = load_spec(spec)
+        analyst: Analyst | None = None
+        budget: RunBudget | None = None
+        if not static:
+            settings = find_config(repo, config)
+            chosen = resolve_model("analyst", settings, override=model)
+            if chosen is None:
+                typer.echo(_NO_MODEL_NOTE, err=True)
+            else:
+                budget = RunBudget(settings.budget.max_llm_cost_per_run)
+                analyst = LLMAnalyst(spec_index, model=build_model(chosen), budget=budget)
+        state = asyncio.run(run_scan(repo, load_manifest(manifest), spec_index, analyst=analyst))
+        if json_output:
+            typer.echo(state.model_dump_json(indent=2))
+            return
+        typer.echo(_render_table(state))
+        if budget is not None:
+            cost = f"LLM cost: ${budget.spent:.4f}"
+            if budget.unpriced_runs:
+                cost += f" ({_plural(budget.unpriced_runs, 'unpriced run')})"
+            typer.echo(cost)
 
 
 _OWN_CREDENTIALS = frozenset({"GITHUB_TOKEN", "GH_TOKEN"})

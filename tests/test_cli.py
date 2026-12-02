@@ -120,3 +120,87 @@ def test_fix_pass_env_requires_the_variable_to_be_set(
 
     assert result.exit_code == 1
     assert "APIMEND_TEST_UNSET_VAR is not set" in result.stderr
+
+
+def _wrapper_repo(tmp_path: Path) -> Path:
+    (tmp_path / "app.py").write_text(
+        "from client import AcmeClient\n\n"
+        'AcmeClient().post("/v1/charges", json={"source": "tok"})\n',
+        encoding="utf-8",
+    )
+    return tmp_path
+
+
+def test_scan_without_model_is_static_with_note(tmp_path: Path) -> None:
+    repo = _wrapper_repo(tmp_path)
+    result = runner.invoke(app, ["scan", str(repo), *SCAN_OPTIONS])
+    static = runner.invoke(app, ["scan", str(repo), "--static", *SCAN_OPTIONS])
+
+    assert result.exit_code == 0, result.stderr
+    assert "note: LLM analysis off: no model configured" in result.stderr
+    assert result.stdout == static.stdout
+    assert result.stdout.endswith("0 affected call sites across 1 change.\n")
+
+
+def test_scan_static_flag_has_no_note(tmp_path: Path) -> None:
+    result = runner.invoke(app, ["scan", str(tmp_path), "--static", *SCAN_OPTIONS])
+
+    assert result.exit_code == 0
+    assert "note:" not in result.stderr
+
+
+def test_scan_model_and_static_conflict(tmp_path: Path) -> None:
+    result = runner.invoke(
+        app, ["scan", str(tmp_path), "--static", "--model", "openai:x", *SCAN_OPTIONS]
+    )
+
+    assert result.exit_code == 1
+    assert "error: --model and --static" in result.stderr
+
+
+def test_scan_bad_model_string_is_a_one_line_error(tmp_path: Path) -> None:
+    result = runner.invoke(app, ["scan", str(tmp_path), "--model", "gpt-5", *SCAN_OPTIONS])
+
+    assert result.exit_code == 1
+    assert result.stderr.startswith("error: model 'gpt-5' must be written as provider:model")
+    assert "Traceback" not in result.stderr
+
+
+def test_scan_table_shows_llm_confidence_and_reason(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from pydantic_ai.messages import ModelMessage, ModelResponse, ToolCallPart
+    from pydantic_ai.models.function import AgentInfo, FunctionModel
+
+    import apimend.cli
+
+    def script(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        site = {
+            "file": "app.py",
+            "line": 3,
+            "client": "AcmeClient.post",
+            "confidence": 0.9,
+            "reasoning": "posts /v1/charges\x1b[31m\nvia the wrapper",
+        }
+        return ModelResponse(parts=[ToolCallPart(info.output_tools[0].name, {"sites": [site]})])
+
+    seen: list[str] = []
+
+    def fake_build_model(spec: str) -> FunctionModel:
+        seen.append(spec)
+        return FunctionModel(script)
+
+    monkeypatch.setattr(apimend.cli, "build_model", fake_build_model)
+    repo = _wrapper_repo(tmp_path)
+    (repo / ".apimend.yml").write_text("models:\n  analyst: acme:analyst-1\n", encoding="utf-8")
+
+    result = runner.invoke(app, ["scan", str(repo), *SCAN_OPTIONS])
+
+    assert result.exit_code == 0, result.stderr
+    assert seen == ["acme:analyst-1"]
+    lines = result.stdout.splitlines()
+    assert lines[1] == "  app.py:3:1  AcmeClient.post  POST /v1/charges  confidence=0.90 (llm)"
+    assert lines[2] == "    why: posts /v1/charges [31m via the wrapper"
+    assert "\x1b" not in result.stdout
+    assert lines[-1] == "LLM cost: $0.0000 (1 unpriced run)"
+    assert "note:" not in result.stderr

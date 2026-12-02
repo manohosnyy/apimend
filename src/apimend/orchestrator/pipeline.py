@@ -198,10 +198,13 @@ def commit_message(manifest: Manifest, patch: Patch) -> str:
     )
 
 
-async def scan(repo: Path, manifest: Manifest, spec: SpecIndex) -> RunState:
-    """Watch + analyze one manifest against `repo`, with the deterministic stages."""
+async def scan(
+    repo: Path, manifest: Manifest, spec: SpecIndex, *, analyst: Analyst | None = None
+) -> RunState:
+    """Watch + analyze one manifest against `repo`. `analyst` defaults to the
+    deterministic `StaticAnalyst`."""
     _preflight(manifest, spec)
-    pipeline = Pipeline(watcher=StaticWatcher(manifest), analyst=StaticAnalyst(spec))
+    pipeline = Pipeline(watcher=StaticWatcher(manifest), analyst=analyst or StaticAnalyst(spec))
     return await pipeline.run(RunState(repo=repo))
 
 

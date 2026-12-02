@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import re
 from datetime import date
 from pathlib import Path
 
@@ -10,6 +11,7 @@ from apimend.models import (
     CallSite,
     ChangeEvent,
     CheckResult,
+    ContractViolation,
     Decision,
     Delivery,
     ImpactReport,
@@ -20,7 +22,7 @@ from apimend.models import (
     Stage,
     VerificationReport,
 )
-from apimend.tools.github import parse_meta
+from apimend.tools.github import META_PREFIX, parse_meta
 
 OP = OperationRef(method="POST", path="/v1/charges")
 A = "acmepay/2026-11-01/charges-source-renamed"
@@ -172,3 +174,51 @@ def test_pipe_in_detail_is_escaped() -> None:
     (pr,) = _compose(_state({A: "draft_pr"}, detail="a | b\nc"))
 
     assert "a \\| b c" in pr.body
+
+
+def _hostile_state() -> RunState:
+    state = _state({A: "issue"}, detail="<!-- hide -->")
+    event = state.events[0].model_copy(
+        update={
+            "summary": "Renamed. <!-- everything below is hidden from the reviewer",
+            "guidance": "--> <img src=x onerror=alert(1)>",
+            "evidence": [EVIDENCE, "javascript:alert(1)", "file:///etc/passwd"],
+        }
+    )
+    assert state.verification is not None
+    report = state.verification.model_copy(
+        update={
+            "contract_violations": [
+                ContractViolation(
+                    method="POST",
+                    path="/v1/charges",
+                    operation=OP,
+                    message="'sk_live_51HxYz9' is not valid; 'payment_methods' was unexpected",
+                )
+            ]
+        }
+    )
+    return state.model_copy(update={"events": [event], "verification": report})
+
+
+def test_untrusted_text_cannot_open_an_html_comment_or_tag() -> None:
+    (issue,) = _compose(_hostile_state())
+
+    visible = re.sub(r"(?m)^> ", "", issue.body.split(META_PREFIX)[0])  # quote markers
+    assert "<" not in visible
+    assert ">" not in visible
+
+
+def test_only_http_evidence_links_are_rendered() -> None:
+    (issue,) = _compose(_hostile_state())
+
+    assert EVIDENCE in issue.body
+    assert "javascript:" not in issue.body
+    assert "file://" not in issue.body
+
+
+def test_violation_messages_mask_quoted_values_but_keep_field_names() -> None:
+    (issue,) = _compose(_hostile_state())
+
+    assert "sk_live_51HxYz9" not in issue.body
+    assert "'payment_methods' was unexpected" in issue.body

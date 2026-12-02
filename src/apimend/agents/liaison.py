@@ -9,6 +9,7 @@ It returns `Delivery` models only: opening them is the orchestrator's job.
 
 from __future__ import annotations
 
+import re
 from collections.abc import Sequence
 from typing import Literal
 
@@ -26,8 +27,35 @@ from apimend.tools.github import render_meta
 _NEVER_MERGES = "apimend never merges: a human reviews and merges this change."
 
 
+_QUOTED = re.compile(r"'([^']*)'|\"([^\"]*)\"")
+_FIELD_NAME = re.compile(r"[a-z][a-z_]{0,39}")
+_MAX_MESSAGE = 300
+
+
+def _text(text: str) -> str:
+    """Untrusted text (manifest fields, outcome details, tool messages) as inert
+    Markdown: no HTML tags or comments, so nothing can hide the rest of the body."""
+    return text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+
+
 def _cell(text: str) -> str:
-    return text.replace("|", "\\|").replace("\r", " ").replace("\n", " ")
+    return _text(text).replace("|", "\\|").replace("\r", " ").replace("\n", " ")
+
+
+def _mask_values(message: str) -> str:
+    """Validator messages quote request values, and PR bodies are public: keep quoted
+    field names (lowercase snake_case), mask anything else."""
+
+    def keep_names(match: re.Match[str]) -> str:
+        literal = match.group(1) if match.group(1) is not None else match.group(2)
+        return match.group(0) if _FIELD_NAME.fullmatch(literal) else "'***'"
+
+    masked = _QUOTED.sub(keep_names, message)
+    return masked if len(masked) <= _MAX_MESSAGE else masked[:_MAX_MESSAGE] + "…"
+
+
+def _is_http(url: str) -> bool:
+    return url.startswith(("https://", "http://")) and not any(c.isspace() for c in url)
 
 
 def _change_section(state: RunState, event: ChangeEvent, decision: Decision) -> list[str]:
@@ -39,22 +67,23 @@ def _change_section(state: RunState, event: ChangeEvent, decision: Decision) -> 
             for o in state.patch.outcomes
             if o.change_id == event.change_id
         }
-    meta = f"**Operation:** `{event.operation}` · **Fixability:** `{event.fixability}`"
+    meta = f"**Operation:** `{_cell(str(event.operation))}` · **Fixability:** `{event.fixability}`"
     if event.sunset_at:
         meta += f" · **Sunset:** {event.sunset_at.isoformat()}"
-    lines = [f"### `{event.change_id}`", "", event.summary.strip(), "", meta, ""]
-    lines += [f"**Routing:** {'; '.join(decision.reasons)}", ""]
+    lines = [f"### `{event.change_id}`", "", _text(event.summary.strip()), "", meta, ""]
+    lines += [f"**Routing:** {_cell('; '.join(decision.reasons))}", ""]
     if event.guidance:
         lines += [f"> {_cell(event.guidance.strip())}", ""]
-    if event.evidence:
-        lines += ["**Evidence**", "", *(f"- {url}" for url in event.evidence), ""]
+    links = [url for url in event.evidence if _is_http(url)]
+    if links:
+        lines += ["**Evidence**", "", *(f"- {_text(url)}" for url in links), ""]
     lines += ["| Call site | Client | Status | Detail |", "|---|---|---|---|"]
     for site in impact.call_sites if impact else []:
         outcome = outcomes.get((site.file, site.line, site.column))
         status = outcome.status if outcome else "not changed"
         detail = _cell(outcome.detail) if outcome else ""
         lines.append(
-            f"| {_cell(site.file)}:{site.line}:{site.column} | {site.client} | {status} "
+            f"| {_cell(site.file)}:{site.line}:{site.column} | {_cell(site.client)} | {status} "
             f"| {detail} |"
         )
     return [*lines, ""]
@@ -64,12 +93,14 @@ def _verification_section(report: VerificationReport | None) -> list[str]:
     if report is None:
         return ["## Verification", "", "No fix was applied, so nothing was verified.", ""]
     lines = ["## Verification", "", "| Check | Status | Summary |", "|---|---|---|"]
-    lines += [f"| {c.name} | {c.status} | {_cell(c.summary)} |" for c in report.checks]
+    lines += [
+        f"| {c.name} | {c.status} | {_cell(_mask_values(c.summary))} |" for c in report.checks
+    ]
     lines.append("")
     if report.contract_violations:
         lines += ["**Contract violations**", ""]
         lines += [
-            f"- `{v.method} {_cell(v.path)}`: {_cell(v.message)}"
+            f"- `{v.method} {_cell(v.path)}`: {_cell(_mask_values(v.message))}"
             for v in report.contract_violations
         ]
         lines.append("")

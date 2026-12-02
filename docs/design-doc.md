@@ -1,8 +1,9 @@
-# apimend: Design Doc (v0.5)
+# apimend: Design Doc (v0.6)
 
 *Open-source, model-agnostic agentic engine that turns API changes into verified Pull Requests. "Dependabot for APIs."*
 
 **Changelog**
+- v0.6: S3 decisions: GitHub mode (`apimend run`), action routing caps, dedup, delivery grouping, PR body safety, token handling in the Action (§13); layout adds `models/delivery.py`, `orchestrator/github_run.py`, `action/entrypoint.sh`.
 - v0.5: S2 decisions: contract recording and coverage, sandbox environment, local fix delivery, `secret_guard` rules (§13); layout adds `models/fix.py`, `tools/transforms.py`, `tools/_contract_recorder.py`, `report.py`.
 - v0.4: Closed all open questions. Name decided (**apimend**); repo-memory persistence designed (§9). Manifest-level questions closed in manifest spec v0.3.
 - v0.3: Synced with manifest spec v0.2: `adoption` config key, action-routing rule, webhook handlers in Analyst scope; closed manifest-format and registry-bootstrap questions.
@@ -113,6 +114,7 @@ apimend/
 │   │   ├── plan.py             # MigrationPlan, FixStrategy
 │   │   ├── fix.py              # Patch, SiteOutcome (what the Fixer changed; no reasoning)
 │   │   ├── verification.py     # VerificationReport
+│   │   ├── delivery.py         # Autonomy, Action, Decision, Delivery (policy + Liaison output)
 │   │   ├── memory.py           # RepoMemory, PROutcome, PRMeta
 │   │   └── run.py              # RunState
 │   ├── agents/                 # one PydanticAI Agent per role
@@ -137,6 +139,7 @@ apimend/
 │   ├── orchestrator/
 │   │   ├── interface.py        # Orchestrator + stage protocols (swap points)
 │   │   ├── pipeline.py         # explicit state machine
+│   │   ├── github_run.py       # GitHub mode: dedup → pipeline → push + PR / issue
 │   │   └── policy.py           # action routing (§4), autonomy, adoption, budgets
 │   ├── registry/
 │   │   ├── schema.py           # migration-manifest spec (Pydantic → JSON Schema)
@@ -149,7 +152,7 @@ apimend/
 │       ├── branch_store.py     # orphan-branch backend (CI)
 │       ├── local_store.py      # .apimend/ backend (CLI)
 │       └── rebuild.py          # reconstruct memory from PR/issue metadata
-├── action/                     # GitHub Action (action.yml + entrypoint)
+├── action/                     # GitHub Action (composite action.yml + entrypoint.sh)
 ├── evals/                      # benchmark cases, runner, scoring
 ├── examples/sample-repo/       # demo consumer repo pinned to old API shapes
 └── tests/
@@ -263,5 +266,16 @@ Problem: every GitHub Action run starts on a fresh machine, but agents must reme
 | `secret_guard` rules | Diff-based: literal credentials on added lines; per-file env/secret names on removed vs added lines (non-literal access counts as its own name); secret config paths (old and new names, case-insensitive). Binary or malformed diffs fail closed (`uninspectable_change`). Known gaps, to close before the S5 LLM Fixer: the comparison is per line, so it misses a renamed name on the middle line of a multi-line call, through an alias (`E = os.environ`), or via `config(...)` / `settings.X`. Python files should then be compared on the AST of the before and after files | §7 rule 6 |
 | Lint and types in verification | ruff / mypy / pyright run only if the repo configures them, only on changed files, and are skipped when not installed in its environment | §4 |
 | `ChangeEvent` transforms | `ChangeEvent` now carries the manifest's `transforms` (as `RenameFieldSpec`) and `guidance`. `rename_field` rewrites dict literals, `dict(...)` calls and once-bound local names passed as `json=` / `data=` / `params=`. A local name is followed only when all its uses are visible: passed to a helper, aliased, used in a method call or a nested scope, read by the old/new key, or in a lambda makes the site `unresolved` | §4, manifest spec §6 |
+| Spec source for `run` before S6 | `--spec` / `--to-spec` files (Action inputs `spec` / `to-spec`), like `fix` | plan S3 |
+| GitHub mode entry point | `apimend run` (the design's `scan \| fix \| run`). `fix` without `--local` is an error that points to `run` | §10 |
+| Routing caps in S3 | `auto` → `pr`, `assisted` → `issue` until the LLM Fixer (S5), `report_only` → `issue`; `generated` tier → `draft_pr`; Verifier: a change with no applied site, or an unverified patch → `issue`, applied but with unresolved sites → `draft_pr`; no call sites → `skip`. The action is the most conservative cap; `pr` is ready for review, never merged | §4, manifest spec §3, §7 |
+| Delivery grouping | One release → at most one PR (changes routed `draft_pr`/`pr`; draft unless all are `pr`) and one issue (changes routed `issue`). `skip` and `report` appear only in the job summary. The branch is `apimend/<release-id>` | §4 |
+| Liaison and GitHub | The Liaison returns `Delivery` models (title, body, change ids); only `orchestrator/github_run.py` calls `tools/github.py`, so agents never touch GitHub | §7 rule 3 |
+| Dedup (S3, before repo memory in S8) | Read from GitHub: every item with the `apimend` label and a valid `apimend:meta` block, in any state, PR or issue. A change id found there is skipped (`already handled in <url>`): open or merged PRs, and per §9 closed-unmerged PRs and issues too. Read before any work, so a fully handled release creates no worktree | §9 |
+| Metadata block | `<!-- apimend:meta {json} -->`, last block in the body wins; `<`, `>`, `&` are JSON-escaped so no value can close the comment; malformed blocks are ignored | §9 |
+| PR and issue body safety | Bodies can be public. Manifest text, outcome details and messages are HTML-escaped (nothing can open a comment that hides the evidence); only http(s) evidence links are rendered; text in code spans cannot end the span. Contract-violation messages are masked deny-by-default: only validator vocabulary, JSON pointers and quoted snake_case field names survive, since validators quote request values | §3 principle 5 |
+| Push | `git push --force-with-lease=<ref>: <server>/<repo>.git <ref>:<ref>`: create-only (fails if the remote branch exists, even as a fast-forward). The token goes through `GIT_CONFIG_*` env (an empty `extraheader` first clears one the checkout persisted), never argv; git's stderr is scrubbed of the token and its base64 form | §10 |
+| Token in the Action | The example workflow checks out with `persist-credentials: false`. The Action writes the token to a private file in `RUNNER_TEMP`; `apimend run` reads and deletes it before any test runs, and an `always()` step removes it, so the process that starts the repo's tests never has it in its environment. `--pass-env` refuses `GITHUB_TOKEN`, `GH_TOKEN`, `ACTIONS_*`, `APIMEND_GITHUB_*`. Not yet: running the tests as another OS user or in a container | §3 principle 6 |
+| GitHub API pagination | At most 20 pages; a `Link: next` outside the API host is refused, so the token is never sent elsewhere | §7 |
 
 New questions go here as they arise.

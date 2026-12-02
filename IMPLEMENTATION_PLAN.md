@@ -116,17 +116,17 @@ S0 → S1 → S2 → S3 ─────────────→ S8
 **Scope:** deterministic Liaison, `tools/github.py`, `orchestrator/policy.py`, `config.py`, `action/`.
 
 **Tasks**
-- [ ] `config.py`: load and validate `.apimend.yml` (`providers`, `autonomy`, `adoption`, `schedule`, `models`, `budget`, `conventions`).
-- [ ] `orchestrator/policy.py`: action = most conservative of fixability, trust tier, Verifier result, autonomy.
-- [ ] `tools/github.py`: create branch, push, open draft PR or issue; hidden `<!-- apimend:meta {...} -->` block in every body.
-- [ ] Liaison (templated, no LLM yet): PR body with summary, evidence links, sunset date, affected call sites, verification results.
-- [ ] Dedup from PR metadata: skip a change id that already has an open or merged apimend PR.
-- [ ] `action/action.yml` + entrypoint; example workflow with a `concurrency` group and least-privilege permissions.
+- [x] `config.py`: load and validate `.apimend.yml` (`providers`, `autonomy`, `adoption`, `schedule`, `models`, `budget`, `conventions`).
+- [x] `orchestrator/policy.py`: action = most conservative of fixability, trust tier, Verifier result, autonomy.
+- [x] `tools/github.py`: create branch, push, open draft PR or issue; hidden `<!-- apimend:meta {...} -->` block in every body.
+- [x] Liaison (templated, no LLM yet): PR body with summary, evidence links, sunset date, affected call sites, verification results.
+- [x] Dedup from PR metadata: skip a change id that already has an open or merged apimend PR.
+- [x] `action/action.yml` + entrypoint; example workflow with a `concurrency` group and least-privilege permissions.
 - [ ] Push the sample repo to a public test GitHub repo for the demo.
 
 **Done when**
-- [ ] A scheduled run on the test repo opens exactly one draft PR; a second run opens none (dedup).
-- [ ] `autonomy: issue` produces an issue instead of a PR; `report` produces only the Action summary.
+- [ ] A scheduled run on the test repo opens exactly one draft PR; a second run opens none (dedup). *(Verified offline against a fake GitHub API and a local bare remote: `tests/orchestrator/test_github_run.py`, `tests/test_run_cli.py`. Tick after the run on the public test repo.)*
+- [x] `autonomy: issue` produces an issue instead of a PR; `report` produces only the Action summary. *(`tests/orchestrator/test_github_run.py`)*
 
 **Demo:** run the Action manually on the test repo and open the resulting draft PR.
 

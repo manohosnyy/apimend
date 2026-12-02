@@ -23,14 +23,17 @@ jobs:
   apimend:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           # Keep the token out of .git/config, where the repo's tests could read it.
           # apimend passes it to git itself, only for its own push.
           persist-credentials: false
-      - uses: astral-sh/setup-uv@v6
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6.8.0
       - name: Install the repo's own environment (its tests run during verification)
         run: uv sync --locked
+      # Third-party actions are pinned to commit SHAs (this job can push and open PRs);
+      # let Dependabot or Renovate update the pins. Pin apimend to a commit SHA too once
+      # it has releases; @main tracks unreleased code.
       - uses: manohosnyy/apimend/action@main
         with:
           manifest: apimend/acmepay-2026-11-01.yaml

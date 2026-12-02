@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+import re
 import stat
 from pathlib import Path
 from typing import Any, cast
@@ -180,3 +181,21 @@ def test_entrypoint_rejects_invalid_pass_env_names(tmp_path: Path, names: str) -
 
     assert result.returncode != 0
     assert "invalid pass-env name" in result.stderr
+
+
+_SHA_PIN = re.compile(r"^[^@\s]+@[0-9a-f]{40}$")
+
+
+def _uses(steps: list[dict[str, Any]]) -> list[str]:
+    return [str(s["uses"]) for s in steps if "uses" in s]
+
+
+def test_third_party_actions_are_pinned_to_commit_shas() -> None:
+    action_steps = _yaml(ACTION_DIR / "action.yml")["runs"]["steps"]
+    workflow_steps = _yaml(WORKFLOW)["jobs"]["apimend"]["steps"]
+    third_party = [
+        u for u in _uses(action_steps) + _uses(workflow_steps) if "/apimend/action@" not in u
+    ]
+
+    assert third_party
+    assert [u for u in third_party if not _SHA_PIN.match(u)] == []

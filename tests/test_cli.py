@@ -106,3 +106,17 @@ def test_unknown_log_level_is_a_user_error_not_a_traceback(tmp_path: Path) -> No
     assert result.exit_code == 1
     assert "unknown log level 'verbose'" in result.stderr
     assert result.exception is None or isinstance(result.exception, SystemExit)
+
+
+def test_fix_pass_env_requires_the_variable_to_be_set(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("APIMEND_TEST_UNSET_VAR", raising=False)
+
+    result = runner.invoke(
+        app,
+        ["fix", str(tmp_path), "--local", *FIX_OPTIONS, "--pass-env", "APIMEND_TEST_UNSET_VAR"],
+    )
+
+    assert result.exit_code == 1
+    assert "APIMEND_TEST_UNSET_VAR is not set" in result.stderr

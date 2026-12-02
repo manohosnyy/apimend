@@ -206,3 +206,41 @@ def test_commit_failure_after_verification_still_writes_the_report(
     text = report.read_text(encoding="utf-8")
     assert "Branch not created: git commit failed: boom" in text
     assert _git(sample_git_repo, "branch", "--list", BRANCH).strip() == ""
+
+
+def test_pass_env_reaches_the_repos_tests(
+    sample_git_repo: Path, sample_python: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (sample_git_repo / "tests" / "test_env_needed.py").write_text(
+        "import os\n\ndef test_needs_env():\n    assert os.environ['SHOP_MODE'] == 'test'\n",
+        encoding="utf-8",
+    )
+    _git(sample_git_repo, "add", "-A")
+    _git(sample_git_repo, "-c", "user.name=t", "-c", "user.email=t@e", "commit", "-qm", "env")
+    monkeypatch.setenv("SHOP_MODE", "test")
+
+    without = _fix(sample_git_repo, sample_python, tmp_path / "a.md")
+    _git(sample_git_repo, "worktree", "prune")
+    with_env = runner.invoke(
+        app,
+        [
+            "fix",
+            str(sample_git_repo),
+            "--local",
+            "--manifest",
+            str(MANIFEST),
+            "--spec",
+            str(OLD_SPEC),
+            "--to-spec",
+            str(NEW_SPEC),
+            "--python",
+            str(sample_python),
+            "--report",
+            str(tmp_path / "b.md"),
+            "--pass-env",
+            "SHOP_MODE",
+        ],
+    )
+
+    assert without.exit_code == 1
+    assert with_env.exit_code == 0, with_env.stdout + with_env.stderr

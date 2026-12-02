@@ -39,9 +39,15 @@ _MAX_DETAILS = 20
 
 class StaticVerifier:
     def __init__(
-        self, to_spec: Mapping[str, Any], *, python: Path, test_timeout: float = TEST_TIMEOUT
+        self,
+        to_spec: Mapping[str, Any],
+        *,
+        python: Path,
+        test_timeout: float = TEST_TIMEOUT,
+        env: Mapping[str, str] | None = None,
     ) -> None:
         self._spec = to_spec
+        self._env = dict(env or {})
         self._python = python
         self._timeout = test_timeout
         info: object = to_spec.get("info")
@@ -58,7 +64,7 @@ class StaticVerifier:
         guard = CheckResult(name="secret_guard", status="passed", summary="no secrets touched")
         root = state.source_dir
         tests, recordings, record_errors = await record_test_run(
-            self._python, root, timeout=self._timeout
+            self._python, root, timeout=self._timeout, env=self._env
         )
         result = validate_requests(recordings, self._spec)
         violations = [*result.violations, *self._stale(recordings, state)]

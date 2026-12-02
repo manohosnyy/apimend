@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import os
 from collections.abc import Generator
 from contextlib import contextmanager
 from pathlib import Path
@@ -212,11 +213,24 @@ def fix(
     report: Annotated[Path, typer.Option(help="Where to write the Markdown report.")] = Path(
         "apimend-report.md"
     ),
+    pass_env: Annotated[
+        list[str] | None,
+        typer.Option(
+            "--pass-env",
+            metavar="NAME",
+            help="Pass this environment variable to the repo's tests (repeatable).",
+        ),
+    ] = None,
 ) -> None:
     """Fix affected call sites, verify them against the new spec, commit a branch."""
     with _user_errors():
         if not local:
             raise NotImplementedYetError("fix without --local (GitHub mode)", planned_in="S3")
+        test_env: dict[str, str] = {}
+        for name in pass_env or []:
+            if name not in os.environ:
+                raise ConfigError(f"--pass-env: environment variable {name} is not set")
+            test_env[name] = os.environ[name]
         result = asyncio.run(
             run_fix(
                 repo,
@@ -225,6 +239,7 @@ def fix(
                 load_spec_document(to_spec),
                 python=python,
                 branch=branch,
+                test_env=test_env,
             )
         )
         try:

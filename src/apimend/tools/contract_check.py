@@ -282,9 +282,15 @@ def validate_requests(
 
 
 async def record_test_run(
-    python: Path, repo_dir: Path, *, timeout: float = TEST_TIMEOUT
+    python: Path,
+    repo_dir: Path,
+    *,
+    timeout: float = TEST_TIMEOUT,
+    env: Mapping[str, str] | None = None,
 ) -> tuple[CheckResult, list[RecordedRequest], int]:
-    """Run the repo's tests with the recorder; return the `tests` check and recordings."""
+    """Run the repo's tests with the recorder; return the `tests` check and recordings.
+
+    `env` adds variables the user chose to pass through (`--pass-env`)."""
     with tempfile.TemporaryDirectory(prefix="apimend-contract-") as tmp:
         plugin_dir = install_recorder(Path(tmp) / "plugin")
         log = Path(tmp) / "requests.jsonl"
@@ -293,7 +299,7 @@ async def record_test_run(
             repo_dir,
             extra_pythonpath=[plugin_dir],
             extra_args=["-p", RECORDER_MODULE],
-            env={LOG_ENV: str(log), ROOT_ENV: str(repo_dir)},
+            env={**(env or {}), LOG_ENV: str(log), ROOT_ENV: str(repo_dir)},
             timeout=timeout,
         )
         recordings, errors = read_recordings(log)

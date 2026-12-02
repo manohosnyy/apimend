@@ -216,3 +216,16 @@ def test_frames_from_code_outside_the_repo_are_not_recorded(tmp_path: Path) -> N
     assert result.status == "passed", result.details
     [entry] = [json.loads(line) for line in log.read_text().splitlines()]
     assert [f for f, _ in entry["frames"]] == ["test_pay.py"]
+
+
+def test_record_test_run_passes_extra_env_to_the_tests(tmp_path: Path) -> None:
+    repo = tmp_path / "consumer"
+    repo.mkdir()
+    (repo / "test_env.py").write_text(
+        "import os\ndef test_e():\n    assert os.environ['DJANGO_SETTINGS_MODULE'] == 'shop.s'\n",
+        encoding="utf-8",
+    )
+
+    result, _, _ = asyncio.run(record_test_run(PY, repo, env={"DJANGO_SETTINGS_MODULE": "shop.s"}))
+
+    assert result.status == "passed", result.details

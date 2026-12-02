@@ -149,11 +149,13 @@ async def fix(
     *,
     python: Path | None = None,
     branch: str | None = None,
+    test_env: Mapping[str, str] | None = None,
 ) -> FixResult:
     """Fix, verify and (if verified) commit a local branch, in an isolated worktree.
 
     The user's working tree is never touched: the run starts from `HEAD` in a temp
     worktree, which is removed afterwards. Only the Fixer's files are committed.
+    The repo's tests get an allowlisted environment plus `test_env`.
     """
     _preflight(manifest, from_spec)
     missing = missing_operation_targets(manifest, SpecIndex.from_document(to_spec).operations)
@@ -171,7 +173,7 @@ async def fix(
         analyst=StaticAnalyst(from_spec),
         planner=StaticPlanner(),
         fixer=StaticFixer(),
-        verifier=StaticVerifier(to_spec, python=interpreter),
+        verifier=StaticVerifier(to_spec, python=interpreter, env=test_env),
     )
     commit: str | None = None
     commit_error: str | None = None

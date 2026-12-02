@@ -32,3 +32,5 @@ autonomy: draft_pr   # report | issue | draft_pr | pr  (apimend never merges)
 Locally, the same thing: `GITHUB_TOKEN=… uv run apimend run <repo> --github-repo OWNER/NAME --manifest … --spec … --to-spec …`.
 
 Design: [`docs/design-doc.md`](docs/design-doc.md) · Manifest format: [`docs/manifest-spec.md`](docs/manifest-spec.md) · Build plan: [`IMPLEMENTATION_PLAN.md`](IMPLEMENTATION_PLAN.md)
+
+Licensed under the [Apache License 2.0](LICENSE).

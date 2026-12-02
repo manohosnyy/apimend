@@ -5,6 +5,8 @@ description = "Dependabot for APIs: turns API changes into verified pull request
 readme = "README.md"
 requires-python = ">=3.11"
 authors = [{ name = "apimend contributors" }]
+license = "Apache-2.0"
+license-files = ["LICENSE"]
 classifiers = [
     "Development Status :: 2 - Pre-Alpha",
     "Programming Language :: Python :: 3",

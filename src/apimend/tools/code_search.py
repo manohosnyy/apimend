@@ -38,6 +38,7 @@ _PUNCTUATION = frozenset({"(", ")", ",", "comment"})
 # Scanned repos may be untrusted (PR contents in CI): never read a file larger than this.
 MAX_SOURCE_BYTES = 2 * 1024 * 1024
 _MAX_LITERAL_CHARS = 256  # an HTTP method name is never longer
+_MAX_DOTTED_PARTS = 32  # no SDK symbol is deeper
 
 
 class HttpCall(BaseModel):
@@ -183,16 +184,20 @@ def _import_aliases(root: SgNode) -> dict[str, str]:
 
 
 def _dotted(node: SgNode) -> list[str] | None:
-    """`a.b.c` -> ["a", "b", "c"]; None for anything but names and attributes."""
-    if node.kind() == "identifier":
-        return [node.text()]
-    if node.kind() == "attribute":
-        obj, attr = node.field("object"), node.field("attribute")
-        head = _dotted(obj) if obj is not None else None
-        if head is None or attr is None:
+    """`a.b.c` -> ["a", "b", "c"]; None for anything but names and attributes, or for a
+    chain longer than `_MAX_DOTTED_PARTS` (hostile sources; walked without recursion)."""
+    parts: list[str] = []
+    current: SgNode | None = node
+    while current is not None and current.kind() == "attribute":
+        attr = current.field("attribute")
+        if attr is None or len(parts) >= _MAX_DOTTED_PARTS:
             return None
-        return [*head, attr.text()]
-    return None
+        parts.append(attr.text())
+        current = current.field("object")
+    if current is None or current.kind() != "identifier":
+        return None
+    parts.append(current.text())
+    return parts[::-1]
 
 
 def find_http_calls_in_source(source: str, file: str) -> list[HttpCall]:
@@ -360,3 +365,26 @@ def _string_literal(node: SgNode) -> str | None:
     except (ValueError, SyntaxError, RecursionError, MemoryError):
         return None
     return value if isinstance(value, str) else None
+
+
+def locate_call(source: str, line: int) -> tuple[int, int] | None:
+    """The 1-based (line, column) of the call to report for `line`, or None.
+
+    A call starting on `line` wins (the first in document order: the outermost at the
+    earliest column). Otherwise the outermost call spanning `line` is reported at its
+    start, so an argument line of a multi-line call maps to the call itself.
+    """
+    if line < 1:
+        return None
+    target = line - 1
+    spanning: SgNode | None = None
+    for call in SgRoot(source, "python").root().find_all(kind="call"):
+        span = call.range()
+        if span.start.line == target:
+            return line, span.start.column + 1
+        if spanning is None and span.start.line < target <= span.end.line:
+            spanning = call
+    if spanning is None:
+        return None
+    start = spanning.range().start
+    return start.line + 1, start.column + 1

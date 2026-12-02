@@ -6,6 +6,7 @@ from apimend.models import (
     Autonomy,
     ChangeEvent,
     CheckResult,
+    Decision,
     Fixability,
     OperationRef,
     Patch,
@@ -60,12 +61,19 @@ def _verification(passed: bool) -> VerificationReport:
     )
 
 
-VERIFIED = {"call_sites": 1, "patch": _patch("applied"), "verification": _verification(True)}
+def _verified(event: ChangeEvent, autonomy: Autonomy) -> Decision:
+    return route(
+        event,
+        call_sites=1,
+        patch=_patch("applied"),
+        verification=_verification(True),
+        autonomy=autonomy,
+    )
 
 
 @pytest.mark.parametrize("autonomy", ["report", "issue", "draft_pr", "pr"])
 def test_verified_auto_change_follows_autonomy(autonomy: Autonomy) -> None:
-    assert route(_event(), autonomy=autonomy, **VERIFIED).action == autonomy
+    assert _verified(_event(), autonomy).action == autonomy
 
 
 def test_no_call_sites_is_skip() -> None:
@@ -90,7 +98,7 @@ def test_assisted_routes_to_issue() -> None:
 
 
 def test_generated_tier_is_capped_at_draft_pr() -> None:
-    assert route(_event(provenance="generated"), autonomy="pr", **VERIFIED).action == "draft_pr"
+    assert _verified(_event(provenance="generated"), "pr").action == "draft_pr"
 
 
 def test_unverified_fix_routes_to_issue() -> None:
@@ -144,12 +152,12 @@ def test_unresolved_sites_cap_at_draft_pr() -> None:
 
 
 def test_reasons_name_the_binding_signal() -> None:
-    decision = route(_event(provenance="generated"), autonomy="pr", **VERIFIED)
+    decision = _verified(_event(provenance="generated"), "pr")
 
     assert decision.reasons == ["trust tier `generated`: capped at draft PR"]
-    assert route(_event(), autonomy="draft_pr", **VERIFIED).reasons == ["autonomy `draft_pr`"]
+    assert _verified(_event(), "draft_pr").reasons == ["autonomy `draft_pr`"]
 
 
 def test_most_conservative_picks_the_lowest_action() -> None:
-    assert most_conservative("pr", "draft_pr", "issue") == "issue"
-    assert most_conservative("pr") == "pr"
+    assert most_conservative(["pr", "draft_pr", "issue"]) == "issue"
+    assert most_conservative(["pr"]) == "pr"

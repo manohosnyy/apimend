@@ -7,6 +7,8 @@ manifest's trust tier, the Verifier's result for that change, and the repo's
 
 from __future__ import annotations
 
+from collections.abc import Iterable
+
 from apimend.models import (
     Action,
     Autonomy,
@@ -19,7 +21,7 @@ from apimend.models import (
 ACTION_ORDER: tuple[Action, ...] = ("skip", "report", "issue", "draft_pr", "pr")
 
 
-def most_conservative(*actions: Action) -> Action:
+def most_conservative(actions: Iterable[Action]) -> Action:
     return min(actions, key=ACTION_ORDER.index)
 
 
@@ -64,12 +66,12 @@ def route(
         return Decision(
             change_id=event.change_id, action="skip", reasons=["no affected call sites"]
         )
-    caps = [
+    caps: list[tuple[Action, str]] = [
         _fixability_cap(event),
         _trust_cap(event),
         _verifier_cap(event, patch, verification),
         (autonomy, f"autonomy `{autonomy}`"),
     ]
-    action = most_conservative(*(cap for cap, _ in caps))
+    action = most_conservative(cap for cap, _reason in caps)
     reasons = [reason for cap, reason in caps if cap == action]
     return Decision(change_id=event.change_id, action=action, reasons=reasons)

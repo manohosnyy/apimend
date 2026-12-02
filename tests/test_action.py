@@ -1,0 +1,164 @@
+"""The composite GitHub Action (`action/`) and the example workflow that uses it."""
+
+from __future__ import annotations
+
+import asyncio
+import os
+import stat
+from pathlib import Path
+from typing import Any, cast
+
+import pytest
+import yaml
+
+from apimend.tools.sandbox import run_command
+
+ROOT = Path(__file__).resolve().parents[1]
+ACTION_DIR = ROOT / "action"
+ENTRYPOINT = ACTION_DIR / "entrypoint.sh"
+WORKFLOW = ROOT / "examples/workflows/apimend.yml"
+
+
+def _yaml(path: Path) -> dict[Any, Any]:
+    return cast(dict[Any, Any], yaml.safe_load(path.read_text(encoding="utf-8")))
+
+
+def test_action_is_composite_with_required_inputs() -> None:
+    action = _yaml(ACTION_DIR / "action.yml")
+
+    assert action["runs"]["using"] == "composite"
+    inputs = action["inputs"]
+    for name in ("manifest", "spec", "to-spec"):
+        assert inputs[name]["required"] is True
+    assert inputs["github-token"]["default"] == "${{ github.token }}"
+    assert {"config", "python", "working-directory", "pass-env"} <= set(inputs)
+
+
+def test_action_run_scripts_never_interpolate_inputs() -> None:
+    steps = _yaml(ACTION_DIR / "action.yml")["runs"]["steps"]
+    run_steps = [s for s in steps if "run" in s]
+
+    assert run_steps
+    for step in run_steps:
+        assert "${{" not in step["run"], step["run"]
+    env = run_steps[-1]["env"]
+    assert env["GITHUB_TOKEN"] == "${{ inputs.github-token }}"
+    assert env["INPUT_MANIFEST"] == "${{ inputs.manifest }}"
+
+
+def test_entrypoint_is_strict_and_has_no_eval() -> None:
+    text = ENTRYPOINT.read_text(encoding="utf-8")
+
+    assert "set -euo pipefail" in text
+    assert "eval" not in text
+    assert os.stat(ENTRYPOINT).st_mode & stat.S_IXUSR
+
+
+def test_example_workflow_is_least_privilege_with_concurrency() -> None:
+    workflow = _yaml(WORKFLOW)
+    triggers = workflow[True] if True in workflow else workflow["on"]  # YAML 1.1: on → True
+
+    assert "schedule" in triggers
+    assert "workflow_dispatch" in triggers
+    assert workflow["permissions"] == {
+        "contents": "write",
+        "pull-requests": "write",
+        "issues": "write",
+    }
+    assert workflow["concurrency"] == {"group": "apimend", "cancel-in-progress": False}
+    steps = workflow["jobs"]["apimend"]["steps"]
+    checkout = next(s for s in steps if str(s.get("uses", "")).startswith("actions/checkout"))
+    assert checkout["with"]["persist-credentials"] is False
+    assert any(str(s.get("uses", "")).endswith("/apimend/action@main") for s in steps)
+
+
+def _run_entrypoint(tmp_path: Path, **inputs: str) -> list[str]:
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    stub = bin_dir / "uv"
+    stub.write_text('#!/bin/sh\nfor a in "$@"; do printf "%s\\n" "$a"; done\n')
+    stub.chmod(0o755)
+    env = {
+        "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}",
+        "GITHUB_ACTION_PATH": str(ACTION_DIR),
+        "INPUT_MANIFEST": "m.yaml",
+        "INPUT_SPEC": "old.json",
+        "INPUT_TO_SPEC": "new.json",
+        "INPUT_CONFIG": "",
+        "INPUT_PYTHON": "",
+        "INPUT_WORKING_DIRECTORY": ".",
+        "INPUT_PASS_ENV": "",
+        **inputs,
+    }
+    result = asyncio.run(run_command([str(ENTRYPOINT)], cwd=tmp_path, env=env))
+    assert result.returncode == 0, result.stderr
+    return result.stdout.splitlines()
+
+
+def test_entrypoint_builds_the_expected_argv(tmp_path: Path) -> None:
+    argv = _run_entrypoint(tmp_path)
+
+    assert argv == [
+        "run",
+        "--locked",
+        "--project",
+        f"{ACTION_DIR}/..",
+        "apimend",
+        "run",
+        ".",
+        "--manifest",
+        "m.yaml",
+        "--spec",
+        "old.json",
+        "--to-spec",
+        "new.json",
+    ]
+
+
+def test_entrypoint_passes_optional_inputs_as_separate_arguments(tmp_path: Path) -> None:
+    argv = _run_entrypoint(
+        tmp_path,
+        INPUT_CONFIG="cfg dir/.apimend.yml",
+        INPUT_PYTHON=".venv/bin/python",
+        INPUT_PASS_ENV="DATABASE_URL  OTHER_VAR",
+        INPUT_WORKING_DIRECTORY="svc; rm -rf /",
+    )
+
+    assert argv[5:] == [
+        "run",
+        "svc; rm -rf /",
+        "--manifest",
+        "m.yaml",
+        "--spec",
+        "old.json",
+        "--to-spec",
+        "new.json",
+        "--config",
+        "cfg dir/.apimend.yml",
+        "--python",
+        ".venv/bin/python",
+        "--pass-env",
+        "DATABASE_URL",
+        "--pass-env",
+        "OTHER_VAR",
+    ]
+
+
+@pytest.mark.parametrize("names", ["BAD-NAME", "*", "$(id)"])
+def test_entrypoint_rejects_invalid_pass_env_names(tmp_path: Path, names: str) -> None:
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    env = {
+        "GITHUB_ACTION_PATH": str(ACTION_DIR),
+        "INPUT_MANIFEST": "m",
+        "INPUT_SPEC": "s",
+        "INPUT_TO_SPEC": "t",
+        "INPUT_CONFIG": "",
+        "INPUT_PYTHON": "",
+        "INPUT_WORKING_DIRECTORY": ".",
+        "INPUT_PASS_ENV": names,
+    }
+    result = asyncio.run(run_command([str(ENTRYPOINT)], cwd=tmp_path, env=env))
+
+    assert result.returncode != 0
+    assert "invalid pass-env name" in result.stderr

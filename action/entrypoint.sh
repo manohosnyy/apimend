@@ -1,0 +1,28 @@
+#!/usr/bin/env bash
+# Builds the `apimend run` command line from the action's inputs. Every input is one
+# argv element: nothing is re-parsed by the shell, globbed or split (except pass-env names).
+set -euo pipefail
+
+args=(
+  run "$INPUT_WORKING_DIRECTORY"
+  --manifest "$INPUT_MANIFEST"
+  --spec "$INPUT_SPEC"
+  --to-spec "$INPUT_TO_SPEC"
+)
+if [[ -n "$INPUT_CONFIG" ]]; then
+  args+=(--config "$INPUT_CONFIG")
+fi
+if [[ -n "$INPUT_PYTHON" ]]; then
+  args+=(--python "$INPUT_PYTHON")
+fi
+set -f  # no globbing while splitting the pass-env names
+for name in $INPUT_PASS_ENV; do
+  if [[ ! "$name" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]]; then
+    echo "apimend: invalid pass-env name: $name" >&2
+    exit 2
+  fi
+  args+=(--pass-env "$name")
+done
+set +f
+
+exec uv run --locked --project "$GITHUB_ACTION_PATH/.." apimend "${args[@]}"

@@ -1,0 +1,44 @@
+"""Exception hierarchy. Every error apimend raises on purpose derives from `ApimendError`."""
+
+from __future__ import annotations
+
+
+class ApimendError(Exception):
+    """Base class for all apimend errors."""
+
+
+class ConfigError(ApimendError):
+    """Invalid configuration (`.apimend.yml`, CLI options, logging setup)."""
+
+
+class ManifestError(ApimendError):
+    """A migration manifest failed to load or validate."""
+
+
+class ToolError(ApimendError):
+    """A deterministic tool in `apimend.tools` failed."""
+
+
+class SandboxError(ToolError):
+    """A sandboxed subprocess or git worktree operation failed or timed out."""
+
+
+class SecretGuardError(ToolError):
+    """A diff was rejected because it touches a credential value, reference or secret config."""
+
+
+class AgentError(ApimendError):
+    """An agent failed to produce valid structured output after its retries."""
+
+
+class BudgetExceededError(ApimendError):
+    """A run hit its configured LLM cost or repair-round budget."""
+
+
+class NotImplementedYetError(ApimendError):
+    """A command or feature that is planned for a later slice of the implementation plan."""
+
+    def __init__(self, feature: str, *, planned_in: str) -> None:
+        self.feature = feature
+        self.planned_in = planned_in
+        super().__init__(f"`{feature}` is not implemented yet (planned for slice {planned_in}).")

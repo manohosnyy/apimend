@@ -36,7 +36,7 @@ S0 → S1 → S2 → S3 ─────────────→ S8
 - S7 and S9 can run in parallel after S5.
 
 ### Planned runtime dependencies (pre-approved)
-`pydantic`, `pydantic-ai`, `httpx`, `typer`, `structlog`, `pyyaml`, `libcst` (Python code transforms), `ast-grep-py` (structural search), `openapi-core` (request/response validation against specs). External binary: `oasdiff`. Anything else: ask first. `semgrep` is deferred; add it only if ast-grep + libcst prove insufficient.
+`pydantic`, `pydantic-ai` (installed as `pydantic-ai-slim`, provider extras added as needed), `httpx`, `typer`, `structlog`, `pyyaml`, `libcst` (Python code transforms), `ast-grep-py` (structural search), `openapi-core` (request/response validation against specs). External binary: `oasdiff`. Anything else: ask first. `semgrep` is deferred; add it only if ast-grep + libcst prove insufficient.
 
 ---
 
@@ -45,17 +45,17 @@ S0 → S1 → S2 → S3 ─────────────→ S8
 **Goal:** an empty but real project that installs, runs and passes CI.
 
 **Tasks**
-- [ ] `pyproject.toml` (uv, Python 3.11+), `src/apimend/` package with all top-level modules from the design doc as empty packages.
-- [ ] CLI via `typer`: `apimend --version`, `apimend scan`, `apimend fix` (stubs).
-- [ ] CI workflow: ruff, pyright strict, pytest.
-- [ ] `tests/conftest.py` sets `pydantic_ai.models.ALLOW_MODEL_REQUESTS = False`.
-- [ ] `apimend.errors` exception hierarchy; `structlog` setup.
-- [ ] `examples/sample-repo/`: a tiny Python app calling a fake provider, **AcmePay**, with `requests` and `httpx`, plus its own pytest suite that mocks the API.
-- [ ] `tests/fixtures/acmepay/openapi-2026-05-01.json` and `openapi-2026-11-01.json` (hand-written old and new specs).
+- [x] `pyproject.toml` (uv, Python 3.11+), `src/apimend/` package with all top-level modules from the design doc as empty packages.
+- [x] CLI via `typer`: `apimend --version`, `apimend scan`, `apimend fix` (stubs).
+- [x] CI workflow: ruff, pyright strict, pytest.
+- [x] `tests/conftest.py` sets `pydantic_ai.models.ALLOW_MODEL_REQUESTS = False`.
+- [x] `apimend.errors` exception hierarchy; `structlog` setup.
+- [x] `examples/sample-repo/`: a tiny Python app calling a fake provider, **AcmePay**, with `requests` and `httpx`, plus its own pytest suite that mocks the API.
+- [x] `tests/fixtures/acmepay/openapi-2026-05-01.json` and `openapi-2026-11-01.json` (hand-written old and new specs).
 
 **Done when**
-- [ ] `uv run apimend --version` works and CI is green.
-- [ ] The sample repo's own tests pass against the *old* API shape.
+- [ ] `uv run apimend --version` works and CI is green. *(`--version` works and every CI step passes locally on 3.11/3.13; tick once the first GitHub run is green.)*
+- [x] The sample repo's own tests pass against the *old* API shape.
 
 **Demo:** `uv run apimend --version` and a green CI run.
 

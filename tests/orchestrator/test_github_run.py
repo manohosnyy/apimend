@@ -212,3 +212,16 @@ def test_target_repr_hides_the_token() -> None:
     target = GitHubTarget(repo="acme/shop", token=TOKEN)
 
     assert TOKEN not in repr(target)
+
+
+def test_failed_pr_creation_deletes_the_pushed_branch(
+    sample_git_repo: Path, sample_python: Path, remote: Path
+) -> None:
+    fake = FakeGitHub()
+    fake.fail_next(403, "GitHub Actions is not permitted to create pull requests", on="/pulls")
+
+    with pytest.raises(GitHubError, match="not permitted to create pull requests"):
+        _run(sample_git_repo, sample_python, fake, remote)
+
+    assert _git(remote / "acme" / "shop.git", "for-each-ref") == ""
+    assert not [c for c in fake.writes if c.path == f"/repos/{fake.repo}/issues"]

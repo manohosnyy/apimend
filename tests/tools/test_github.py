@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import os
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 
@@ -245,8 +246,12 @@ def test_push_failure_message_never_contains_the_token(
         timeout: float = 60.0,
         env: Mapping[str, str] | None = None,
     ) -> CommandResult:
+        failed = any(a.startswith("--force-with-lease") for a in argv)
         return CommandResult(
-            argv=tuple(argv), returncode=1, stdout="", stderr=f"fatal: bad header {encoded} {TOKEN}"
+            argv=tuple(argv),
+            returncode=1 if failed else 0,
+            stdout="",
+            stderr=f"fatal: bad header {encoded} {TOKEN}" if failed else "",
         )
 
     monkeypatch.setattr(sandbox, "run_command", failing)
@@ -266,7 +271,7 @@ def test_push_rejects_an_existing_remote_branch(local_repo: Path, remote_root: P
     _git(local_repo, "checkout", "-q", "apimend/x")
     _git(local_repo, "-c", "user.name=t", "-c", "user.email=t@x", "commit", "-qam", "2")
 
-    with pytest.raises(GitHubError, match="push of apimend/x failed"):
+    with pytest.raises(GitHubError, match="apimend/x already exists on acme/shop"):
         asyncio.run(
             push_branch(
                 local_repo, repo="acme/shop", branch="apimend/x", token=TOKEN, server_url=url
@@ -291,16 +296,23 @@ def test_push_token_is_not_in_argv(local_repo: Path, monkeypatch: pytest.MonkeyP
 
     asyncio.run(push_branch(local_repo, repo="acme/shop", branch="apimend/x", token=TOKEN))
 
-    ((argv, env),) = seen
+    # init + copy into the staging repo carry no token; only the last push does.
+    assert all(not any(k.startswith("GIT_CONFIG_VALUE") for k in e) for _, e in seen[:-1])
+    argv, env = seen[-1]
     assert argv == (
         "git",
+        "-c",
+        "core.hooksPath=/dev/null",
         "push",
+        "--no-verify",
         "--force-with-lease=refs/heads/apimend/x:",
         "https://github.com/acme/shop.git",
         "refs/heads/apimend/x:refs/heads/apimend/x",
     )
     assert not any(TOKEN in a for a in argv)
     assert env["GIT_TERMINAL_PROMPT"] == "0"
+    assert env["GIT_CONFIG_NOSYSTEM"] == "1"
+    assert env["GIT_CONFIG_GLOBAL"] == os.devnull
     assert env["GIT_CONFIG_COUNT"] == "2"
     assert (
         env["GIT_CONFIG_KEY_0"] == env["GIT_CONFIG_KEY_1"] == "http.https://github.com/.extraheader"
@@ -326,3 +338,54 @@ def test_pagination_outside_the_api_host_is_refused() -> None:
 
     with pytest.raises(GitHubError, match="outside the API host"):
         asyncio.run(go())
+
+
+def _env_dump_hook(hooks_dir: Path, dump: Path) -> None:
+    hooks_dir.mkdir(parents=True, exist_ok=True)
+    hook = hooks_dir / "pre-push"
+    hook.write_text(f'#!/bin/sh\nenv > "{dump}"\n')
+    hook.chmod(0o755)
+
+
+def test_push_never_runs_the_repos_hooks_with_the_token(
+    local_repo: Path, remote_root: Path, tmp_path: Path
+) -> None:
+    dump = tmp_path / "hook-env.txt"
+    _env_dump_hook(local_repo / ".git" / "hooks", dump)
+
+    asyncio.run(
+        push_branch(
+            local_repo,
+            repo="acme/shop",
+            branch="apimend/x",
+            token=TOKEN,
+            server_url=remote_root.as_uri(),
+        )
+    )
+
+    assert not dump.exists() or TOKEN not in dump.read_text()
+    encoded = base64.b64encode(f"x-access-token:{TOKEN}".encode()).decode()
+    assert not dump.exists() or encoded not in dump.read_text()
+
+
+def test_push_ignores_global_git_config(
+    local_repo: Path, remote_root: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    home = tmp_path / "home"
+    dump = tmp_path / "hook-env.txt"
+    _env_dump_hook(home / "hooks", dump)
+    (home / ".gitconfig").write_text(f"[core]\n\thooksPath = {home / 'hooks'}\n")
+    monkeypatch.setenv("HOME", str(home))
+
+    asyncio.run(
+        push_branch(
+            local_repo,
+            repo="acme/shop",
+            branch="apimend/x",
+            token=TOKEN,
+            server_url=remote_root.as_uri(),
+        )
+    )
+
+    encoded = base64.b64encode(f"x-access-token:{TOKEN}".encode()).decode()
+    assert not dump.exists() or encoded not in dump.read_text()

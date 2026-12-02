@@ -21,14 +21,20 @@ from apimend.agents.planner import StaticPlanner
 from apimend.agents.verifier import StaticVerifier
 from apimend.agents.watcher import StaticWatcher
 from apimend.config import ApimendConfig
-from apimend.errors import ToolError
+from apimend.errors import GitHubError, ToolError
 from apimend.log import get_logger
 from apimend.models import Decision, Delivery, RunState, Stage
 from apimend.orchestrator.pipeline import Pipeline, check_fix_inputs, commit_message
 from apimend.registry.schema import Manifest
 from apimend.tools import sandbox
 from apimend.tools.checks import find_python
-from apimend.tools.github import CreatedItem, GitHubClient, check_repo_name, push_branch
+from apimend.tools.github import (
+    CreatedItem,
+    GitHubClient,
+    check_repo_name,
+    delete_branch,
+    push_branch,
+)
 from apimend.tools.openapi_spec import SpecIndex
 
 _log = get_logger("apimend.orchestrator.github_run")
@@ -128,7 +134,7 @@ async def run_github(
                     or not applied <= set(pr.change_ids)
                 ):
                     raise ToolError("refusing to open a PR for a patch that is not verified")
-                await sandbox.commit_branch(
+                sha = await sandbox.commit_branch(
                     wt,
                     branch=branch,
                     files=patch.files,
@@ -142,14 +148,29 @@ async def run_github(
                     token=target.token,
                     server_url=target.server_url,
                 )
+                try:
+                    created = await gh.open_pull_request(
+                        head=branch,
+                        base=await gh.default_branch(),
+                        title=pr.title,
+                        body=pr.body,
+                        draft=pr.draft,
+                    )
+                except GitHubError as exc:
+                    # Without its PR (and the metadata dedup reads) the branch would
+                    # block every later run: take it back, then report the failure.
+                    try:
+                        await delete_branch(
+                            repo=target.repo,
+                            branch=branch,
+                            sha=sha,
+                            token=target.token,
+                            server_url=target.server_url,
+                        )
+                    except GitHubError as cleanup:
+                        raise GitHubError(f"{exc} (and {cleanup})") from exc
+                    raise
                 pushed = branch
-                created = await gh.open_pull_request(
-                    head=branch,
-                    base=await gh.default_branch(),
-                    title=pr.title,
-                    body=pr.body,
-                    draft=pr.draft,
-                )
                 opened.append((pr, created))
         for issue in (d for d in state.deliveries if d.kind == "issue"):
             opened.append((issue, await gh.open_issue(title=issue.title, body=issue.body)))

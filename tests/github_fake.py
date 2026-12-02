@@ -26,14 +26,15 @@ class FakeGitHub:
     page_size: int = 100
     items: list[dict[str, Any]] = field(default_factory=list[dict[str, Any]])
     calls: list[RecordedCall] = field(default_factory=list[RecordedCall])
-    _failure: tuple[int, str] | None = None
+    _failure: tuple[int, str, str | None] | None = None
 
     @property
     def transport(self) -> httpx.MockTransport:
         return httpx.MockTransport(self._handle)
 
-    def fail_next(self, status: int, message: str) -> None:
-        self._failure = (status, message)
+    def fail_next(self, status: int, message: str, *, on: str | None = None) -> None:
+        """Fail the next request, or the next one whose `METHOD path` ends with `on`."""
+        self._failure = (status, message, on)
 
     def add_item(
         self,
@@ -67,9 +68,10 @@ class FakeGitHub:
         payload: dict[str, Any] = json.loads(request.content) if request.content else {}
         self.calls.append(RecordedCall(request.method, url.path, payload or None))
         if self._failure is not None:
-            status, message = self._failure
-            self._failure = None
-            return httpx.Response(status, json={"message": message})
+            status, message, on = self._failure
+            if on is None or f"{request.method} {url.path}".endswith(on):
+                self._failure = None
+                return httpx.Response(status, json={"message": message})
         base = f"/repos/{self.repo}"
         query = parse_qs(url.query)
         if request.method == "GET" and url.path == base:

@@ -238,21 +238,26 @@ class StaticLiaison:
         draft: bool,
     ) -> Delivery:
         first = events[decisions[0].change_id]
+        provider, old, new = (
+            _text(first.provider),
+            _text(first.from_version),
+            _text(first.to_version),
+        )
         ids = [d.change_id for d in decisions]
         n = len(ids)
         noun = "change" if n == 1 else "changes"
         if kind == "pull_request":
-            title = f"fix({first.provider}): migrate to API {first.to_version}"
+            title = f"fix({provider}): migrate to API {new}"
             intro = (
-                f"Migrates {n} {noun} from {first.provider} API {first.from_version} to "
-                f"{first.to_version}. The fix was verified against the {first.to_version} "
+                f"Migrates {n} {noun} from {provider} API {old} to "
+                f"{new}. The fix was verified against the {new} "
                 "spec, not just the repo's tests."
             )
             action = "draft_pr" if draft else "pr"
         else:
-            title = f"{first.provider} API {first.to_version}: action needed"
+            title = f"{provider} API {new}: action needed"
             intro = (
-                f"{n} {noun} in {first.provider} API {first.to_version} affect this repo "
+                f"{n} {noun} in {provider} API {new} affect this repo "
                 "and could not be fixed and verified automatically."
             )
             action = "issue"

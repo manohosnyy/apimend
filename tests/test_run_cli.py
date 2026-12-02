@@ -147,3 +147,29 @@ def test_unreadable_token_file_is_a_config_error(tmp_path: Path) -> None:
     assert result.exit_code == 1
     assert "APIMEND_GITHUB_TOKEN_FILE" in result.stderr
     assert TOKEN not in result.stderr
+
+
+def test_run_uses_the_runner_github_urls_on_enterprise_server(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    seen: list[GitHubTarget] = []
+
+    async def fake_run_github(*args: object, target: GitHubTarget, **kwargs: object) -> None:
+        seen.append(target)
+        raise ConfigError("stop here")
+
+    monkeypatch.setattr(cli, "run_github", fake_run_github)
+    env: dict[str, str | None] = {
+        "GITHUB_TOKEN": TOKEN,
+        "GITHUB_REPOSITORY": "acme/shop",
+        "GITHUB_API_URL": "https://ghe.example/api/v3",
+        "GITHUB_SERVER_URL": "https://ghe.example",
+        "APIMEND_GITHUB_API_URL": None,
+        "APIMEND_GITHUB_SERVER_URL": None,
+    }
+
+    _invoke(tmp_path, env)
+
+    assert [(t.api_url, t.server_url) for t in seen] == [
+        ("https://ghe.example/api/v3", "https://ghe.example")
+    ]

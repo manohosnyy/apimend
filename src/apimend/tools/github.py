@@ -12,7 +12,9 @@ from __future__ import annotations
 
 import base64
 import json
+import os
 import re
+import tempfile
 from pathlib import Path
 from types import TracebackType
 from typing import Any, Self, cast
@@ -215,6 +217,29 @@ class GitHubClient:
         return CreatedItem(number=int(data["number"]), url=str(data["html_url"]))
 
 
+# Git runs with no hooks and none of the user's global or system config: the repo's
+# tests ran as this same user and could have planted a hook, a credential helper or a
+# proxy in any of them, and git would hand the token to it.
+_ISOLATED_GIT = ("-c", "core.hooksPath=/dev/null")
+_ISOLATED_ENV = {"GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"}
+_REJECTED = ("stale info", "already exists", "rejected", "fetch first")
+
+
+def _token_env(server: str, token: str) -> tuple[dict[str, str], str]:
+    encoded = base64.b64encode(f"x-access-token:{token}".encode()).decode()
+    key = f"http.{server}/.extraheader"
+    env = {
+        **_ISOLATED_ENV,
+        "GIT_TERMINAL_PROMPT": "0",
+        "GIT_CONFIG_COUNT": "2",
+        "GIT_CONFIG_KEY_0": key,
+        "GIT_CONFIG_VALUE_0": "",
+        "GIT_CONFIG_KEY_1": key,
+        "GIT_CONFIG_VALUE_1": f"AUTHORIZATION: basic {encoded}",
+    }
+    return env, encoded
+
+
 async def push_branch(
     git_root: Path,
     *,
@@ -225,34 +250,83 @@ async def push_branch(
 ) -> None:
     """Create `branch` on GitHub from the local branch of that name.
 
+    The branch is first copied, without the token, into a fresh staging bare repo; the
+    authenticated push runs from there, so the consumer repo's `.git` (hooks, config,
+    `insteadOf` rewrites) never sees the token. The token goes through git's
+    environment config, not argv: the first entry clears any `extraheader` a checkout
+    persisted (two Authorization headers are rejected), the second sets ours.
+
     Create-only: `--force-with-lease=<ref>:` (an empty expected value) makes the push
     fail if the remote branch already exists, even when it would fast-forward, so a
     branch someone else owns is never moved.
-
-    The token goes through git's environment config, not argv: the first entry clears
-    any `extraheader` the checkout persisted (two Authorization headers are rejected),
-    the second sets ours.
     """
     check_repo_name(repo)
     server = server_url.rstrip("/")
-    encoded = base64.b64encode(f"x-access-token:{token}".encode()).decode()
-    key = f"http.{server}/.extraheader"
-    env = {
-        "GIT_TERMINAL_PROMPT": "0",
-        "GIT_CONFIG_COUNT": "2",
-        "GIT_CONFIG_KEY_0": key,
-        "GIT_CONFIG_VALUE_0": "",
-        "GIT_CONFIG_KEY_1": key,
-        "GIT_CONFIG_VALUE_1": f"AUTHORIZATION: basic {encoded}",
-    }
     ref = f"refs/heads/{branch}"
-    result = await sandbox.run_command(
-        ["git", "push", f"--force-with-lease={ref}:", f"{server}/{repo}.git", f"{ref}:{ref}"],
-        cwd=git_root,
-        timeout=_PUSH_TIMEOUT,
-        env=env,
-    )
+    with tempfile.TemporaryDirectory(prefix="apimend-push-") as tmp:
+        staging = Path(tmp) / "staging.git"
+        await sandbox.run_git(
+            [*_ISOLATED_GIT, "init", "--quiet", "--bare", str(staging)], cwd=Path(tmp)
+        )
+        await sandbox.run_git(
+            [*_ISOLATED_GIT, "push", "--quiet", "--no-verify", str(staging), f"{ref}:{ref}"],
+            cwd=git_root,
+        )
+        env, encoded = _token_env(server, token)
+        result = await sandbox.run_command(
+            [
+                "git",
+                *_ISOLATED_GIT,
+                "push",
+                "--no-verify",
+                f"--force-with-lease={ref}:",
+                f"{server}/{repo}.git",
+                f"{ref}:{ref}",
+            ],
+            cwd=staging,
+            timeout=_PUSH_TIMEOUT,
+            env=env,
+        )
     if result.returncode != 0:
         detail = _scrub(result.stderr.strip(), token, encoded)[-_MAX_MESSAGE * 2 :]
+        if any(marker in detail for marker in _REJECTED):
+            raise GitHubError(
+                f"push of {branch} failed: {branch} already exists on {repo}; delete it "
+                "(or merge or close its pull request) so apimend can open a new one"
+            )
         raise GitHubError(f"push of {branch} failed: {detail}")
     _log.info("github.branch_pushed", branch=branch)
+
+
+async def delete_branch(
+    *, repo: str, branch: str, sha: str, token: str, server_url: str = "https://github.com"
+) -> None:
+    """Delete `branch` on GitHub, but only if it still points at `sha` (the commit
+    apimend pushed): undoes a push whose pull request could not be opened."""
+    check_repo_name(repo)
+    server = server_url.rstrip("/")
+    ref = f"refs/heads/{branch}"
+    with tempfile.TemporaryDirectory(prefix="apimend-push-") as tmp:
+        staging = Path(tmp) / "staging.git"
+        await sandbox.run_git(
+            [*_ISOLATED_GIT, "init", "--quiet", "--bare", str(staging)], cwd=Path(tmp)
+        )
+        env, encoded = _token_env(server, token)
+        result = await sandbox.run_command(
+            [
+                "git",
+                *_ISOLATED_GIT,
+                "push",
+                "--no-verify",
+                f"--force-with-lease={ref}:{sha}",
+                f"{server}/{repo}.git",
+                f":{ref}",
+            ],
+            cwd=staging,
+            timeout=_PUSH_TIMEOUT,
+            env=env,
+        )
+    if result.returncode != 0:
+        detail = _scrub(result.stderr.strip(), token, encoded)[-_MAX_MESSAGE * 2 :]
+        raise GitHubError(f"could not delete {branch} after a failed pull request: {detail}")
+    _log.info("github.branch_deleted", branch=branch)

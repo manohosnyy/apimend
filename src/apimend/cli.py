@@ -360,8 +360,14 @@ def run(
         target = GitHubTarget(
             repo=repo_name,
             token=token,
-            api_url=os.environ.get("APIMEND_GITHUB_API_URL") or "https://api.github.com",
-            server_url=os.environ.get("APIMEND_GITHUB_SERVER_URL") or "https://github.com",
+            # On GitHub Enterprise Server the runner sets GITHUB_API_URL / GITHUB_SERVER_URL:
+            # the token must never go to github.com instead.
+            api_url=os.environ.get("APIMEND_GITHUB_API_URL")
+            or os.environ.get("GITHUB_API_URL")
+            or "https://api.github.com",
+            server_url=os.environ.get("APIMEND_GITHUB_SERVER_URL")
+            or os.environ.get("GITHUB_SERVER_URL")
+            or "https://github.com",
             transport=_github_transport(),
         )
         result = asyncio.run(

@@ -295,3 +295,11 @@ def test_check_summaries_are_shown_unmasked() -> None:
 
     assert "| contract | passed | 3 requests valid |" in pr.body
     assert "| tests | passed | 4 passed |" in pr.body
+
+
+def test_release_fields_cannot_open_an_html_comment() -> None:
+    state = _state({A: "draft_pr", B: "issue"})
+    events = [e.model_copy(update={"from_version": "2026 <!--"}) for e in state.events]
+
+    for delivery in _compose(state.model_copy(update={"events": events})):
+        assert delivery.body.count("<!--") == 1  # the metadata block only

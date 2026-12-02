@@ -1,0 +1,145 @@
+"""The deterministic Verifier on the sample repo: secret guard, tests, contract."""
+
+from __future__ import annotations
+
+import asyncio
+from pathlib import Path
+from typing import Any
+
+from apimend.agents.analyst import StaticAnalyst
+from apimend.agents.fixer import StaticFixer
+from apimend.agents.planner import StaticPlanner
+from apimend.agents.verifier import StaticVerifier
+from apimend.agents.watcher import StaticWatcher
+from apimend.models import Patch, RenameFieldSpec, RunState, VerificationReport
+from apimend.registry.loader import load_manifest
+from apimend.tools.openapi_spec import load_spec, load_spec_document
+from apimend.tools.sandbox import changed_files, diff
+
+ROOT = Path(__file__).resolve().parents[2]
+MANIFEST = ROOT / "src/apimend/registry/providers/acmepay/acmepay-2026-11-01.yaml"
+OLD_SPEC = ROOT / "tests/fixtures/acmepay/openapi-2026-05-01.json"
+NEW_SPEC = ROOT / "tests/fixtures/acmepay/openapi-2026-11-01.json"
+
+
+def _new_spec() -> dict[str, Any]:
+    return load_spec_document(NEW_SPEC)
+
+
+async def _fixed_state(repo: Path, *, to_pointer: str = "/payment_method") -> RunState:
+    state = RunState(repo=repo, workspace=repo)
+    [event] = await StaticWatcher(load_manifest(MANIFEST)).watch(state)
+    impact = await StaticAnalyst(load_spec(OLD_SPEC)).analyze(event, state)
+    plan = await StaticPlanner().plan(event, impact, state)
+    rename = RenameFieldSpec(from_pointer="/source", to_pointer=to_pointer)
+    plan = plan.model_copy(update={"transforms": [rename]})
+    patch = await StaticFixer().fix([plan], state)
+    return state.model_copy(update={"events": [event], "plans": [plan], "patch": patch})
+
+
+def _verify(state: RunState, python: Path) -> VerificationReport:
+    assert state.patch is not None
+    verifier = StaticVerifier(_new_spec(), python=python)
+    return asyncio.run(verifier.verify(state.patch, state))
+
+
+def _status(report: VerificationReport, name: str) -> str:
+    check = report.check(name)  # type: ignore[arg-type]
+    assert check is not None, name
+    return check.status
+
+
+def test_verifier_passes_the_correct_fix(sample_git_repo: Path, sample_python: Path) -> None:
+    state = asyncio.run(_fixed_state(sample_git_repo))
+
+    report = _verify(state, sample_python)
+
+    assert [(c.name, c.status) for c in report.checks] == [
+        ("secret_guard", "passed"),
+        ("tests", "passed"),
+        ("contract", "passed"),
+        ("lint", "skipped"),
+        ("types", "skipped"),
+    ]
+    assert report.passed
+    assert report.requests_checked >= 8
+    assert report.contract_violations == []
+
+
+def test_wrong_rename_passes_mocked_tests_but_fails_contract(
+    sample_git_repo: Path, sample_python: Path
+) -> None:
+    state = asyncio.run(_fixed_state(sample_git_repo, to_pointer="/payment_methods"))
+
+    report = _verify(state, sample_python)
+
+    assert _status(report, "tests") == "passed"
+    assert _status(report, "contract") == "failed"
+    assert any("'payment_methods' was unexpected" in v.message for v in report.contract_violations)
+    assert not report.passed
+
+
+def test_unfixed_repo_fails_contract(sample_git_repo: Path, sample_python: Path) -> None:
+    state = asyncio.run(_fixed_state(sample_git_repo))
+    asyncio.run(_reset(sample_git_repo))
+    state = state.model_copy(update={"patch": Patch(diff="", files=[], outcomes=[])})
+
+    report = _verify(state, sample_python)
+
+    assert _status(report, "contract") == "failed"
+    assert any("'source' was unexpected" in v.message for v in report.contract_violations)
+
+
+async def _reset(repo: Path) -> None:
+    from apimend.tools.sandbox import run_git
+
+    await run_git(["checkout", "--", "."], cwd=repo)
+
+
+def test_secret_guard_blocks_api_key_reference_change(sample_git_repo: Path) -> None:
+    acmepay = sample_git_repo / "acme_shop" / "acmepay.py"
+    acmepay.write_text(
+        acmepay.read_text().replace("ACMEPAY_API_KEY", "ACMEPAY_SECRET"), encoding="utf-8"
+    )
+
+    async def scenario() -> Patch:
+        return Patch(
+            diff=await diff(sample_git_repo),
+            files=await changed_files(sample_git_repo),
+            outcomes=[],
+        )
+
+    patch = asyncio.run(scenario())
+    state = RunState(repo=sample_git_repo, workspace=sample_git_repo, patch=patch)
+    # An interpreter that doesn't exist: running any test would make the tests check error.
+    verifier = StaticVerifier(_new_spec(), python=sample_git_repo / "no-such-python")
+
+    report = asyncio.run(verifier.verify(patch, state))
+
+    guard = report.check("secret_guard")
+    assert guard is not None
+    assert guard.status == "failed"
+    assert any("ACMEPAY_API_KEY" in d for d in guard.details)
+    for name in ("tests", "contract", "lint", "types"):
+        check = report.check(name)  # type: ignore[arg-type]
+        assert check is not None
+        assert (check.status, check.summary) == ("skipped", "blocked by secret guard")
+    assert not report.passed
+
+
+def test_contract_fails_when_no_test_reaches_the_changed_operation(
+    sample_git_repo: Path, sample_python: Path
+) -> None:
+    state = asyncio.run(_fixed_state(sample_git_repo))
+    (sample_git_repo / "tests" / "test_billing.py").unlink()
+    (sample_git_repo / "tests" / "test_checkout.py").unlink()
+
+    report = _verify(state, sample_python)
+
+    contract = report.check("contract")
+    assert contract is not None
+    assert contract.status == "failed"
+    assert any(
+        "no test request reached POST /v1/charges" in line
+        for line in [contract.summary, *contract.details]
+    )

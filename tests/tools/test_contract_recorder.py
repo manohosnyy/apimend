@@ -154,6 +154,8 @@ def test_recorder_source_has_no_third_party_imports() -> None:
     assert top_level <= {
         "__future__",
         "base64",
+        "collections",
+        "contextlib",
         "functools",
         "json",
         "os",

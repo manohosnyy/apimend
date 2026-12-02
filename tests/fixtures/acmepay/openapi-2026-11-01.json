@@ -243,6 +243,7 @@
     "charge.succeeded": {
       "post": {
         "summary": "A charge succeeded",
+        "security": [],
         "requestBody": {
           "required": true,
           "content": {
@@ -342,8 +343,7 @@
           },
           "payment_method": {
             "type": "string",
-            "pattern": "^pm_",
-            "description": "PaymentMethod id (`pm_*`). Exchange card tokens via POST /v1/payment_methods.",
+            "description": "PaymentMethod id (`pm_*`). Card tokens (`tok_*`) should first be exchanged via POST /v1/payment_methods.",
             "examples": [
               "pm_card_visa"
             ]

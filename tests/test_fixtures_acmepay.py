@@ -85,6 +85,9 @@ def test_charge_creation_renames_source_to_payment_method(old: Spec, new: Spec) 
     assert "payment_method" not in before["properties"]
     assert "payment_method" in after["required"]
     assert "source" not in after["properties"]
+    # No id-prefix pattern: a pure rename (still sending a card token) must stay
+    # contract-valid so S2's deterministic fix can pass; the token exchange is guidance.
+    assert "pattern" not in after["properties"]["payment_method"]
     # Strict request bodies: a stale or misspelled field fails contract validation.
     assert before["additionalProperties"] is False
     assert after["additionalProperties"] is False
@@ -132,3 +135,12 @@ def test_version_header_defaults_to_the_release(old: Spec, new: Spec) -> None:
         header = spec["components"]["parameters"]["AcmeVersion"]
         assert header["name"] == "Acme-Version"
         assert header["schema"]["default"] == release
+
+
+@pytest.mark.parametrize("release", [OLD, NEW])
+def test_webhooks_do_not_inherit_api_key_security(fixtures_dir: Path, release: str) -> None:
+    """Providers never send the consumer's API key with a webhook."""
+    spec = _load(fixtures_dir, release)
+    for item in spec["webhooks"].values():
+        for operation in item.values():
+            assert operation["security"] == []

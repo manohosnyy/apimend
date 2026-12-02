@@ -230,6 +230,7 @@
     "charge.succeeded": {
       "post": {
         "summary": "A charge succeeded",
+        "security": [],
         "requestBody": {
           "required": true,
           "content": {

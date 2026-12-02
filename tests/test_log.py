@@ -5,16 +5,9 @@ import json
 from typing import Any
 
 import pytest
-import structlog
 
 from apimend.errors import ConfigError
 from apimend.log import REDACTED, configure_logging, get_logger, redact_sensitive
-
-
-@pytest.fixture(autouse=True)
-def _reset_structlog() -> Any:
-    yield
-    structlog.reset_defaults()
 
 
 def _redact(**event: Any) -> dict[str, Any]:
@@ -81,3 +74,27 @@ def test_messages_below_the_configured_level_are_dropped() -> None:
 def test_unknown_level_is_rejected() -> None:
     with pytest.raises(ConfigError, match="verbose"):
         configure_logging(level="verbose")
+
+
+def test_sensitive_keys_inside_lists_of_mappings_are_redacted() -> None:
+    event = _redact(requests=[{"path": "/v1/charges", "headers": {"Authorization": "t"}}])
+    assert event["requests"] == [{"path": "/v1/charges", "headers": REDACTED}]
+
+
+@pytest.mark.parametrize("json_output", [False, True])
+def test_exception_tracebacks_never_show_local_variables(json_output: bool) -> None:
+    stream = io.StringIO()
+    configure_logging(level="info", json_output=json_output, stream=stream)
+
+    def send() -> None:
+        headers = {"Authorization": "Bearer sk_live_LEAKED"}
+        raise RuntimeError(f"request failed with {len(headers)} headers")
+
+    try:
+        send()
+    except RuntimeError:
+        get_logger("apimend.test").exception("send.failed")
+
+    output = stream.getvalue()
+    assert "RuntimeError" in output  # the traceback itself is still useful
+    assert "sk_live_LEAKED" not in output

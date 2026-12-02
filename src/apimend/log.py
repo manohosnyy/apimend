@@ -7,10 +7,11 @@ never written, even if a caller passes them by mistake (CLAUDE.md, Code conventi
 
 from __future__ import annotations
 
+import io
 import logging
 import sys
 from collections.abc import Mapping, MutableMapping
-from typing import Any, TextIO
+from typing import Any, TextIO, cast
 
 import structlog
 
@@ -62,7 +63,20 @@ def _redact(value: Any) -> Any:
             k: REDACTED if isinstance(k, str) and _is_sensitive(k) else _redact(v)
             for k, v in value.items()  # pyright: ignore[reportUnknownVariableType]
         }
+    if isinstance(value, list | tuple):
+        return [_redact(item) for item in value]  # pyright: ignore[reportUnknownVariableType]
     return value
+
+
+class _CurrentStderr(io.TextIOBase):
+    """Writes to whatever `sys.stderr` is at write time, not at configure time, so a
+    swapped-out stream (test runners, CliRunner) is never written to after it closes."""
+
+    def write(self, s: str, /) -> int:
+        return sys.stderr.write(s)
+
+    def flush(self) -> None:
+        sys.stderr.flush()
 
 
 def redact_sensitive(
@@ -84,19 +98,24 @@ def configure_logging(
         valid = ", ".join(_LEVELS)
         raise ConfigError(f"unknown log level {level!r}; expected one of: {valid}") from None
 
-    renderer: structlog.typing.Processor = (
-        structlog.processors.JSONRenderer() if json_output else structlog.dev.ConsoleRenderer()
-    )
+    # Tracebacks are plain text without local variables: locals routinely hold headers
+    # and tokens, and they are rendered after `redact_sensitive` has run.
+    processors: list[structlog.typing.Processor] = [
+        structlog.contextvars.merge_contextvars,
+        structlog.processors.add_log_level,
+        structlog.processors.TimeStamper(fmt="iso", utc=True),
+        redact_sensitive,
+    ]
+    if json_output:
+        processors += [structlog.processors.format_exc_info, structlog.processors.JSONRenderer()]
+    else:
+        processors.append(
+            structlog.dev.ConsoleRenderer(exception_formatter=structlog.dev.plain_traceback)
+        )
     structlog.configure(
-        processors=[
-            structlog.contextvars.merge_contextvars,
-            structlog.processors.add_log_level,
-            structlog.processors.TimeStamper(fmt="iso", utc=True),
-            redact_sensitive,
-            renderer,
-        ],
+        processors=processors,
         wrapper_class=structlog.make_filtering_bound_logger(numeric_level),
-        logger_factory=structlog.PrintLoggerFactory(file=stream or sys.stderr),
+        logger_factory=structlog.PrintLoggerFactory(file=stream or cast(TextIO, _CurrentStderr())),
         cache_logger_on_first_use=False,
     )
 

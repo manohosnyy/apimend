@@ -56,12 +56,17 @@ def test_prompts_and_providers_directories_exist() -> None:
     assert (SRC / "registry" / "providers").is_dir()
 
 
+def _outside_models(module: str) -> bool:
+    """True for apimend modules other than `apimend.models` and its submodules."""
+    in_package = module == "apimend" or module.startswith("apimend.")
+    in_models = module == "apimend.models" or module.startswith("apimend.models.")
+    return in_package and not in_models
+
+
 def test_models_import_nothing_from_the_package() -> None:
-    """Hard rule 1."""
+    """Hard rule 1: models may import each other, nothing else from apimend."""
     offenders = {
-        str(path.relative_to(SRC)): sorted(
-            m for m in _imported_modules(path) if m == "apimend" or m.startswith("apimend.")
-        )
+        str(path.relative_to(SRC)): sorted(filter(_outside_models, _imported_modules(path)))
         for path in _py_files("models")
     }
     assert {k: v for k, v in offenders.items() if v} == {}
@@ -107,3 +112,14 @@ def test_import_scanner_resolves_relative_and_absolute_imports() -> None:
         "apimend.agents",
         "apimend.models.sibling",
     }
+
+
+def test_models_rule_allows_sibling_models_and_rejects_the_rest() -> None:
+    source = (
+        "from .change import ChangeEvent\n"
+        "from apimend.models.impact import ImpactReport\n"
+        "from apimend import errors\n"
+        "from ..tools import sandbox\n"
+    )
+    imported = _imports_in_source(source, ["apimend", "models"])
+    assert sorted(filter(_outside_models, imported)) == ["apimend", "apimend.tools"]

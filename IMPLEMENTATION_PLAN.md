@@ -122,10 +122,10 @@ S0 → S1 → S2 → S3 ─────────────→ S8
 - [x] Liaison (templated, no LLM yet): PR body with summary, evidence links, sunset date, affected call sites, verification results.
 - [x] Dedup from PR metadata: skip a change id that already has an open or merged apimend PR.
 - [x] `action/action.yml` + entrypoint; example workflow with a `concurrency` group and least-privilege permissions.
-- [ ] Push the sample repo to a public test GitHub repo for the demo.
+- [x] Push the sample repo to a public test GitHub repo for the demo. *([manohosnyy/apimend-demo-shop](https://github.com/manohosnyy/apimend-demo-shop).)*
 
 **Done when**
-- [ ] A scheduled run on the test repo opens exactly one draft PR; a second run opens none (dedup). *(Verified offline against a fake GitHub API and a local bare remote: `tests/orchestrator/test_github_run.py`, `tests/test_run_cli.py`. Tick after the run on the public test repo.)*
+- [x] A scheduled run on the test repo opens exactly one draft PR; a second run opens none (dedup). *(The scheduled workflow in apimend-demo-shop, started by hand on 2026-12-02: one run opened [draft PR #1](https://github.com/manohosnyy/apimend-demo-shop/pull/1), the next reported "1 already handled". Its first run found the shallow-clone push bug fixed in 0d69501.)*
 - [x] `autonomy: issue` produces an issue instead of a PR; `report` produces only the Action summary. *(`tests/orchestrator/test_github_run.py`)*
 
 **Demo:** run the Action manually on the test repo and open the resulting draft PR.

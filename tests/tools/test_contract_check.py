@@ -182,6 +182,44 @@ def test_base_uri_and_dynamic_refs_cannot_reach_outside_the_spec(
         validate_requests([_post({"amount": 1})], hostile)
 
 
+def _discriminated(target: str) -> dict[str, Any]:
+    """A schema whose discriminator maps `kind: "evil"` to `target`, which the validator
+    resolves as a `$ref` (openapi-schema-validator's `handle_discriminator`)."""
+    return {
+        "oneOf": [{"$ref": "#/components/schemas/Charge"}],
+        "discriminator": {"propertyName": "kind", "mapping": {"evil": target}},
+    }
+
+
+@pytest.mark.parametrize("target", ["file:///etc/passwd", "http://169.254.169.254/x", "o.json"])
+def test_external_discriminator_mappings_are_rejected(spec: dict[str, Any], target: str) -> None:
+    hostile = json.loads(json.dumps(spec))
+    hostile["components"]["schemas"]["CreateChargeRequest"] = _discriminated(target)
+
+    with pytest.raises(ToolError, match=r"external discriminator mapping"):
+        validate_requests([_post({"kind": "evil"})], hostile)
+
+
+def test_resolver_never_reads_outside_the_spec_even_past_the_denylist(
+    spec: dict[str, Any], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Defense in depth: a reference keyword the denylist misses still cannot load a file."""
+    leak = tmp_path / "leak.json"
+    leak.write_text(json.dumps({"type": "object", "required": ["leaked_marker"]}))
+    hostile = json.loads(json.dumps(spec))
+    hostile["components"]["schemas"]["CreateChargeRequest"] = _discriminated(leak.as_uri())
+
+    def skip_denylist(doc: object) -> None:
+        return None
+
+    monkeypatch.setattr("apimend.tools.contract_check._reject_external_refs", skip_denylist)
+
+    result = validate_requests([_post({"kind": "evil"})], hostile)
+
+    assert result.violations, "an unresolvable reference must not pass"
+    assert "leaked_marker" not in _messages(result)
+
+
 def test_check_spec_turns_an_invalid_spec_into_a_tool_error() -> None:
     from apimend.tools.contract_check import check_spec
 

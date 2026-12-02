@@ -13,13 +13,14 @@ import base64
 import binascii
 import json
 import tempfile
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from importlib.resources import files
 from pathlib import Path
-from typing import Any, cast
+from typing import Any, NoReturn, cast
 from urllib.parse import parse_qsl, urlsplit
 
+from jsonschema_path import SchemaPath
 from openapi_core import OpenAPI
 from openapi_core.datatypes import RequestParameters
 from openapi_spec_validator.validation.exceptions import OpenAPIValidationError
@@ -145,7 +146,10 @@ def _reject_external_refs(doc: Mapping[str, Any]) -> None:
     openapi-core read local files or fetch URLs named by a possibly untrusted spec.
 
     `$id` is refused outright: it moves the base URI, so even a `"#"` reference beneath
-    it resolves to whatever document the `$id` names.
+    it resolves to whatever document the `$id` names. A `discriminator.mapping` value
+    is a reference too: the validator resolves the matched one as a `$ref`.
+
+    This gives a clear error up front; `_NoRetrieval` is what guarantees nothing loads.
     """
     stack: list[object] = [doc]
     while stack:
@@ -162,9 +166,45 @@ def _reject_external_refs(doc: Mapping[str, Any]) -> None:
                     raise ToolError(
                         f"OpenAPI spec uses an external {keyword} ({ref!r}); not supported"
                     )
+            discriminator = mapping.get("discriminator")
+            if isinstance(discriminator, Mapping):
+                targets = cast(Mapping[str, object], discriminator).get("mapping")
+                if isinstance(targets, Mapping):
+                    for target in cast(Mapping[str, object], targets).values():
+                        if isinstance(target, str) and not target.startswith("#"):
+                            raise ToolError(
+                                "OpenAPI spec uses an external discriminator mapping "
+                                f"({target!r}); not supported"
+                            )
             stack.extend(mapping.values())
         elif isinstance(node, list):
             stack.extend(cast(list[object], node))
+
+
+def _refuse_retrieval(uri: str) -> NoReturn:
+    raise ToolError(f"refused to load {uri!r}: only in-document references are allowed")
+
+
+class _NoRetrieval(Mapping[str, Callable[[str], NoReturn]]):
+    """Resolver handlers that claim every URI scheme and refuse it.
+
+    jsonschema_path falls back to `urlopen` (file, http, ftp, data, ...) for any scheme
+    missing from its handlers, so an empty dict would not block anything. Claiming
+    every scheme means no reference keyword, known to `_reject_external_refs` or not,
+    can make the validator read a file or open a connection.
+    """
+
+    def __getitem__(self, scheme: str) -> Callable[[str], NoReturn]:
+        return _refuse_retrieval
+
+    def __contains__(self, scheme: object) -> bool:
+        return True
+
+    def __iter__(self) -> Iterator[str]:
+        return iter(())
+
+    def __len__(self) -> int:
+        return 0
 
 
 def _operation_of(method: str, path: str, index: SpecIndex) -> OperationRef | None:
@@ -253,7 +293,7 @@ def check_spec(spec: Mapping[str, Any]) -> OpenAPI:
     """The spec as an `OpenAPI` validator; `ToolError` if it is invalid or not self-contained."""
     _reject_external_refs(spec)
     try:
-        return OpenAPI.from_dict(dict(spec))
+        return OpenAPI(SchemaPath.from_dict(dict(spec), handlers=_NoRetrieval()))
     except OpenAPIValidationError as exc:
         raise ToolError(
             f"the to_version spec is not a valid OpenAPI document: {exc.message}"

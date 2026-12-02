@@ -1,0 +1,242 @@
+# apimend: Design Doc (v0.4)
+
+*Open-source, model-agnostic agentic engine that turns API changes into verified Pull Requests. "Dependabot for APIs."*
+
+**Changelog**
+- v0.4: Closed all open questions. Name decided (**apimend**); repo-memory persistence designed (§9). Manifest-level questions closed in manifest spec v0.3.
+- v0.3: Synced with manifest spec v0.2: `adoption` config key, action-routing rule, webhook handlers in Analyst scope; closed manifest-format and registry-bootstrap questions.
+- v0.2: Decided framework (PydanticAI agents + plain-Python orchestrator); added package layout.
+- v0.1: Initial design.
+
+## 1. Problem
+API providers ship breaking changes, deprecations and new features. Consumers find out late, usually when production breaks. Changelogs go unread. Coding agents have made it normal to let tools change a codebase, but nothing connects *a provider's change* to *the affected code in a consumer's repo*.
+
+## 2. Positioning (from the stress-test)
+- **Not competing on package bumps.** GitHub (Dependabot alerts assignable to Copilot/Claude/Codex, since Apr 2026) and GitLab (auto-remediation, Jul 2026) already fix failing dependency bumps natively and for free.
+- **Wedge: HTTP-level API changes that never show up as a package bump.** Raw `requests`/`httpx` calls, versioned APIs (e.g. Stripe's dated versions), endpoint deprecations with sunset dates, webhook payload changes, and SDK regeneration breaks.
+- **Moat: knowledge + verification, not the agent loop.**
+  1. An open **migration-manifest spec** plus a community **change registry** (like DefinitelyTyped, but for API changes). Spec: `claude/manifest-spec.md`.
+  2. A **Verifier** that checks fixes against the new API contract, not just the consumer's (often mocked) tests.
+
+### Landscape
+| Category | Players | Gap we fill |
+|---|---|---|
+| Platform-native | GitHub Dependabot + agents, GitLab Duo | Only triggered by package bumps |
+| Migration infra | Codemod.com, Moderne/OpenRewrite, Infield | Library/framework focused, not HTTP API contracts |
+| RFS clones | Patch (TS/JS), ApiPatch, others | Thin agent loop, no contract verification, no shared registry |
+
+## 3. Design principles
+1. **Tools establish facts, LLMs handle ambiguity.** Anything checkable deterministically (diffs, AST matches, schema validation, tests) is checked deterministically.
+2. **Explicit orchestration.** A typed state machine, not free-form agent chat.
+3. **Calibrated autonomy.** Agents decide, but every decision has a confidence score and a fallback (draft PR → issue → skip). Never auto-merge.
+4. **Model-agnostic.** No dependence on any single provider's features.
+5. **Evidence in every PR.** Reviewers see why the change was needed and how it was verified.
+6. **Never touch secrets.** Agents may change *how* a credential is sent, never read, write, generate, move or log its value.
+
+## 4. Architecture
+
+```
+Sources (OpenAPI specs, SDK releases, changelogs, migration manifests)
+      │
+ ① Watcher ──► ChangeEvent
+      │
+ ② Analyst ──► ImpactReport
+      │
+ ③ Planner ──► MigrationPlan
+      │
+ ④ Fixer ◄──► ⑤ Verifier/Critic   (repair loop, max N rounds)
+      │
+ ⑥ Liaison ──► PR / draft PR / issue / digest / skip  ◄──► human reviewers
+```
+
+| Agent | Reasons about | Tools | Decides | Output |
+|---|---|---|---|---|
+| Watcher | Is the change real and relevant? | oasdiff, release feeds, changelog fetcher, manifest registry | Emit or ignore; drafts `generated`-tier manifests when none exist | `ChangeEvent` (kind, target, before/after, sunset date, fixability, source evidence) |
+| Analyst | Which code is affected: call sites (incl. wrappers, string-built URLs, env base URLs) **and webhook handlers** (event-type dispatch)? | tree-sitter / ast-grep, semgrep, repo index | Affected sites + confidence | `ImpactReport` |
+| Planner | Safest fix per site, routed by the change's `fixability`; PR grouping; whether a feature is worth suggesting | Manifest transforms + codemods, repo memory + configured conventions | Codemod / LLM edit / report only | `MigrationPlan` |
+| Fixer | Edit code + tests in the repo's style | Sandboxed git worktree, file edit tools | The patch | Diff |
+| Verifier/Critic | Is the fix *correct*, not just green? | Test runner, type checker, linter, **schema validation of outgoing requests against the new OpenAPI spec**, **webhook fixture payloads generated from the spec**, optional vendor sandbox replay, critic LLM | Pass / reject with reasons | `VerificationReport` |
+| Liaison | Overall confidence; what a reviewer needs | GitHub API | PR / draft PR / issue / digest entry / skip; replies to review comments | PR with evidence |
+
+The Verifier is independent: it sees the Fixer's output, never its reasoning.
+
+### Action routing
+The Liaison's action is the **most conservative** of four signals:
+1. the change's `fixability` (`auto` / `assisted` / `report_only`; `report_only` never produces a PR),
+2. the manifest's trust tier (`provider` / `community` / `generated`; `generated` is capped at draft PR),
+3. the Verifier's result,
+4. the repo's `autonomy` setting.
+
+Feature suggestions follow the adoption policy (§8): digest by default, piggyback notes on migration PRs, standalone PRs only if opted in. A feature whose manifest sets `adoption.replaces` is routed as a migration.
+
+### State and memory
+- **Shared state:** Pydantic models passed through the pipeline (`ChangeEvent` → `ImpactReport` → `MigrationPlan` → `VerificationReport`), wrapped in a single `RunState`.
+- **Repo memory:** conventions, handled changes, accepted/rejected PRs and reasons, so agents learn what each team accepts. Persistence design in §9.
+- **Change registry:** versioned manifests per provider, with trust tiers. This is the long-term moat.
+
+## 5. Framework and orchestration (decided)
+**Decision: PydanticAI for agents + a small plain-Python orchestrator behind an interface.**
+
+Why:
+- **Runs are short-lived.** A CLI or GitHub Action run takes minutes and exits, so LangGraph's main strength (durable resume/checkpointing) adds little.
+- **Human-in-the-loop happens through GitHub, not in-process.** A reviewer comment triggers a new run (GitHub event), which rebuilds `RunState` from the PR/branch. GitHub is the checkpoint store.
+- **Typed handoffs are the core need.** PydanticAI's structured outputs match the `ChangeEvent → … → VerificationReport` chain.
+- **Light dependency footprint** for users installing in CI.
+- **Readable for contributors.** An explicit state machine is easy to debug and review.
+
+Escape hatch: the orchestrator implements an `Orchestrator` protocol. A future hosted service with long-running jobs can swap in Temporal (PydanticAI integrates with it) or LangGraph without touching agents or tools.
+
+Rejected for now: **LangGraph** (heavier, durability not needed for ephemeral runs); **pydantic-graph** (optional later if we want auto-generated diagrams; the pipeline is mostly linear with one loop).
+
+## 6. Model-agnostic layer
+- **PydanticAI's built-in multi-provider support** is the model layer (hosted APIs and local models such as Ollama/vLLM). LiteLLM only if a needed provider is missing.
+- **Structured outputs everywhere.** Every agent returns a Pydantic schema, validated with a retry on parse failure.
+- **Per-role model config.** Cheap/fast models for Watcher classification; stronger models for Analyst, Fixer and Critic. Resolved in one place (`agents/base.py`) from config.
+- **Capability floor + eval harness.** A benchmark of real migrations (before/after repos plus expected diffs). A model is "supported" for a role only if it passes.
+- **No provider-only features** (server-side tools, proprietary agent SDKs) in the core path.
+
+## 7. Package layout
+
+```
+apimend/
+├── pyproject.toml
+├── src/apimend/
+│   ├── cli.py                  # `apimend scan | fix | run`
+│   ├── config.py               # loads + validates .apimend.yml
+│   ├── models/                 # shared typed state — depends on nothing else
+│   │   ├── change.py           # ChangeEvent
+│   │   ├── impact.py           # ImpactReport, CallSite
+│   │   ├── plan.py             # MigrationPlan, FixStrategy
+│   │   ├── verification.py     # VerificationReport
+│   │   ├── memory.py           # RepoMemory, PROutcome, PRMeta
+│   │   └── run.py              # RunState
+│   ├── agents/                 # one PydanticAI Agent per role
+│   │   ├── base.py             # agent factory: per-role model, retries, budget
+│   │   ├── watcher.py  analyst.py  planner.py
+│   │   ├── fixer.py    verifier.py liaison.py
+│   │   └── prompts/            # system prompts as .md files
+│   ├── tools/                  # deterministic tools — never call an LLM
+│   │   ├── openapi_diff.py     # oasdiff wrapper
+│   │   ├── sources.py          # spec / release / changelog fetchers
+│   │   ├── code_search.py      # tree-sitter, ast-grep, semgrep
+│   │   ├── http_resolver.py    # resolve URLs, wrappers, env base URLs
+│   │   ├── webhook_resolver.py # find handlers via event-type dispatch
+│   │   ├── sandbox.py          # git worktree + subprocess isolation
+│   │   ├── checks.py           # pytest, type checker, ruff
+│   │   ├── contract_check.py   # validate requests / webhook fixtures against OpenAPI
+│   │   ├── secret_guard.py     # blocks diffs that touch secret values (principle 6)
+│   │   └── github.py           # PRs, issues, digest issue, comments
+│   ├── orchestrator/
+│   │   ├── interface.py        # Orchestrator protocol (swap point)
+│   │   ├── pipeline.py         # explicit state machine
+│   │   └── policy.py           # action routing (§4), autonomy, adoption, budgets
+│   ├── registry/
+│   │   ├── schema.py           # migration-manifest spec (Pydantic → JSON Schema)
+│   │   ├── kinds.yaml          # registry-defined change kinds beyond oasdiff
+│   │   ├── loader.py           # local + remote registry
+│   │   └── providers/          # stripe/, github/, openai/ manifests
+│   └── memory/
+│       ├── store.py            # MemoryStore protocol
+│       ├── branch_store.py     # orphan-branch backend (CI)
+│       ├── local_store.py      # .apimend/ backend (CLI)
+│       └── rebuild.py          # reconstruct memory from PR/issue metadata
+├── action/                     # GitHub Action (action.yml + entrypoint)
+├── evals/                      # benchmark cases, runner, scoring
+├── examples/sample-repo/       # demo consumer repo pinned to old API shapes
+└── tests/
+```
+
+### Dependency rules
+1. `models/` imports nothing from the package. Everything else imports `models/`.
+2. `tools/` never calls an LLM. Tools are deterministic and unit-testable without API keys.
+3. `agents/` reach the filesystem, network and GitHub **only through `tools/`**.
+4. Only `orchestrator/` sequences agents. Agents never call each other.
+5. Model selection lives only in `agents/base.py`.
+6. Every Fixer diff passes `tools/secret_guard.py` before it reaches the Verifier.
+
+Rule 2 enforces principle 1 in code. Rule 4 keeps the Verifier independent of the Fixer. Rule 6 enforces principle 6.
+
+## 8. Configuration (`.apimend.yml`)
+```yaml
+version: 1
+providers: [stripe, github, openai]
+autonomy: draft_pr        # report | issue | draft_pr | pr
+adoption: digest          # off | digest | pr   (piggyback notes on migration PRs are on unless `off`)
+schedule: daily
+models:
+  default: <provider:model>
+  fixer: <provider:model>
+budget:
+  max_llm_cost_per_run: 2.00
+  max_repair_rounds: 3
+conventions:              # optional, human-written; always beats learned memory
+  http_client: app.clients.http.session   # use this wrapper, never raw requests
+  test_style: pytest
+  notes:
+    - "Money amounts are Decimal, never float."
+```
+
+| Key | Effect |
+|---|---|
+| `autonomy` | Upper bound on what any change can produce (see action routing, §4) |
+| `adoption` | `off`: no feature suggestions. `digest` (default): one "API opportunities" issue per repo, updated in place, plus piggyback notes. `pr`: features may also get standalone PRs |
+| `conventions` | Explicit team rules fed to the Planner and Fixer. Override anything learned (§9) |
+
+## 9. Repo memory persistence (decided)
+
+Problem: every GitHub Action run starts on a fresh machine, but agents must remember what they already handled and what the team accepts.
+
+**Decision: three layers, each with one job.**
+
+| Layer | Where | Written by | Holds | Why |
+|---|---|---|---|---|
+| 1. Declared | `conventions:` in `.apimend.yml` | Humans | Team rules | Reviewable in normal PRs; always wins over learned memory |
+| 2. Learned (primary store) | Orphan branch `apimend/state` → `memory.json` | The Action, one commit per run | Handled change ids, PR outcomes + rejection reasons, learned conventions, digest issue number | Durable, versioned, no noise on the main branch, no extra infra |
+| 3. Recovery | Hidden `<!-- apimend:meta {...} -->` block in every PR/issue body | The Liaison | Change ids, manifest release, run id, action taken | If the branch is deleted or corrupt, `memory/rebuild.py` reconstructs layer 2 from PR/issue history via the GitHub API |
+
+**Rejected:**
+- *File committed to the main branch:* every memory update becomes a commit or PR; merge conflicts; noisy history.
+- *Actions cache / artifacts:* both expire, so they can't be the source of truth.
+- *PR labels alone:* too little structure; kept only as the recovery layer (as metadata, not labels).
+
+**Rules**
+- **Metadata only.** Memory never stores code snippets, payloads or secrets. Rejection reasons are short summaries of reviewer comments.
+- **Concurrency.** The workflow uses a `concurrency` group so one run writes state at a time; writes are compare-and-swap (push fails if the branch moved → re-read, merge, retry).
+- **Dedup.** A change id already in memory with an open or merged PR is skipped. A closed-unmerged PR records the reason; the same change is not re-proposed unless the manifest changes or a human asks.
+- **CLI mode.** Local runs use `.apimend/state.json` (git-ignored) through the same `MemoryStore` protocol.
+- **Schema-versioned.** `memory.json` has a `version` field; older versions are migrated on read.
+
+## 10. Delivery
+1. **CLI** (`apimend scan`, `apimend fix`). Runs locally, easy to debug.
+2. **GitHub Action.** Scheduled runs plus PR-comment triggers, no hosting needed. The best fit for OSS adoption.
+3. Later: a GitHub App and a hosted registry API.
+
+## 11. MVP scope
+- **Language:** Python.
+- **Call styles:** `requests`, `httpx`, and the official SDKs.
+- **Providers:** Stripe, GitHub, OpenAI (all publish OpenAPI specs).
+- **Demo scenario:** a sample repo pinned to an old API shape → engine detects the change → opens a draft PR with code + test updates and a verification report.
+
+## 12. Risks and mitigations
+| Risk | Mitigation |
+|---|---|
+| Consumer tests mock the API, so wrong fixes pass | Contract validation against the new OpenAPI spec; webhook fixtures from spec; sandbox replay; independent Critic |
+| No reliable change feed; behavioral changes missing from diffs | OpenAPI diff + changelog LLM extraction + community manifests; every claim carries source evidence; `report_only` for unfixable behavior |
+| Missed or false-positive call sites | AST + semgrep first, LLM for wrappers; confidence-gated output |
+| PR noise erodes trust | Conservative defaults (draft PRs), grouping, adoption digest, memory-based dedup, no re-proposing rejected changes |
+| Agent mishandles credentials | Principle 6 + `secret_guard` on every diff; auth scope/key changes are `report_only` |
+| Platform absorption | Stay on HTTP/contract layer + open registry, which platforms don't own |
+| Weak models degrade quality | Per-role capability floor enforced by the eval harness |
+
+## 13. Decisions log (all questions closed)
+| Question | Decision | Where |
+|---|---|---|
+| Orchestration framework | PydanticAI agents + plain-Python orchestrator | §5 |
+| Manifest format | Standalone schema referencing OpenAPI | Manifest spec §1 |
+| Registry bootstrap | Watcher drafts `generated` manifests; reviewers promote to `community` | Manifest spec §7 |
+| Repo memory persistence | Config + orphan state branch + PR metadata recovery | §9 |
+| Name | **apimend** (PyPI name free as of 2026-12-02; CLI `apimend`, config `.apimend.yml`) | — |
+| Registry-defined kinds | v1 list + governance | Manifest spec §10 |
+| Auth changes | `change_auth_header` transform + secret-safety policy | Manifest spec §11 |
+
+New questions go here as they arise.

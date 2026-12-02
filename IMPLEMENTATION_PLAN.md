@@ -1,0 +1,282 @@
+# apimend Implementation Plan
+
+Built in **vertical slices**, not dates. Each slice is a thin end-to-end path that works, can be demoed, and is tested, so the project is usable after every slice rather than only at the end.
+
+The order is deliberate: **deterministic value first, LLMs only where determinism runs out.** Slices 1–3 ship a working tool with no model calls at all. That makes the core trustworthy and testable before any agent touches it.
+
+Design references: `docs/design-doc.md`, `docs/manifest-spec.md`. Rules for working in the repo: `CLAUDE.md`.
+
+---
+
+## How to use this plan
+
+- Work on **one slice at a time**, in order, unless the dependency map says slices can run in parallel.
+- A slice is done only when every item in its **Done when** list and the global Definition of Done are met.
+- If a slice reveals a design change, update the design doc and its decisions log in the same PR.
+- Keep each PR to one task within a slice where possible.
+
+### Global Definition of Done (every slice)
+- [ ] `ruff check`, `ruff format --check`, `pyright` (strict) and `pytest` pass in CI.
+- [ ] Unit tests make no network or real model calls.
+- [ ] New behavior has fixture-based tests; new transforms have before/after tests.
+- [ ] Hard rules in `CLAUDE.md` still hold (no LLM in `tools/`, agents use tools only, secrets untouched).
+- [ ] The slice's demo runs from a clean checkout using the documented command.
+- [ ] Docs updated if behavior or a decision changed; this plan's checkboxes ticked.
+
+### Dependency map
+```
+S0 → S1 → S2 → S3 ─────────────→ S8
+            │                     ↑
+            ├→ S4 → S5 ─→ S7      │
+            │         └─→ S9      │
+            └→ S6 ────────────────┘
+                                  S10 (after all)
+```
+- S4 and S6 can run in parallel after S2.
+- S7 and S9 can run in parallel after S5.
+
+### Planned runtime dependencies (pre-approved)
+`pydantic`, `pydantic-ai`, `httpx`, `typer`, `structlog`, `pyyaml`, `libcst` (Python code transforms), `ast-grep-py` (structural search), `openapi-core` (request/response validation against specs). External binary: `oasdiff`. Anything else: ask first. `semgrep` is deferred; add it only if ast-grep + libcst prove insufficient.
+
+---
+
+## S0: Walking skeleton
+
+**Goal:** an empty but real project that installs, runs and passes CI.
+
+**Tasks**
+- [ ] `pyproject.toml` (uv, Python 3.11+), `src/apimend/` package with all top-level modules from the design doc as empty packages.
+- [ ] CLI via `typer`: `apimend --version`, `apimend scan`, `apimend fix` (stubs).
+- [ ] CI workflow: ruff, pyright strict, pytest.
+- [ ] `tests/conftest.py` sets `pydantic_ai.models.ALLOW_MODEL_REQUESTS = False`.
+- [ ] `apimend.errors` exception hierarchy; `structlog` setup.
+- [ ] `examples/sample-repo/`: a tiny Python app calling a fake provider, **AcmePay**, with `requests` and `httpx`, plus its own pytest suite that mocks the API.
+- [ ] `tests/fixtures/acmepay/openapi-2026-05-01.json` and `openapi-2026-11-01.json` (hand-written old and new specs).
+
+**Done when**
+- [ ] `uv run apimend --version` works and CI is green.
+- [ ] The sample repo's own tests pass against the *old* API shape.
+
+**Demo:** `uv run apimend --version` and a green CI run.
+
+---
+
+## S1: Report one breaking change (no LLM)
+
+**Goal:** given a hand-written manifest, find every affected call site in the sample repo and print a report.
+
+**Scope:** `models/`, `registry/schema.py` (subset), `tools/code_search.py`, `tools/http_resolver.py`, `orchestrator/` skeleton, deterministic Watcher and Analyst.
+
+**Tasks**
+- [ ] `models/`: `ChangeEvent`, `ImpactReport`, `CallSite`, `RunState`.
+- [ ] `registry/schema.py` subset: `Manifest`, `Provider`, `Release`, `Change`, `operation` target, `rename_field` transform, `fixability`, `provenance`. JSON Schema export.
+- [ ] Hand-written manifest `registry/providers/acmepay/acmepay-2026-11-01.yaml` with one change: `rename_field /source → /payment_method` on `POST /v1/charges`.
+- [ ] `tools/code_search.py`: ast-grep queries for `requests.*` / `httpx.*` calls and `Session`/`Client` method calls.
+- [ ] `tools/http_resolver.py`: resolve **literal** URLs and f-strings with literal hosts to `(method, path)`; match against OpenAPI paths including path templates.
+- [ ] `orchestrator/pipeline.py`: state machine with Watcher → Analyst stages (both deterministic functions for now, behind the agent interface).
+- [ ] `apimend scan <repo> --manifest <file>` prints a table plus JSON output (`--json`).
+
+**Done when**
+- [ ] `scan` finds 100% of the literal-URL call sites in the sample repo, with zero false positives, verified by a test.
+- [ ] Manifest validation tests: schema, `sunset_at ≥ deprecated_at`, target exists in the `from_version` spec.
+
+**Demo:** `uv run apimend scan examples/sample-repo --manifest registry/providers/acmepay/acmepay-2026-11-01.yaml`
+
+---
+
+## S2: Fix it deterministically and verify the contract (no LLM)
+
+**Goal:** apply the fix, run the repo's tests, and prove the rewritten requests match the **new** spec even though the tests mock the API.
+
+**Scope:** deterministic Planner and Fixer, `tools/sandbox.py`, `tools/checks.py`, `tools/contract_check.py`, `tools/secret_guard.py`, Verifier (deterministic part).
+
+**Tasks**
+- [ ] `models/`: `MigrationPlan`, `FixStrategy`, `VerificationReport`.
+- [ ] `tools/sandbox.py`: git worktree per run; async subprocess with timeout and no `shell=True`; the only place allowed to shell out.
+- [ ] Transform engine: `rename_field` implemented with `libcst` for dict literals and keyword args passed as `json=` / `data=` / `params=`.
+- [ ] `tools/checks.py`: run pytest, ruff, and the repo's type checker if configured; parse results.
+- [ ] **`tools/contract_check.py` (the moat):** a pytest plugin injected during verification that records outgoing requests at the client layer (`requests.Session.send`, `httpx.Client.send`, `httpx.AsyncClient.send`), *before* mocking libraries intercept them, and validates each against the `to_version` spec with `openapi-core`.
+- [ ] `tools/secret_guard.py`: reject diffs that add literal credentials, change which env var or secret is referenced, or touch secret config.
+- [ ] Planner: route by `fixability` (only `auto` handled now). Fixer: apply transforms. Verifier: checks + contract check + secret guard → `VerificationReport`.
+- [ ] `apimend fix <repo> --local`: creates a local branch with the diff and writes `apimend-report.md`.
+
+**Done when**
+- [ ] After `fix`, the sample repo's tests pass **and** the contract check passes against the new spec.
+- [ ] Negative test: a deliberately wrong fix (e.g. renamed to the wrong field) passes the repo's mocked tests but **fails** the contract check.
+- [ ] Negative test: a diff touching an API key reference is blocked by `secret_guard`.
+
+**Demo:** `uv run apimend fix examples/sample-repo --local`, then show the diff and report.
+
+---
+
+## S3: Open a draft PR from a GitHub Action
+
+**Goal:** the full loop on GitHub: scheduled Action → draft PR with evidence.
+
+**Scope:** deterministic Liaison, `tools/github.py`, `orchestrator/policy.py`, `config.py`, `action/`.
+
+**Tasks**
+- [ ] `config.py`: load and validate `.apimend.yml` (`providers`, `autonomy`, `adoption`, `schedule`, `models`, `budget`, `conventions`).
+- [ ] `orchestrator/policy.py`: action = most conservative of fixability, trust tier, Verifier result, autonomy.
+- [ ] `tools/github.py`: create branch, push, open draft PR or issue; hidden `<!-- apimend:meta {...} -->` block in every body.
+- [ ] Liaison (templated, no LLM yet): PR body with summary, evidence links, sunset date, affected call sites, verification results.
+- [ ] Dedup from PR metadata: skip a change id that already has an open or merged apimend PR.
+- [ ] `action/action.yml` + entrypoint; example workflow with a `concurrency` group and least-privilege permissions.
+- [ ] Push the sample repo to a public test GitHub repo for the demo.
+
+**Done when**
+- [ ] A scheduled run on the test repo opens exactly one draft PR; a second run opens none (dedup).
+- [ ] `autonomy: issue` produces an issue instead of a PR; `report` produces only the Action summary.
+
+**Demo:** run the Action manually on the test repo and open the resulting draft PR.
+
+> **Milestone: deterministic MVP.** After S3, apimend works end-to-end for hand-written manifests with `auto` fixes and no model at all.
+
+---
+
+## S4: First LLM agent — the Analyst handles real-world code
+
+**Goal:** find call sites that static rules miss: wrapper clients, URLs assembled across functions, base URLs from env or settings, and SDK calls.
+
+**Scope:** `agents/base.py`, `agents/analyst.py`, `evals/` (first version).
+
+**Tasks**
+- [ ] `agents/base.py`: agent factory, per-role model resolution from config (`provider:model`), retries on structured-output failure, budget tracking.
+- [ ] Analyst agent: takes static candidates plus repo context via tools, returns `ImpactReport` with per-site confidence and reasoning. Static matches stay; the LLM adds and scores ambiguous ones.
+- [ ] Extend `examples/` with `sample-repo-wrapped/` (an internal `AcmeClient` wrapper, env base URL, SDK calls via `sdk_symbols`).
+- [ ] `evals/` v1: cases (repo + manifest + expected call sites), runner, precision/recall scoring, per-model results table.
+- [ ] Unit tests for the agent with `TestModel` / `FunctionModel`.
+
+**Done when**
+- [ ] Analyst recall ≥ 95% and precision ≥ 90% on the eval set with at least two different model providers.
+- [ ] Unit tests pass with no model calls.
+
+**Demo:** `apimend scan examples/sample-repo-wrapped` finds wrapper-based call sites that S1 missed, with confidence scores.
+
+---
+
+## S5: LLM Fixer, Critic and the repair loop
+
+**Goal:** handle `assisted` changes that need judgment, with a self-correcting loop.
+
+**Scope:** `agents/planner.py`, `agents/fixer.py`, `agents/verifier.py` (Critic), orchestrator repair loop.
+
+**Tasks**
+- [ ] Planner agent: choose codemod vs LLM edit vs escalate; group sites into PRs; respect `conventions`.
+- [ ] Fixer agent: edits through sandbox file tools only; updates tests; follows `migration.guidance`.
+- [ ] Critic agent: reviews the diff against the manifest and spec **without** seeing the Fixer's reasoning; returns structured objections.
+- [ ] Repair loop: Verifier fail → structured feedback → Fixer, up to `max_repair_rounds`; then downgrade to issue.
+- [ ] Transforms: `add_required_field`, `replace_operation`, `bump_version`, `manual`.
+- [ ] Budget enforcement: stop cleanly with a report when `max_llm_cost_per_run` is reached.
+- [ ] Evals v2: fix cases with expected outcomes; score = contract-valid + tests pass + Critic accept.
+
+**Done when**
+- [ ] ≥ 80% of `assisted` eval cases end with a verified fix; the rest end as issues, never as bad PRs.
+- [ ] A test proves the Critic never receives the Fixer's reasoning.
+
+**Demo:** an `add_required_field` change fixed end-to-end with one visible repair round in the report.
+
+---
+
+## S6: Watcher on real providers and generated manifests
+
+**Goal:** stop hand-writing manifests. Detect real changes for Stripe, GitHub and OpenAI and draft manifests automatically.
+
+**Scope:** `tools/openapi_diff.py`, `tools/sources.py`, `agents/watcher.py`, `registry/kinds.yaml`, registry CI.
+
+**Tasks**
+- [ ] `tools/openapi_diff.py`: run `oasdiff breaking` / `changelog` with JSON output; map check IDs to manifest `kind`s.
+- [ ] `tools/sources.py`: fetch spec versions for the three providers from their public spec repos; fetch changelog pages; cache by version.
+- [ ] Watcher agent: turn oasdiff output + changelog text into `generated`-tier manifests, filling `migration`, `guidance`, `fixability`, and `evidence` for every claim.
+- [ ] `registry/kinds.yaml` v1 (the 23 kinds from the spec) + collision check against the pinned oasdiff check list.
+- [ ] Registry CI: all validations from manifest spec §9.
+- [ ] `apimend registry draft <provider> --from <v> --to <v>` writes draft manifests for review.
+
+**Done when**
+- [ ] Drafts for one real release per provider pass registry CI.
+- [ ] A human reviews and promotes at least one of them to `community`, and S3's flow uses it on a test repo.
+
+**Demo:** diff two real spec versions of one provider → draft manifest → reviewed → used.
+
+---
+
+## S7: Webhooks
+
+**Goal:** fix the receiving side: handlers that parse provider webhook payloads.
+
+**Tasks**
+- [ ] Schema: `webhook` target type, `payload_shape_change` transform.
+- [ ] `tools/webhook_resolver.py`: find handlers via event-type dispatch (`event.type == "..."`, dict routing tables, decorator registration).
+- [ ] Verifier: generate fixture payloads from the `to_version` spec's `webhooks` schemas/examples and run handlers against them.
+- [ ] OpenAPI 3.0 fallback: evidence required, fixability capped at `assisted`.
+- [ ] Sample repo: add a Flask or FastAPI webhook endpoint for AcmePay events.
+
+**Done when**
+- [ ] A webhook payload rename is detected, fixed and verified against a spec-generated fixture.
+
+**Demo:** `apimend fix` on the sample repo produces a PR that updates a webhook handler.
+
+---
+
+## S8: Memory and working with reviewers
+
+**Goal:** apimend learns what each team accepts and responds to review comments.
+
+**Tasks**
+- [ ] `memory/store.py` protocol; `branch_store.py` (orphan branch `apimend/state`, compare-and-swap writes); `local_store.py`; `rebuild.py` from PR/issue metadata.
+- [ ] Record outcomes: merged, closed-unmerged with a short summary of the reason; never re-propose rejected changes unless the manifest changes.
+- [ ] Learned conventions fed to Planner/Fixer; `conventions:` in config always wins.
+- [ ] Comment-triggered runs: `/apimend fix <instruction>` and review comments on apimend PRs → Liaison/Fixer update the same PR.
+- [ ] Adoption policy: digest issue updated in place, piggyback notes on migration PRs, `adoption: pr` opt-in.
+
+**Done when**
+- [ ] Deleting the state branch and re-running rebuilds equivalent memory from PR metadata (test).
+- [ ] A review comment asking for a change results in a new commit on the same PR.
+- [ ] Memory contains no code, payloads or secrets (test scans the stored JSON).
+
+**Demo:** reject a PR with a comment, run again (no re-proposal), then ask for a change on another PR and watch it update.
+
+---
+
+## S9: Behavioral, auth and SDK changes
+
+**Goal:** cover the remaining change kinds from the manifest spec.
+
+**Tasks**
+- [ ] Transforms: `change_default`, `error_contract_change`, `change_auth_header`, `change_type`, `change_enum`, `move_field`, `remove_field`, `add_optional_header`.
+- [ ] `report_only` routing to issues/digest with clear admin instructions (scopes, rate limits).
+- [ ] Auth policy from manifest spec §11, including the draft-PR cap for `auth-flow-changed`.
+- [ ] SDK kinds: `sdk_symbols` matching and `sdk-symbol-renamed` / `sdk-signature-changed` fixes.
+- [ ] Evals cover at least one case per transform.
+
+**Done when**
+- [ ] Every transform in the spec has a before/after unit test and at least one eval case.
+- [ ] `secret_guard` blocks a crafted malicious `change_auth_header` attempt (test).
+
+**Demo:** one release with a header-format change (auto PR), a new required scope (issue) and a default change (pinned old value).
+
+---
+
+## S10: Launch readiness
+
+**Goal:** something strangers can install and trust.
+
+**Tasks**
+- [ ] README: problem, 60-second quickstart, how verification works, safety guarantees, comparison with Dependabot and coding agents.
+- [ ] Model capability matrix published from evals (which models pass which roles).
+- [ ] Dogfood on 3–5 real open-source Python repos that use Stripe, GitHub or OpenAI APIs, running on **forks**; only open upstream PRs with maintainer interest.
+- [ ] `CONTRIBUTING.md` with a "write a manifest" guide; issue templates for new providers and kinds.
+- [ ] Release: PyPI package, GitHub Marketplace Action, versioned JSON Schema for manifests.
+- [ ] Security review of the Action's permissions, sandbox and secret guard.
+
+**Done when**
+- [ ] A new user goes from zero to a draft PR on their repo in under 10 minutes following the README.
+- [ ] At least one real-world fix PR merged by an outside maintainer.
+
+---
+
+## Later (not planned yet)
+- More languages (TypeScript first), more providers.
+- GitHub App and hosted registry API.
+- Signed `provider`-tier manifests (Sigstore).
+- Vendor sandbox replay in the Verifier.

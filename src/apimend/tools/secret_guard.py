@@ -34,6 +34,7 @@ SecretRule = Literal[
 SECRET_CONFIG_PATTERNS = (
     ".env",
     ".env.*",
+    ".envrc",
     "*.pem",
     "*.key",
     "*.p12",
@@ -52,7 +53,10 @@ _LITERAL_ENV = re.compile(
     r"""|environ\.get\(\s*['"](?P<b>[^'"]+)['"]\s*[,)]"""
     r"""|getenv\(\s*['"](?P<c>[^'"]+)['"]\s*[,)]"""
 )
-_SECRETS_REF = re.compile(r"\bsecrets\.([A-Za-z_][A-Za-z0-9_]*)")
+_SECRETS_REF = re.compile(
+    r"""\bsecrets(?:\.([A-Za-z_][A-Za-z0-9_-]*)|\[\s*['"]([^'"]+)['"]\s*\])"""
+)
+_SECRETS_CONTEXT = re.compile(r"\bsecrets\b")
 _CREDENTIALS: tuple[tuple[str, re.Pattern[str]], ...] = tuple(
     (name, re.compile(pattern))
     for name, pattern in (
@@ -263,7 +267,7 @@ def _references(lines: list[str]) -> Counter[str]:
     names: Counter[str] = Counter()
     for line in lines:
         for match in _SECRETS_REF.finditer(line):
-            names[match.group(1)] += 1
+            names[match.group(1) or match.group(2)] += 1
         for access in _ENV_ACCESS.finditer(line):
             literal = _LITERAL_ENV.match(line, access.start())
             if literal is None:
@@ -281,7 +285,8 @@ def _secret_config_path(file: _FileDiff) -> str | None:
         if any(fnmatchcase(path.name.lower(), p) for p in SECRET_CONFIG_PATTERNS):
             return name
         in_workflows = tuple(p.lower() for p in path.parts[:2]) == (".github", "workflows")
-        if in_workflows and any("secrets." in text for text in changed):
+        # Any mention of the `secrets` context, including `toJSON(secrets)`.
+        if in_workflows and any(_SECRETS_CONTEXT.search(text) for text in changed):
             return name
     return None
 

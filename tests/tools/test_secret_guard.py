@@ -277,3 +277,28 @@ def test_decoy_literal_cannot_cancel_a_dynamic_access() -> None:
     violations = find_violations(_diff("app.py", [], [line]))
 
     assert any("non-literal" in v.detail for v in violations)
+
+
+def test_touching_envrc_is_blocked() -> None:
+    [violation] = find_violations(_diff(".envrc", ["export A=1"], ["export A=2"]))
+
+    assert violation.rule == "secret_config_touched"
+
+
+@pytest.mark.parametrize("ref", ["secrets['OTHER']", 'secrets["OTHER"]'])
+def test_workflow_bracket_secret_change_is_blocked(ref: str) -> None:
+    diff = _diff(
+        ".github/workflows/ci.yml",
+        ["      TOKEN: ${{ secrets['DEPLOY'] }}"],
+        ["      TOKEN: ${{ " + ref + " }}"],
+    )
+
+    rules = {v.rule for v in find_violations(diff)}
+
+    assert rules == {"secret_config_touched", "secret_reference_changed"}
+
+
+def test_workflow_exposing_the_whole_secrets_context_is_blocked() -> None:
+    diff = _diff(".github/workflows/ci.yml", [], ["      ALL: ${{ toJSON(secrets) }}"])
+
+    assert {v.rule for v in find_violations(diff)} == {"secret_config_touched"}

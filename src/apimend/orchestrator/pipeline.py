@@ -3,7 +3,8 @@
 Each transition maps the stage a run has completed to the step that advances it.
 Steps return a new `RunState`; they never mutate the one they were given. A stage
 whose implementation isn't given has no transition, so the run stops before it.
-S2 covers Watcher -> Analyst -> Planner -> Fixer -> Verifier; the Liaison comes in S3.
+Watcher -> Analyst -> Planner -> Fixer -> Verifier -> (policy + Liaison). Changes in
+`handled` (already delivered on GitHub) are dropped after the Watcher with a `skip`.
 """
 
 from __future__ import annotations
@@ -20,8 +21,9 @@ from apimend.agents.verifier import StaticVerifier
 from apimend.agents.watcher import StaticWatcher
 from apimend.errors import ManifestError, SandboxError, ToolError
 from apimend.log import get_logger
-from apimend.models import RunState, Stage
-from apimend.orchestrator.interface import Analyst, Fixer, Planner, Verifier, Watcher
+from apimend.models import Autonomy, Decision, Patch, RunState, Stage
+from apimend.orchestrator import policy
+from apimend.orchestrator.interface import Analyst, Fixer, Liaison, Planner, Verifier, Watcher
 from apimend.registry.schema import Manifest
 from apimend.registry.validation import missing_operation_targets
 from apimend.tools import sandbox
@@ -43,9 +45,13 @@ class Pipeline:
         planner: Planner | None = None,
         fixer: Fixer | None = None,
         verifier: Verifier | None = None,
+        liaison: Liaison | None = None,
+        autonomy: Autonomy = "draft_pr",
+        handled: Mapping[str, str] | None = None,
     ) -> None:
         self._watcher = watcher
         self._analyst = analyst
+        self._handled = dict(handled or {})
         self._transitions: dict[Stage, Step] = {
             Stage.START: self._watch,
             Stage.WATCHED: self._analyze,
@@ -56,6 +62,8 @@ class Pipeline:
             self._transitions[Stage.PLANNED] = self._fixing(fixer)
         if verifier is not None:
             self._transitions[Stage.FIXED] = self._verifying(verifier)
+        if liaison is not None:
+            self._transitions[Stage.VERIFIED] = self._routing(liaison, autonomy)
 
     async def run(self, state: RunState, *, stop_after: Stage = Stage.ANALYZED) -> RunState:
         while state.stage != stop_after and (step := self._transitions.get(state.stage)):
@@ -63,9 +71,30 @@ class Pipeline:
         return state
 
     async def _watch(self, state: RunState) -> RunState:
-        events = await self._watcher.watch(state)
-        _log.info("pipeline.stage", stage=Stage.WATCHED.value, events=len(events))
-        return state.model_copy(update={"stage": Stage.WATCHED, "events": events})
+        watched = await self._watcher.watch(state)
+        events = [e for e in watched if e.change_id not in self._handled]
+        duplicates = [
+            Decision(
+                change_id=e.change_id,
+                action="skip",
+                reasons=[f"already handled in {self._handled[e.change_id]}"],
+            )
+            for e in watched
+            if e.change_id in self._handled
+        ]
+        _log.info(
+            "pipeline.stage",
+            stage=Stage.WATCHED.value,
+            events=len(events),
+            duplicates=len(duplicates),
+        )
+        return state.model_copy(
+            update={
+                "stage": Stage.WATCHED,
+                "events": events,
+                "decisions": [*state.decisions, *duplicates],
+            }
+        )
 
     async def _analyze(self, state: RunState) -> RunState:
         impacts = [await self._analyst.analyze(event, state) for event in state.events]
@@ -114,6 +143,32 @@ class Pipeline:
 
         return step
 
+    @staticmethod
+    def _routing(liaison: Liaison, autonomy: Autonomy) -> Step:
+        async def step(state: RunState) -> RunState:
+            sites = {r.change_id: len(r.call_sites) for r in state.impacts}
+            decisions = [
+                policy.route(
+                    event,
+                    call_sites=sites.get(event.change_id, 0),
+                    patch=state.patch,
+                    verification=state.verification,
+                    autonomy=autonomy,
+                )
+                for event in state.events
+            ]
+            routed = state.model_copy(update={"decisions": [*state.decisions, *decisions]})
+            deliveries = await liaison.compose(routed)
+            _log.info(
+                "pipeline.stage",
+                stage=Stage.ROUTED.value,
+                actions=[d.action for d in decisions],
+                deliveries=len(deliveries),
+            )
+            return routed.model_copy(update={"stage": Stage.ROUTED, "deliveries": deliveries})
+
+        return step
+
 
 def _preflight(manifest: Manifest, spec: SpecIndex) -> None:
     missing = missing_operation_targets(manifest, spec.operations)
@@ -122,6 +177,25 @@ def _preflight(manifest: Manifest, spec: SpecIndex) -> None:
     if not spec.servers:
         # Without one, no URL can resolve and the scan would report a false all-clear.
         raise ToolError("the OpenAPI spec has no absolute server URL; cannot resolve call sites")
+
+
+def check_fix_inputs(manifest: Manifest, from_spec: SpecIndex, to_spec: Mapping[str, Any]) -> None:
+    """Everything a fix run can check up front, so it never fails after the tests ran."""
+    _preflight(manifest, from_spec)
+    missing = missing_operation_targets(manifest, SpecIndex.from_document(to_spec).operations)
+    if missing:
+        raise ManifestError(
+            "manifest targets are missing from the to_version spec: " + "; ".join(missing)
+        )
+    check_spec(to_spec)
+
+
+def commit_message(manifest: Manifest, patch: Patch) -> str:
+    fixed = sorted({o.change_id for o in patch.outcomes if o.status == "applied"})
+    return (
+        f"fix({manifest.provider.id}): migrate to API {manifest.release.to_version}\n\n"
+        + "\n".join(fixed)
+    )
 
 
 async def scan(repo: Path, manifest: Manifest, spec: SpecIndex) -> RunState:
@@ -157,14 +231,7 @@ async def fix(
     worktree, which is removed afterwards. Only the Fixer's files are committed.
     The repo's tests get an allowlisted environment plus `test_env`.
     """
-    _preflight(manifest, from_spec)
-    missing = missing_operation_targets(manifest, SpecIndex.from_document(to_spec).operations)
-    if missing:
-        raise ManifestError(
-            "manifest targets are missing from the to_version spec: " + "; ".join(missing)
-        )
-    # Everything that can be checked up front is, so a run never fails after the tests.
-    check_spec(to_spec)
+    check_fix_inputs(manifest, from_spec, to_spec)
     interpreter = find_python(repo, python)
     branch_name = branch or f"apimend/{manifest.release.id}"
     await sandbox.check_new_branch(repo, branch_name)
@@ -183,11 +250,7 @@ async def fix(
         )
         patch, report = state.patch, state.verification
         if patch is not None and patch.files and report is not None and report.passed:
-            fixed = sorted({o.change_id for o in patch.outcomes if o.status == "applied"})
-            message = (
-                f"fix({manifest.provider.id}): migrate to API {manifest.release.to_version}\n\n"
-                + "\n".join(fixed)
-            )
+            message = commit_message(manifest, patch)
             try:
                 commit = await sandbox.commit_branch(
                     wt,

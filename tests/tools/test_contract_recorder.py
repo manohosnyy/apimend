@@ -1,0 +1,170 @@
+"""The injected recorder sees requests made under `responses` / `respx` mocks."""
+
+from __future__ import annotations
+
+import ast
+import asyncio
+import json
+import stat
+import sys
+from pathlib import Path
+from textwrap import dedent
+
+from apimend.tools.checks import run_tests
+from apimend.tools.contract_check import (
+    LOG_ENV,
+    RECORDER_MODULE,
+    install_recorder,
+    record_test_run,
+)
+
+PY = Path(sys.executable)
+API = "https://api.acmepay.example"
+
+CONSUMER_TESTS = dedent(
+    f'''
+    import asyncio
+
+    import httpx
+    import requests
+    import responses
+    import respx
+
+    API = "{API}"
+
+
+    @responses.activate
+    def test_requests_under_responses():
+        responses.post(f"{{API}}/v1/charges", json={{}})
+        requests.post(
+            f"{{API}}/v1/charges?api_key=abc&limit=5",
+            json={{"amount": 1}},
+            headers={{"Authorization": "token secret123", "X-Api-Key": "k123"}},
+        )
+
+
+    @respx.mock
+    def test_httpx_client_under_respx():
+        respx.post(f"{{API}}/v1/charges").respond(json={{}})
+        with httpx.Client() as client:
+            client.post(f"{{API}}/v1/charges", json={{"amount": 2}})
+
+
+    @respx.mock
+    def test_httpx_async_client_under_respx():
+        respx.post(f"{{API}}/v1/charges").respond(json={{}})
+
+        async def go():
+            async with httpx.AsyncClient() as client:
+                await client.post(f"{{API}}/v1/charges", json={{"amount": 3}})
+
+        asyncio.run(go())
+
+
+    @respx.mock
+    def test_httpx_module_api_under_respx():
+        respx.get(f"{{API}}/v1/charges/ch_1").respond(json={{}})
+        httpx.get(f"{{API}}/v1/charges/ch_1")
+    '''
+)
+
+
+def _project(tmp_path: Path) -> Path:
+    repo = tmp_path / "consumer"
+    repo.mkdir()
+    (repo / "test_calls.py").write_text(CONSUMER_TESTS, encoding="utf-8")
+    return repo
+
+
+def test_records_requests_made_under_responses_and_respx_mocks(tmp_path: Path) -> None:
+    result, recordings, errors = asyncio.run(record_test_run(PY, _project(tmp_path)))
+
+    assert result.status == "passed", result.details
+    assert errors == 0
+    assert [(r.client, r.method) for r in recordings] == [
+        ("requests", "POST"),
+        ("httpx", "POST"),
+        ("httpx", "POST"),
+        ("httpx", "GET"),
+    ]
+    bodies = [json.loads(r.body) if r.body else None for r in recordings]
+    assert bodies == [{"amount": 1}, {"amount": 2}, {"amount": 3}, None]
+    assert all(r.body_captured for r in recordings)
+
+
+def test_redacts_credentials_but_keeps_the_scheme(tmp_path: Path) -> None:
+    _result, recordings, _errors = asyncio.run(record_test_run(PY, _project(tmp_path)))
+
+    first = recordings[0]
+    headers = {k.lower(): v for k, v in first.headers.items()}
+    assert headers["authorization"] == "token <redacted>"
+    assert headers["x-api-key"] == "<redacted>"
+    assert first.url == f"{API}/v1/charges?api_key=%3Credacted%3E&limit=5"
+
+
+def test_raw_log_never_holds_credentials(tmp_path: Path) -> None:
+    repo = _project(tmp_path)
+    plugin_dir = install_recorder(tmp_path / "plugin")
+    log = tmp_path / "requests.jsonl"
+
+    result = asyncio.run(
+        run_tests(
+            PY,
+            repo,
+            extra_pythonpath=[plugin_dir],
+            extra_args=["-p", RECORDER_MODULE],
+            env={LOG_ENV: str(log)},
+        )
+    )
+
+    assert result.status == "passed", result.details
+    raw = log.read_text(encoding="utf-8")
+    assert "secret123" not in raw
+    assert "k123" not in raw
+    assert "api_key=abc" not in raw
+    assert stat.S_IMODE(log.stat().st_mode) == 0o600
+
+
+def test_plugin_is_inert_without_log_env(tmp_path: Path) -> None:
+    repo = _project(tmp_path)
+    plugin_dir = install_recorder(tmp_path / "plugin")
+
+    result = asyncio.run(
+        run_tests(PY, repo, extra_pythonpath=[plugin_dir], extra_args=["-p", RECORDER_MODULE])
+    )
+
+    assert result.status == "passed", result.details
+    assert list(tmp_path.rglob("*.jsonl")) == []
+
+
+def test_recorder_source_has_no_third_party_imports() -> None:
+    import apimend.tools as tools_pkg
+
+    source = (Path(tools_pkg.__file__).parent / "_contract_recorder.py").read_text()
+    tree = ast.parse(source)
+    top_level = {
+        alias.name.split(".")[0]
+        for node in tree.body
+        if isinstance(node, ast.Import)
+        for alias in node.names
+    } | {
+        (node.module or "").split(".")[0] for node in tree.body if isinstance(node, ast.ImportFrom)
+    }
+
+    assert top_level <= {
+        "__future__",
+        "base64",
+        "functools",
+        "json",
+        "os",
+        "re",
+        "typing",
+        "urllib",
+    }
+    every_import = {
+        alias.name
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Import)
+        for alias in node.names
+    } | {node.module or "" for node in ast.walk(tree) if isinstance(node, ast.ImportFrom)}
+    assert not any(name.startswith("apimend") for name in every_import)

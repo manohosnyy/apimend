@@ -55,7 +55,7 @@ def _as_list(value: object) -> list[Any]:
     return cast(list[Any], value) if isinstance(value, list) else []
 
 
-def load_spec(path: Path) -> SpecIndex:
+def load_spec_document(path: Path) -> dict[str, Any]:
     """Read a JSON or YAML OpenAPI document. Raises `ToolError` naming the file."""
     try:
         text = path.read_text(encoding="utf-8")
@@ -71,4 +71,9 @@ def load_spec(path: Path) -> SpecIndex:
         cast(Mapping[Any, Any], doc).get("paths"), Mapping
     ):
         raise ToolError(f"OpenAPI spec {path} has no `paths` object")
-    return SpecIndex.from_document(cast(Mapping[str, Any], doc))
+    return dict(cast(Mapping[str, Any], doc))
+
+
+def load_spec(path: Path) -> SpecIndex:
+    """Read a JSON or YAML OpenAPI document into a `SpecIndex`."""
+    return SpecIndex.from_document(load_spec_document(path))

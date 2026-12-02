@@ -188,3 +188,13 @@ def test_symlinks_and_oversized_files_are_not_read(tmp_path: Path) -> None:
     (repo / "huge.py").write_text(body + "#" * MAX_SOURCE_BYTES, encoding="utf-8")
 
     assert [c.file for c in find_http_calls(repo)] == ["ok.py"]
+
+
+def test_hostile_method_argument_does_not_crash() -> None:
+    deep = "1+" * 200_000 + "1"
+    source = f'import requests\nrequests.request(f"{{{deep}}}", "u")\n'
+
+    [call] = find_http_calls_in_source(source, "m.py")
+
+    assert call.method is None
+    assert call.url_source == '"u"'

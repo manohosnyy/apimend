@@ -94,3 +94,15 @@ def test_resolve_call_against_the_old_spec(fixtures_dir: Path) -> None:
     assert resolve_call(_call(None, url), spec) is None
     assert resolve_call(_call("GET", None), spec) is None
     assert resolve_call(_call("GET", 'f"{BASE}/v1/charges"'), spec) is None
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        " + ".join(['"a"'] * 200_000),  # RecursionError in ast construction
+        "-" * 300_000 + "1",  # parser stack overflow (MemoryError)
+        "-" * 4_000 + "1",  # deep but short: must be caught, not just length-capped
+    ],
+)
+def test_hostile_url_arguments_do_not_crash(source: str) -> None:
+    assert url_template(source) is None

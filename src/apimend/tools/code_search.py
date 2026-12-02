@@ -33,6 +33,7 @@ SKIPPED_DIRS = frozenset({"__pycache__", "node_modules", "site-packages", "build
 _PUNCTUATION = frozenset({"(", ")", ",", "comment"})
 # Scanned repos may be untrusted (PR contents in CI): never read a file larger than this.
 MAX_SOURCE_BYTES = 2 * 1024 * 1024
+_MAX_LITERAL_CHARS = 256  # an HTTP method name is never longer
 
 
 class HttpCall(BaseModel):
@@ -255,10 +256,11 @@ def _method_and_url(call: SgNode, method_name: str) -> tuple[str | None, str | N
 
 
 def _string_literal(node: SgNode) -> str | None:
-    if node.kind() != "string":
+    if node.kind() != "string" or len(node.text()) > _MAX_LITERAL_CHARS:
         return None
     try:
         value: object = ast.literal_eval(node.text())
-    except (ValueError, SyntaxError):  # f-strings and other non-constants
+    # f-strings and other non-constants; hostile sources can exhaust the parser.
+    except (ValueError, SyntaxError, RecursionError, MemoryError):
         return None
     return value if isinstance(value, str) else None

@@ -17,6 +17,8 @@ from apimend.tools.code_search import HttpCall
 from apimend.tools.openapi_spec import SpecIndex
 
 PLACEHOLDER = "{}"
+# No real URL argument is this long; longer text is not parsed at all.
+MAX_URL_SOURCE_CHARS = 4096
 
 
 class ResolvedCall(BaseModel):
@@ -29,9 +31,12 @@ class ResolvedCall(BaseModel):
 
 def url_template(url_source: str) -> str | None:
     """Literal string -> itself; f-string -> literal parts with `{}` per interpolation."""
+    if len(url_source) > MAX_URL_SOURCE_CHARS:
+        return None
     try:
         expr = ast.parse(url_source.strip(), mode="eval").body
-    except SyntaxError:
+    # Hostile sources (deep operator chains) exhaust the parser rather than fail to parse.
+    except (SyntaxError, RecursionError, MemoryError):
         return None
     if isinstance(expr, ast.Constant):
         return expr.value if isinstance(expr.value, str) else None

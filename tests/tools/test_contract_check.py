@@ -162,6 +162,26 @@ def test_external_refs_are_rejected_before_any_resolution(spec: dict[str, Any], 
         validate_requests([_post({"amount": 1})], hostile)
 
 
+@pytest.mark.parametrize(
+    ("schema", "match"),
+    [
+        # `$id` moves the base URI, so the in-document "#" resolves to the named file.
+        ({"$id": "file:///etc/passwd", "properties": {"x": {"$ref": "#"}}}, r"\$id"),
+        ({"properties": {"x": {"$id": "other.json"}}}, r"\$id"),
+        ({"properties": {"x": {"$dynamicRef": "file:///etc/passwd"}}}, r"external \$dynamicRef"),
+        ({"properties": {"x": {"$recursiveRef": "http://example.com/s"}}}, r"\$recursiveRef"),
+    ],
+)
+def test_base_uri_and_dynamic_refs_cannot_reach_outside_the_spec(
+    spec: dict[str, Any], schema: dict[str, Any], match: str
+) -> None:
+    hostile = json.loads(json.dumps(spec))
+    hostile["components"]["schemas"]["CreateChargeRequest"] = schema
+
+    with pytest.raises(ToolError, match=match):
+        validate_requests([_post({"amount": 1})], hostile)
+
+
 def test_check_spec_turns_an_invalid_spec_into_a_tool_error() -> None:
     from apimend.tools.contract_check import check_spec
 

@@ -137,17 +137,31 @@ def _message(error: BaseException) -> str:
     return prefix + str(error)
 
 
+_REF_KEYWORDS = ("$ref", "$dynamicRef", "$recursiveRef")
+
+
 def _reject_external_refs(doc: Mapping[str, Any]) -> None:
-    """Only in-document `$ref`s (`#/...`) are allowed: resolving any other would make
-    openapi-core read local files or fetch URLs named by a possibly untrusted spec."""
+    """Only in-document references (`#...`) are allowed: resolving any other would make
+    openapi-core read local files or fetch URLs named by a possibly untrusted spec.
+
+    `$id` is refused outright: it moves the base URI, so even a `"#"` reference beneath
+    it resolves to whatever document the `$id` names.
+    """
     stack: list[object] = [doc]
     while stack:
         node = stack.pop()
         if isinstance(node, Mapping):
             mapping = cast(Mapping[str, object], node)
-            ref = mapping.get("$ref")
-            if isinstance(ref, str) and not ref.startswith("#"):
-                raise ToolError(f"OpenAPI spec uses an external $ref ({ref!r}); not supported")
+            if "$id" in mapping:
+                raise ToolError(
+                    f"OpenAPI spec sets a schema $id ({mapping['$id']!r}); not supported"
+                )
+            for keyword in _REF_KEYWORDS:
+                ref = mapping.get(keyword)
+                if isinstance(ref, str) and not ref.startswith("#"):
+                    raise ToolError(
+                        f"OpenAPI spec uses an external {keyword} ({ref!r}); not supported"
+                    )
             stack.extend(mapping.values())
         elif isinstance(node, list):
             stack.extend(cast(list[object], node))

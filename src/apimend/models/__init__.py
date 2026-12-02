@@ -7,21 +7,44 @@ from apimend.models.change import (
     Location,
     OperationRef,
     Provenance,
+    RenameFieldSpec,
     Severity,
+    TransformSpec,
 )
+from apimend.models.fix import Patch, SiteOutcome, SiteStatus
 from apimend.models.impact import CallSite, ImpactReport
+from apimend.models.plan import FixStrategy, MigrationPlan
 from apimend.models.run import RunState, Stage
+from apimend.models.verification import (
+    CheckName,
+    CheckResult,
+    CheckStatus,
+    ContractViolation,
+    VerificationReport,
+)
 
 __all__ = [
     "CallSite",
     "Category",
     "ChangeEvent",
+    "CheckName",
+    "CheckResult",
+    "CheckStatus",
+    "ContractViolation",
+    "FixStrategy",
     "Fixability",
     "ImpactReport",
     "Location",
+    "MigrationPlan",
     "OperationRef",
+    "Patch",
     "Provenance",
+    "RenameFieldSpec",
     "RunState",
     "Severity",
+    "SiteOutcome",
+    "SiteStatus",
     "Stage",
+    "TransformSpec",
+    "VerificationReport",
 ]

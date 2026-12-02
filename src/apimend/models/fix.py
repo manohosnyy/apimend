@@ -1,0 +1,33 @@
+"""`Patch`: what the Fixer changed. Facts only: the Verifier never sees the Fixer's reasoning."""
+
+from __future__ import annotations
+
+from typing import Literal
+
+from pydantic import BaseModel, ConfigDict, Field
+
+# applied: rewritten; not_present: the call doesn't send the field; unresolved: needs a human/LLM.
+SiteStatus = Literal["applied", "not_present", "unresolved"]
+
+
+class SiteOutcome(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    change_id: str
+    file: str  # POSIX path relative to the repo root
+    line: int = Field(ge=1)
+    column: int = Field(ge=1)
+    status: SiteStatus
+    detail: str = ""
+
+
+class Patch(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    diff: str  # unified diff, paths relative to the repo root
+    files: list[str] = Field(default_factory=list[str])
+    outcomes: list[SiteOutcome] = Field(default_factory=list[SiteOutcome])
+
+    @property
+    def applied(self) -> bool:
+        return any(o.status == "applied" for o in self.outcomes)

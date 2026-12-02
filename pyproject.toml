@@ -55,7 +55,7 @@ select = ["E", "F", "W", "I", "B", "UP", "SIM", "RUF", "S", "PT", "TID"]
 ignore = []
 
 [tool.ruff.lint.per-file-ignores]
-"tests/**" = ["S101"]
+"tests/**" = ["S101", "S105", "S106"]  # fake credentials exercise secret_guard
 "examples/**/tests/**" = ["S101", "S106"]  # fake card tokens like "tok_visa"
 
 [tool.ruff.lint.isort]

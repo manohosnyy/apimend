@@ -15,7 +15,8 @@ runner = CliRunner()
 
 def _plain(text: str) -> str:
     """Rich error panels: drop ANSI codes and box drawing, collapse wrapping."""
-    return " ".join(re.sub(r"\x1b\[[0-9;]*m|[│╭╮╰╯─]", " ", text).split())
+    no_ansi = re.sub(r"\x1b\[[0-9;]*m", "", text)  # codes sit inside words: `-` + code + `-to`
+    return " ".join(re.sub(r"[│╭╮╰╯─]", " ", no_ansi).split())
 
 
 def test_version_flag_prints_the_installed_version() -> None:

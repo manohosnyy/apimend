@@ -3,7 +3,6 @@ GitHub-mode `run`."""
 
 from __future__ import annotations
 
-from apimend.agents.liaison import mask_values
 from apimend.models import CheckResult, MigrationPlan, SiteOutcome
 from apimend.orchestrator.github_run import RunResult
 from apimend.orchestrator.pipeline import FixResult
@@ -114,8 +113,6 @@ def render_summary(result: RunResult) -> str:
     report = result.state.verification
     if report is not None:
         lines += ["### Verification", "", "| Check | Status | Summary |", "|---|---|---|"]
-        lines += [
-            f"| {c.name} | {c.status} | {_cell(mask_values(c.summary))} |" for c in report.checks
-        ]
+        lines += [f"| {c.name} | {c.status} | {_cell(c.summary)} |" for c in report.checks]
         lines.append("")
     return "\n".join(lines)

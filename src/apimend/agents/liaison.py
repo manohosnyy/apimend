@@ -27,10 +27,24 @@ from apimend.tools.github import render_meta
 _NEVER_MERGES = "apimend never merges: a human reviews and merges this change."
 
 
-# Python reprs as validators print them: quotes may be backslash-escaped inside.
-_QUOTED = re.compile(r"'((?:[^'\\]|\\.)*)'|\"((?:[^\"\\]|\\.)*)\"")
-_DIGITS = re.compile(r"[^\s'\"]*\d[^\s'\"]*")
+# A validator message is split into quoted literals and bare words (with punctuation).
+_TOKEN = re.compile(r"'((?:[^'\\]|\\.)*)'|\"((?:[^\"\\]|\\.)*)\"|([^\s'\"]+)")
+_EDGE = re.compile(r"^([(\[{]*)(.*?)([)\]},.:;]*)$")
+_POINTER = re.compile(r"(/[a-z_]+)+")
 _FIELD_NAME = re.compile(r"[a-z][a-z_]{0,39}")
+# Words jsonschema, openapi-core and apimend's own checks use. Anything else in a
+# message could be a request value, so it is masked (deny by default).
+_VOCABULARY = frozenset(
+    """
+    a additional allowed an and any are array as at be body boolean cast content cookie
+    deserialize does elements empty enum equal expected failed for format given greater
+    has header in integer invalid is items least less long match maximum media migration
+    minimum missing more most multiple non-unique not null number object of on one or
+    operation parameter path properties property query reached renames request required
+    schemas sends server short should still string than the this to too type under
+    unexpected valid value was were which with
+    """.split()
+)
 _MAX_MESSAGE = 300
 
 
@@ -49,23 +63,22 @@ def _cell(text: str) -> str:
     return _text(text).replace("|", "\\|").replace("\r", " ").replace("\n", " ")
 
 
-def mask_values(message: str) -> str:
-    """Validator messages quote request values, and PR bodies are public: keep quoted
-    field names (lowercase snake_case), mask anything else."""
+def _mask_values(message: str) -> str:
+    """Validator messages quote request values, and PR bodies can be public. Keep only
+    known validator words, JSON pointers and quoted field names (lowercase snake_case);
+    mask every other token."""
 
-    def keep_names(match: re.Match[str]) -> str:
-        literal = match.group(1) if match.group(1) is not None else match.group(2)
-        return match.group(0) if _FIELD_NAME.fullmatch(literal) else "'***'"
+    def mask(match: re.Match[str]) -> str:
+        single, double, bare = match.groups()
+        if bare is None:
+            literal = single if single is not None else double or ""
+            return match.group(0) if _FIELD_NAME.fullmatch(literal) else "'***'"
+        edge = _EDGE.match(bare)
+        lead, core, trail = edge.groups() if edge else ("", bare, "")
+        known = not core or core.lower() in _VOCABULARY or _POINTER.fullmatch(core) is not None
+        return f"{lead}{core if known else '***'}{trail}"
 
-    parts: list[str] = []
-    last = 0
-    for match in _QUOTED.finditer(message):
-        # Unquoted values are numbers, booleans or containers: mask anything with digits.
-        parts.append(_DIGITS.sub("***", message[last : match.start()]))
-        parts.append(keep_names(match))
-        last = match.end()
-    parts.append(_DIGITS.sub("***", message[last:]))
-    masked = "".join(parts)
+    masked = _TOKEN.sub(mask, message)  # whitespace between tokens is kept as it was
     return masked if len(masked) <= _MAX_MESSAGE else masked[:_MAX_MESSAGE] + "…"
 
 
@@ -108,12 +121,12 @@ def _verification_section(report: VerificationReport | None) -> list[str]:
     if report is None:
         return ["## Verification", "", "No fix was applied, so nothing was verified.", ""]
     lines = ["## Verification", "", "| Check | Status | Summary |", "|---|---|---|"]
-    lines += [f"| {c.name} | {c.status} | {_cell(mask_values(c.summary))} |" for c in report.checks]
+    lines += [f"| {c.name} | {c.status} | {_cell(c.summary)} |" for c in report.checks]
     lines.append("")
     if report.contract_violations:
         lines += ["**Contract violations**", ""]
         lines += [
-            f"- `{_code(v.method)} {_code(v.path)}`: {_cell(mask_values(v.message))}"
+            f"- `{_code(v.method)} {_code(v.path)}`: {_cell(_mask_values(v.message))}"
             for v in report.contract_violations
         ]
         lines.append("")

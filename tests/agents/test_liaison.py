@@ -260,3 +260,38 @@ def test_recorded_method_cannot_break_out_of_the_code_span() -> None:
     line = next(x for x in issue.body.splitlines() if x.startswith("- `PO"))
     assert line.count("`") == 2
     assert "<b>" not in line
+
+
+def _with_violation(message: str) -> str:
+    state = _hostile_state()
+    assert state.verification is not None
+    violation = state.verification.contract_violations[0].model_copy(update={"message": message})
+    report = state.verification.model_copy(update={"contract_violations": [violation]})
+    (issue,) = _compose(state.model_copy(update={"verification": report}))
+    return issue.body
+
+
+def test_unquoted_letter_values_are_masked_by_default() -> None:
+    body = _with_violation("Failed to cast value to integer type: tokXYZsecret")
+
+    assert "tokXYZsecret" not in body
+    assert "Failed to cast value to integer type: ***" in body
+
+
+@pytest.mark.parametrize(
+    "message",
+    [
+        "Additional properties are not allowed ('payment_methods' was unexpected)",
+        "'payment_method' is a required property",
+        "still sends /source, which this migration renames to /payment_method",
+    ],
+)
+def test_common_validator_messages_stay_readable(message: str) -> None:
+    assert message in _with_violation(message)
+
+
+def test_check_summaries_are_shown_unmasked() -> None:
+    (pr,) = _compose(_state({A: "draft_pr"}))
+
+    assert "| contract | passed | 3 requests valid |" in pr.body
+    assert "| tests | passed | 4 passed |" in pr.body

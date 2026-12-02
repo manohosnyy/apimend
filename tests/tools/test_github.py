@@ -246,7 +246,7 @@ def test_push_branch_works_from_a_shallow_clone(tmp_path: Path, remote_root: Pat
         _git(seed, "-c", "user.name=t", "-c", "user.email=t@x", "commit", "-q", "-m", n)
     _git(seed, "push", "-q", str(remote), "main")
     clone = tmp_path / "clone"
-    _git(tmp_path, "clone", "-q", "--depth", "1", remote.as_uri(), str(clone))
+    _git(tmp_path, "clone", "-q", "--depth", "1", "-b", "main", remote.as_uri(), str(clone))
     assert _git(clone, "rev-parse", "--is-shallow-repository").strip() == "true"
     (clone / "a.txt").write_text("fixed")
     _git(clone, "checkout", "-q", "-b", "apimend/x")

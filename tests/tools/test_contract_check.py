@@ -160,3 +160,66 @@ def test_external_refs_are_rejected_before_any_resolution(spec: dict[str, Any], 
 
     with pytest.raises(ToolError, match=r"external \$ref"):
         validate_requests([_post({"amount": 1})], hostile)
+
+
+def test_check_spec_turns_an_invalid_spec_into_a_tool_error() -> None:
+    from apimend.tools.contract_check import check_spec
+
+    with pytest.raises(ToolError, match="not a valid OpenAPI document"):
+        check_spec({"openapi": "3.1.0", "info": {"title": "x"}, "paths": {}})
+
+
+def _lenient(spec: dict[str, Any]) -> dict[str, Any]:
+    schema = spec["components"]["schemas"]["CreateChargeRequest"]
+    schema.pop("additionalProperties", None)
+    return spec
+
+
+def test_stale_field_is_reported_even_when_the_spec_allows_it(spec: dict[str, Any]) -> None:
+    from apimend.tools.contract_check import find_stale_fields
+
+    both = {"amount": 1, "currency": "usd", "payment_method": "pm_1", "source": "tok_1"}
+    lenient = _lenient(spec)
+    recordings = [_post(both), _post({"amount": 1, "currency": "usd", "payment_method": "pm"})]
+
+    assert validate_requests(recordings, lenient).violations == []
+    stale = find_stale_fields(
+        recordings,
+        lenient,
+        operation=CREATE_CHARGE,
+        location="request.body",
+        pointer="/source",
+        replacement="/payment_method",
+    )
+
+    assert [(v.method, v.path, v.operation) for v in stale] == [
+        ("POST", "/v1/charges", CREATE_CHARGE)
+    ]
+    assert "still sends /source" in stale[0].message
+    assert "/payment_method" in stale[0].message
+
+
+def test_stale_query_parameter_is_reported(spec: dict[str, Any]) -> None:
+    from apimend.tools.contract_check import find_stale_fields
+
+    listing = OperationRef(method="GET", path="/v1/charges")
+    stale = find_stale_fields(
+        [_get(f"{API}/v1/charges?limit=3"), _get(f"{API}/v1/charges?count=3")],
+        spec,
+        operation=listing,
+        location="request.query",
+        pointer="/count",
+        replacement="/limit",
+    )
+
+    assert len(stale) == 1
+
+
+def test_site_reached_matches_frames_inside_the_call_span() -> None:
+    from apimend.tools.contract_check import site_reached
+
+    request = _post({"amount": 1}).model_copy(update={"frames": [("app/pay.py", 12)]})
+
+    assert site_reached([request], "app/pay.py", 10, 14)
+    assert not site_reached([request], "app/pay.py", 13, 14)
+    assert not site_reached([request], "app/other.py", 10, 14)

@@ -327,3 +327,12 @@ def test_apply_writes_only_on_change(tmp_path: Path) -> None:
 
     assert edit.status == "not_present"
     assert path.stat().st_mtime == 1_000_000
+
+
+def test_call_span_covers_a_multi_line_call() -> None:
+    from apimend.tools.transforms import call_span
+
+    source = 'import requests\n\nr = requests.post(\n    "u",\n    json={"a": 1},\n)\n'
+
+    assert call_span(source, line=3, column=5) == (3, 6)
+    assert call_span(source, line=1, column=1) is None

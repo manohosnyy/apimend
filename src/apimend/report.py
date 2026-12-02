@@ -65,6 +65,8 @@ def render_report(result: FixResult) -> str:
     lines = [f"# apimend report: {result.release_id}", "", _verdict(result), ""]
     if result.branch and result.commit:
         lines += [f"Branch: `{result.branch}` ({result.commit[:12]})", ""]
+    elif result.commit_error:
+        lines += [f"Branch not created: {_cell(result.commit_error)}", ""]
     elif state.plans:
         lines += ["No branch created.", ""]
     if state.plans:

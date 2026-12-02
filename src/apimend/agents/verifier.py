@@ -23,8 +23,15 @@ from apimend.models import (
     VerificationReport,
 )
 from apimend.tools.checks import TEST_TIMEOUT, run_lint, run_typecheck
-from apimend.tools.contract_check import record_test_run, validate_requests
+from apimend.tools.contract_check import (
+    RecordedRequest,
+    find_stale_fields,
+    record_test_run,
+    site_reached,
+    validate_requests,
+)
 from apimend.tools.secret_guard import find_violations
+from apimend.tools.transforms import site_call_span
 
 _log = get_logger("apimend.agents.verifier")
 _MAX_DETAILS = 20
@@ -54,12 +61,15 @@ class StaticVerifier:
             self._python, root, timeout=self._timeout
         )
         result = validate_requests(recordings, self._spec)
+        violations = [*result.violations, *self._stale(recordings, state)]
         required = {p.operation for p in state.plans if p.strategy == "codemod"}
+        unreached = self._unreached(recordings, patch, root)
         contract = self._contract(
             tests,
-            result.violations,
+            violations,
             result.operations_seen,
             required,
+            unreached,
             result.requests_checked,
             record_errors,
         )
@@ -67,11 +77,45 @@ class StaticVerifier:
         types = await run_typecheck(self._python, root, patch.files)
         report = VerificationReport(
             checks=[guard, tests, contract, lint, types],
-            contract_violations=result.violations,
+            contract_violations=violations,
             requests_checked=result.requests_checked,
         )
         _log.info("verifier.done", passed=report.passed, requests=result.requests_checked)
         return report
+
+    @staticmethod
+    def _unreached(recordings: list[RecordedRequest], patch: Patch, root: Path) -> list[str]:
+        """Rewritten call sites no recorded request was sent from (`file:line:column`).
+
+        A request reaching the same operation from elsewhere proves nothing about
+        these sites, and frames outside the worktree (e.g. an editable install of
+        the original checkout) never count."""
+        unreached: list[str] = []
+        for outcome in patch.outcomes:
+            if outcome.status != "applied":
+                continue
+            span = site_call_span(root, outcome.file, line=outcome.line, column=outcome.column)
+            first, last = span or (outcome.line, outcome.line)
+            if not site_reached(recordings, outcome.file, first, last):
+                unreached.append(f"{outcome.file}:{outcome.line}:{outcome.column}")
+        return unreached
+
+    def _stale(self, recordings: list[RecordedRequest], state: RunState) -> list[ContractViolation]:
+        """Requests that still send a field one of the codemod plans renamed."""
+        stale: list[ContractViolation] = []
+        for plan in state.plans:
+            if plan.strategy != "codemod":
+                continue
+            for transform in plan.transforms:  # TransformSpec: only rename_field so far
+                stale += find_stale_fields(
+                    recordings,
+                    self._spec,
+                    operation=plan.operation,
+                    location=plan.location,
+                    pointer=transform.from_pointer,
+                    replacement=transform.to_pointer,
+                )
+        return stale
 
     def _contract(
         self,
@@ -79,6 +123,7 @@ class StaticVerifier:
         violations: list[ContractViolation],
         seen: frozenset[OperationRef],
         required: set[OperationRef],
+        unreached: list[str],
         checked: int,
         record_errors: int,
     ) -> CheckResult:
@@ -86,10 +131,11 @@ class StaticVerifier:
             return CheckResult(
                 name="contract", status="error", summary="tests did not run to completion"
             )
-        missing = sorted(str(op) for op in required - seen)
-        details = [f"{v.method} {v.path}: {v.message}" for v in violations[:_MAX_DETAILS]] + [
-            f"no test request reached {op}" for op in missing
+        missing = [
+            f"no test request reached {op}" for op in sorted(str(o) for o in required - seen)
         ]
+        missing += [f"no test request came from {site} (rewritten call site)" for site in unreached]
+        details = [f"{v.method} {v.path}: {v.message}" for v in violations[:_MAX_DETAILS]] + missing
         if record_errors:
             details.append(f"{record_errors} requests could not be recorded")
         if violations:
@@ -97,11 +143,7 @@ class StaticVerifier:
             summary = f"{len(violations)} {noun} violate the {self._spec_version} spec"
             return CheckResult(name="contract", status="failed", summary=summary, details=details)
         if missing or record_errors:
-            summary = (
-                f"no test request reached {missing[0]}"
-                if missing
-                else "some requests could not be recorded"
-            )
+            summary = missing[0] if missing else "some requests could not be recorded"
             return CheckResult(name="contract", status="failed", summary=summary, details=details)
         return CheckResult(
             name="contract",

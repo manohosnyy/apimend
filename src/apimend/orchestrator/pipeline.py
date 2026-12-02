@@ -18,7 +18,7 @@ from apimend.agents.fixer import StaticFixer
 from apimend.agents.planner import StaticPlanner
 from apimend.agents.verifier import StaticVerifier
 from apimend.agents.watcher import StaticWatcher
-from apimend.errors import ManifestError, ToolError
+from apimend.errors import ManifestError, SandboxError, ToolError
 from apimend.log import get_logger
 from apimend.models import RunState, Stage
 from apimend.orchestrator.interface import Analyst, Fixer, Planner, Verifier, Watcher
@@ -26,6 +26,7 @@ from apimend.registry.schema import Manifest
 from apimend.registry.validation import missing_operation_targets
 from apimend.tools import sandbox
 from apimend.tools.checks import find_python
+from apimend.tools.contract_check import check_spec
 from apimend.tools.openapi_spec import SpecIndex
 
 _log = get_logger("apimend.orchestrator.pipeline")
@@ -137,6 +138,7 @@ class FixResult:
     to_version: str
     branch: str | None  # set only when verification passed and a commit was made
     commit: str | None
+    commit_error: str | None = None  # verification passed but the branch wasn't created
 
 
 async def fix(
@@ -159,8 +161,11 @@ async def fix(
         raise ManifestError(
             "manifest targets are missing from the to_version spec: " + "; ".join(missing)
         )
+    # Everything that can be checked up front is, so a run never fails after the tests.
+    check_spec(to_spec)
     interpreter = find_python(repo, python)
     branch_name = branch or f"apimend/{manifest.release.id}"
+    await sandbox.check_new_branch(repo, branch_name)
     pipeline = Pipeline(
         watcher=StaticWatcher(manifest),
         analyst=StaticAnalyst(from_spec),
@@ -169,6 +174,7 @@ async def fix(
         verifier=StaticVerifier(to_spec, python=interpreter),
     )
     commit: str | None = None
+    commit_error: str | None = None
     async with sandbox.worktree(repo) as wt:
         state = await pipeline.run(
             RunState(repo=repo, workspace=wt.repo_dir), stop_after=Stage.VERIFIED
@@ -180,13 +186,19 @@ async def fix(
                 f"fix({manifest.provider.id}): migrate to API {manifest.release.to_version}\n\n"
                 + "\n".join(fixed)
             )
-            commit = await sandbox.commit_branch(
-                wt, branch=branch_name, files=patch.files, message=message
-            )
+            try:
+                commit = await sandbox.commit_branch(
+                    wt, branch=branch_name, files=patch.files, message=message
+                )
+            except SandboxError as exc:
+                # Keep the verified result: the report still says what was checked.
+                commit_error = str(exc)
+                _log.warning("pipeline.commit_failed", error=commit_error)
     return FixResult(
         state=state.model_copy(update={"workspace": None}),
         release_id=manifest.release.id,
         to_version=manifest.release.to_version,
         branch=branch_name if commit else None,
         commit=commit,
+        commit_error=commit_error,
     )

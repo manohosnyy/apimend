@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 from pathlib import Path
 
+import pytest
 from typer.testing import CliRunner, Result
 
 from apimend.cli import app
@@ -128,3 +129,80 @@ def test_fix_with_no_affected_sites_does_nothing(tmp_path: Path, sample_python: 
     assert result.exit_code == 0, result.stderr
     assert result.stdout.startswith("No affected call sites; nothing to fix.")
     assert "Nothing to fix" in report.read_text(encoding="utf-8")
+
+
+def _spy_python(tmp_path: Path, real: Path) -> tuple[Path, Path]:
+    """An interpreter wrapper that leaves a marker when the repo's tests are started."""
+    marker = tmp_path / "tests-started"
+    spy = tmp_path / "spy-python"
+    spy.write_text(f'#!/bin/sh\ntouch "{marker}"\nexec "{real}" "$@"\n', encoding="utf-8")
+    spy.chmod(0o755)
+    return spy, marker
+
+
+def test_existing_branch_is_refused_before_any_test_runs(
+    sample_git_repo: Path, sample_python: Path, tmp_path: Path
+) -> None:
+    _git(sample_git_repo, "branch", BRANCH)
+    spy, marker = _spy_python(tmp_path, sample_python)
+
+    result = _fix(sample_git_repo, spy, tmp_path / "r.md")
+
+    assert result.exit_code == 1
+    assert "already exists" in result.stderr
+    assert not marker.exists()
+
+
+def test_invalid_to_spec_is_a_user_error_before_any_test_runs(
+    sample_git_repo: Path, sample_python: Path, tmp_path: Path
+) -> None:
+    bad = tmp_path / "bad.json"
+    bad.write_text(
+        NEW_SPEC.read_text().replace('"version": "2026-11-01"', '"versio": "x"'), encoding="utf-8"
+    )
+    spy, marker = _spy_python(tmp_path, sample_python)
+
+    result = runner.invoke(
+        app,
+        [
+            "fix",
+            str(sample_git_repo),
+            "--local",
+            "--manifest",
+            str(MANIFEST),
+            "--spec",
+            str(OLD_SPEC),
+            "--to-spec",
+            str(bad),
+            "--python",
+            str(spy),
+            "--report",
+            str(tmp_path / "r.md"),
+        ],
+    )
+
+    assert result.exit_code == 1
+    assert "not a valid OpenAPI document" in result.stderr
+    assert result.exception is None or isinstance(result.exception, SystemExit)
+    assert not marker.exists()
+
+
+def test_commit_failure_after_verification_still_writes_the_report(
+    sample_git_repo: Path, sample_python: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from apimend.errors import SandboxError
+    from apimend.tools import sandbox
+
+    async def failing_commit(*args: object, **kwargs: object) -> str:
+        raise SandboxError("git commit failed: boom")
+
+    monkeypatch.setattr(sandbox, "commit_branch", failing_commit)
+    report = tmp_path / "r.md"
+
+    result = _fix(sample_git_repo, sample_python, report)
+
+    assert result.exit_code == 1
+    assert result.stdout.startswith("Verified, but the branch was not created: git commit failed")
+    text = report.read_text(encoding="utf-8")
+    assert "Branch not created: git commit failed: boom" in text
+    assert _git(sample_git_repo, "branch", "--list", BRANCH).strip() == ""

@@ -22,7 +22,8 @@ from urllib.parse import parse_qsl, urlsplit
 
 from openapi_core import OpenAPI
 from openapi_core.datatypes import RequestParameters
-from pydantic import BaseModel, ConfigDict, ValidationError
+from openapi_spec_validator.validation.exceptions import OpenAPIValidationError
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from werkzeug.datastructures import Headers, ImmutableMultiDict
 
 from apimend.errors import ToolError
@@ -33,6 +34,7 @@ from apimend.tools.openapi_spec import SpecIndex
 
 RECORDER_MODULE = "apimend_contract_recorder"
 LOG_ENV = "APIMEND_CONTRACT_LOG"
+ROOT_ENV = "APIMEND_CONTRACT_ROOT"
 
 
 class RecordedRequest(BaseModel):
@@ -44,6 +46,8 @@ class RecordedRequest(BaseModel):
     headers: dict[str, str]
     body: bytes | None
     body_captured: bool
+    # (path relative to the repo, line) of each calling frame inside the repo
+    frames: list[tuple[str, int]] = Field(default_factory=list[tuple[str, int]])
 
 
 class ContractResult(BaseModel):
@@ -149,13 +153,105 @@ def _reject_external_refs(doc: Mapping[str, Any]) -> None:
             stack.extend(cast(list[object], node))
 
 
+def _operation_of(method: str, path: str, index: SpecIndex) -> OperationRef | None:
+    templates = [op.path for op in index.operations if op.method == method]
+    template = match_path(path, templates)
+    return OperationRef(method=method, path=template) if template else None
+
+
+def _segments(pointer: str) -> list[str]:
+    return [p.replace("~1", "/").replace("~0", "~") for p in pointer.split("/")[1:]]
+
+
+def _body_has(request: RecordedRequest, segments: list[str]) -> bool:
+    if request.body is None:
+        return False
+    content_type = request.headers.get("Content-Type") or next(
+        (v for k, v in request.headers.items() if k.lower() == "content-type"), ""
+    )
+    node: object
+    if "form-urlencoded" in content_type.lower():
+        text = request.body.decode("utf-8", errors="replace")
+        node = dict(parse_qsl(text, keep_blank_values=True))
+    else:
+        try:
+            node = json.loads(request.body)
+        except (json.JSONDecodeError, UnicodeDecodeError):
+            return False
+    for segment in segments:
+        if not isinstance(node, Mapping) or segment not in node:
+            return False
+        node = cast(Mapping[str, object], node)[segment]
+    return True
+
+
+def find_stale_fields(
+    recordings: Sequence[RecordedRequest],
+    spec: Mapping[str, Any],
+    *,
+    operation: OperationRef,
+    location: str,
+    pointer: str,
+    replacement: str,
+) -> list[ContractViolation]:
+    """Requests to `operation` that still send the field a `rename_field` removed.
+
+    This does not depend on the spec being strict: a to_version spec without
+    `additionalProperties: false`, or one that still lists the field as deprecated,
+    accepts it, but the migration says it must be gone."""
+    index = SpecIndex.from_document(spec)
+    segments = _segments(pointer)
+    stale: list[ContractViolation] = []
+    for request in recordings:
+        path = strip_server(request.url, index.servers)
+        method = request.method.upper()
+        if path is None or _operation_of(method, path, index) != operation:
+            continue
+        if location == "request.query":
+            query = dict(parse_qsl(urlsplit(request.url).query, keep_blank_values=True))
+            found = len(segments) == 1 and segments[0] in query
+        else:
+            found = _body_has(request, segments)
+        if found:
+            stale.append(
+                ContractViolation(
+                    method=method,
+                    path=path,
+                    operation=operation,
+                    message=f"still sends {pointer}, which this migration renames to {replacement}",
+                )
+            )
+    return stale
+
+
+def site_reached(
+    recordings: Sequence[RecordedRequest], file: str, first_line: int, last_line: int
+) -> bool:
+    """Whether a recorded request was sent from inside a call spanning these lines."""
+    return any(
+        frame_file == file and first_line <= line <= last_line
+        for request in recordings
+        for frame_file, line in request.frames
+    )
+
+
+def check_spec(spec: Mapping[str, Any]) -> OpenAPI:
+    """The spec as an `OpenAPI` validator; `ToolError` if it is invalid or not self-contained."""
+    _reject_external_refs(spec)
+    try:
+        return OpenAPI.from_dict(dict(spec))
+    except OpenAPIValidationError as exc:
+        raise ToolError(
+            f"the to_version spec is not a valid OpenAPI document: {exc.message}"
+        ) from exc
+
+
 def validate_requests(
     recordings: Sequence[RecordedRequest], spec: Mapping[str, Any]
 ) -> ContractResult:
     """Validate the recordings that target one of the spec's servers."""
-    _reject_external_refs(spec)
+    openapi = check_spec(spec)
     index = SpecIndex.from_document(spec)
-    openapi = OpenAPI.from_dict(dict(spec))
     checked = skipped = 0
     violations: list[ContractViolation] = []
     seen: set[OperationRef] = set()
@@ -168,9 +264,7 @@ def validate_requests(
             continue
         checked += 1
         method = request.method.upper()
-        templates = [op.path for op in index.operations if op.method == method]
-        template = match_path(path, templates)
-        operation = OperationRef(method=method, path=template) if template else None
+        operation = _operation_of(method, path, index)
         if operation is not None:
             seen.add(operation)
         for error in openapi.unmarshal_request(_to_openapi(request)).errors:
@@ -199,7 +293,7 @@ async def record_test_run(
             repo_dir,
             extra_pythonpath=[plugin_dir],
             extra_args=["-p", RECORDER_MODULE],
-            env={LOG_ENV: str(log)},
+            env={LOG_ENV: str(log), ROOT_ENV: str(repo_dir)},
             timeout=timeout,
         )
         recordings, errors = read_recordings(log)

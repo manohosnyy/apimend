@@ -14,7 +14,7 @@ from apimend.agents.watcher import StaticWatcher
 from apimend.models import Patch, RenameFieldSpec, RunState, VerificationReport
 from apimend.registry.loader import load_manifest
 from apimend.tools.openapi_spec import load_spec, load_spec_document
-from apimend.tools.sandbox import changed_files, diff
+from apimend.tools.sandbox import changed_files, diff, run_git
 
 ROOT = Path(__file__).resolve().parents[2]
 MANIFEST = ROOT / "src/apimend/registry/providers/acmepay/acmepay-2026-11-01.yaml"
@@ -141,5 +141,43 @@ def test_contract_fails_when_no_test_reaches_the_changed_operation(
     assert contract.status == "failed"
     assert any(
         "no test request reached POST /v1/charges" in line
+        for line in [contract.summary, *contract.details]
+    )
+
+
+def test_contract_fails_when_a_request_still_sends_the_old_field_under_a_lenient_spec(
+    sample_git_repo: Path, sample_python: Path
+) -> None:
+    state = asyncio.run(_fixed_state(sample_git_repo))
+    asyncio.run(run_git(["checkout", "--", "acme_shop/checkout.py"], cwd=sample_git_repo))
+    spec = _new_spec()
+    del spec["components"]["schemas"]["CreateChargeRequest"]["additionalProperties"]
+    spec["components"]["schemas"]["CreateChargeRequest"]["required"].remove("payment_method")
+    assert state.patch is not None
+
+    report = asyncio.run(StaticVerifier(spec, python=sample_python).verify(state.patch, state))
+
+    contract = report.check("contract")
+    assert contract is not None
+    assert contract.status == "failed"
+    assert any("still sends /source" in d for d in contract.details)
+    assert not report.passed
+
+
+def test_contract_fails_when_a_rewritten_call_site_is_never_reached(
+    sample_git_repo: Path, sample_python: Path
+) -> None:
+    state = asyncio.run(_fixed_state(sample_git_repo))
+    tests = sample_git_repo / "tests" / "test_checkout.py"
+    text = tests.read_text(encoding="utf-8")
+    tests.write_text(text[: text.index("@respx.mock\ndef test_charge_async")], encoding="utf-8")
+
+    report = _verify(state, sample_python)
+
+    contract = report.check("contract")
+    assert contract is not None
+    assert contract.status == "failed"
+    assert any(
+        "no test request came from acme_shop/checkout.py:33:26" in line
         for line in [contract.summary, *contract.details]
     )

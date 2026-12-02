@@ -171,6 +171,11 @@ def _fix_summary(result: FixResult, report: Path) -> tuple[str, int]:
     outcomes = state.patch.outcomes
     applied = sum(o.status == "applied" for o in outcomes)
     manual = sum(o.status == "unresolved" for o in outcomes)
+    if state.verification.passed and result.commit_error:
+        return (
+            f"Verified, but the branch was not created: {result.commit_error}. Report: {report}",
+            1,
+        )
     if not state.verification.passed or result.branch is None or result.commit is None:
         failed = [c.name for c in state.verification.checks if c.status in ("failed", "error")]
         return (

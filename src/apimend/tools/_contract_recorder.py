@@ -16,6 +16,7 @@ from __future__ import annotations
 import base64
 import contextlib
 import functools
+import inspect
 import json
 import os
 import re
@@ -24,6 +25,8 @@ from typing import Any
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 LOG_ENV = "APIMEND_CONTRACT_LOG"
+ROOT_ENV = "APIMEND_CONTRACT_ROOT"  # frames under this directory are recorded
+_MAX_FRAMES = 50
 REDACTED = "<redacted>"
 SENSITIVE_HEADERS = frozenset(
     {"authorization", "proxy-authorization", "cookie", "x-api-key", "api-key"}
@@ -52,6 +55,34 @@ def _redact_url(url: str) -> str:
     return urlunsplit(parts._replace(query=urlencode(pairs)))
 
 
+@functools.lru_cache(maxsize=4096)
+def _relative(filename: str, root: str) -> str | None:
+    if not os.path.isabs(filename):  # "<frozen runpy>", "<string>": not a file
+        return None
+    path = os.path.realpath(filename)
+    return path[len(root) :].replace(os.sep, "/") if path.startswith(root) else None
+
+
+def _frames() -> list[list[Any]]:
+    """[file, line] of each calling frame inside the repo, innermost first.
+
+    apimend uses them to prove each rewritten call site was exercised, and that it
+    ran from this checkout rather than another one installed in the environment."""
+    root = os.environ.get(ROOT_ENV)
+    if not root:
+        return []
+    root = os.path.join(os.path.realpath(root), "")
+    frames: list[list[Any]] = []
+    current = inspect.currentframe()
+    frame = current.f_back if current is not None else None
+    while frame is not None and len(frames) < _MAX_FRAMES:
+        relative = _relative(frame.f_code.co_filename, root)
+        if relative is not None:
+            frames.append([relative, frame.f_lineno])
+        frame = frame.f_back
+    return frames
+
+
 def _write(entry: dict[str, Any]) -> None:
     path = os.environ.get(LOG_ENV)
     if not path:
@@ -74,6 +105,7 @@ def _record(client: str, method: str, url: str, headers: Any, body: Any, capture
             "headers": {str(k): _redact_header(str(k), str(v)) for k, v in headers.items()},
             "body_b64": base64.b64encode(bytes(body)).decode("ascii") if body else None,
             "body_captured": captured,
+            "frames": _frames(),
         }
         _write(entry)
     except Exception as exc:  # recording must never break the consumer's request

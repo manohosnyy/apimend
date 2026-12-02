@@ -8,6 +8,7 @@ is reported `unresolved` and left untouched for a human or the LLM Fixer (S5).
 
 from __future__ import annotations
 
+import ast
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -386,6 +387,15 @@ def rename_field_in_source(
     return wrapper.module.visit(_Apply(edits)).code, results
 
 
+def _safe_path(repo_dir: Path, file: str) -> Path:
+    path = repo_dir / file
+    if path.is_symlink():
+        raise ToolError(f"refusing to edit symlink {file}")
+    if not path.resolve().is_relative_to(repo_dir.resolve()):
+        raise ToolError(f"refusing to edit {file}: outside the repository")
+    return path
+
+
 def apply_rename_field(
     repo_dir: Path,
     file: str,
@@ -396,12 +406,7 @@ def apply_rename_field(
     to_pointer: str,
 ) -> list[SiteEdit]:
     """`rename_field_in_source` on `repo_dir / file`, written back only if it changed."""
-    root = repo_dir.resolve()
-    path = repo_dir / file
-    if path.is_symlink():
-        raise ToolError(f"refusing to edit symlink {file}")
-    if not path.resolve().is_relative_to(root):
-        raise ToolError(f"refusing to edit {file}: outside the repository")
+    path = _safe_path(repo_dir, file)
     try:
         source = path.read_text(encoding="utf-8")
     except (OSError, UnicodeDecodeError) as exc:
@@ -412,3 +417,29 @@ def apply_rename_field(
     if new_source != source:
         path.write_text(new_source, encoding="utf-8")
     return results
+
+
+def call_span(source: str, *, line: int, column: int) -> tuple[int, int] | None:
+    """First and last line of the call starting at (`line`, 1-based `column`)."""
+    try:
+        tree = ast.parse(source)
+    except SyntaxError:
+        return None
+    for node in ast.walk(tree):
+        if (
+            isinstance(node, ast.Call)
+            and node.lineno == line
+            and node.col_offset == column - 1
+            and node.end_lineno is not None
+        ):
+            return node.lineno, node.end_lineno
+    return None
+
+
+def site_call_span(repo_dir: Path, file: str, *, line: int, column: int) -> tuple[int, int] | None:
+    """`call_span` of a call site in a file of `repo_dir`."""
+    path = _safe_path(repo_dir, file)
+    try:
+        return call_span(path.read_text(encoding="utf-8"), line=line, column=column)
+    except (OSError, UnicodeDecodeError):
+        return None

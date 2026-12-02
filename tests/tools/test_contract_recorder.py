@@ -153,6 +153,7 @@ def test_recorder_source_has_no_third_party_imports() -> None:
 
     assert top_level <= {
         "__future__",
+        "inspect",
         "base64",
         "collections",
         "contextlib",
@@ -170,3 +171,48 @@ def test_recorder_source_has_no_third_party_imports() -> None:
         for alias in node.names
     } | {node.module or "" for node in ast.walk(tree) if isinstance(node, ast.ImportFrom)}
     assert not any(name.startswith("apimend") for name in every_import)
+
+
+def test_records_the_repo_frames_each_request_came_from(tmp_path: Path) -> None:
+    result, recordings, _ = asyncio.run(record_test_run(PY, _project(tmp_path)))
+
+    assert result.status == "passed", result.details
+    sync_post, _, async_post, _ = recordings
+    # requests.post( spans lines 15-19; the awaited client.post is on line 35.
+    assert any(f == "test_calls.py" and 15 <= line <= 19 for f, line in sync_post.frames)
+    assert ("test_calls.py", 35) in async_post.frames
+    assert all(not Path(f).is_absolute() for r in recordings for f, _ in r.frames)
+
+
+def test_frames_from_code_outside_the_repo_are_not_recorded(tmp_path: Path) -> None:
+    elsewhere = tmp_path / "original_checkout"
+    elsewhere.mkdir()
+    (elsewhere / "shop.py").write_text(
+        "import requests\n\ndef pay():\n    requests.post('https://x.example/p', json={})\n",
+        encoding="utf-8",
+    )
+    repo = tmp_path / "consumer"
+    repo.mkdir()
+    (repo / "test_pay.py").write_text(
+        "import responses\nimport shop\n\n@responses.activate\ndef test_pay():\n"
+        "    responses.post('https://x.example/p', json={})\n    shop.pay()\n",
+        encoding="utf-8",
+    )
+    log = tmp_path / "log.jsonl"
+    result = asyncio.run(
+        run_tests(
+            PY,
+            repo,
+            extra_pythonpath=[install_recorder(tmp_path / "plugin")],
+            extra_args=["-p", RECORDER_MODULE],
+            env={
+                LOG_ENV: str(log),
+                "APIMEND_CONTRACT_ROOT": str(repo),
+                "PYTHONPATH": str(elsewhere),
+            },
+        )
+    )
+
+    assert result.status == "passed", result.details
+    [entry] = [json.loads(line) for line in log.read_text().splitlines()]
+    assert [f for f, _ in entry["frames"]] == ["test_pay.py"]

@@ -98,3 +98,20 @@ def test_exception_tracebacks_never_show_local_variables(json_output: bool) -> N
     output = stream.getvalue()
     assert "RuntimeError" in output  # the traceback itself is still useful
     assert "sk_live_LEAKED" not in output
+
+
+def test_a_logger_created_before_configuration_follows_the_later_configuration(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Modules create their logger at import time, before the CLI configures logging.
+    Those loggers must still honour the level and stream set later (stdout stays clean)."""
+    early = get_logger("apimend.early")
+    stream = io.StringIO()
+    configure_logging(level="warning", json_output=True, stream=stream)
+
+    early.info("too.chatty")
+    early.warning("kept", path="/v1/charges")
+
+    assert [json.loads(line)["event"] for line in stream.getvalue().splitlines()] == ["kept"]
+    assert json.loads(stream.getvalue())["logger"] == "apimend.early"
+    assert capsys.readouterr().out == ""

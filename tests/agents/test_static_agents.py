@@ -1,0 +1,53 @@
+from __future__ import annotations
+
+import asyncio
+from datetime import date
+from pathlib import Path
+
+from apimend.agents.analyst import StaticAnalyst
+from apimend.agents.watcher import StaticWatcher
+from apimend.models import OperationRef, RunState
+from apimend.registry.loader import load_manifest
+from apimend.tools.openapi_spec import load_spec
+
+ROOT = Path(__file__).resolve().parents[2]
+MANIFEST = ROOT / "src/apimend/registry/providers/acmepay/acmepay-2026-11-01.yaml"
+OLD_SPEC = ROOT / "tests/fixtures/acmepay/openapi-2026-05-01.json"
+
+
+def test_static_watcher_emits_one_event_per_change(tmp_path: Path) -> None:
+    events = asyncio.run(StaticWatcher(load_manifest(MANIFEST)).watch(RunState(repo=tmp_path)))
+
+    assert len(events) == 1
+    event = events[0]
+    assert event.change_id == "acmepay/2026-11-01/charges-source-renamed"
+    assert event.provider == "acmepay"
+    assert event.release == "acmepay-2026-11-01"
+    assert (event.from_version, event.to_version) == ("2026-05-01", "2026-11-01")
+    assert event.operation == OperationRef(method="POST", path="/v1/charges")
+    assert (event.location, event.pointer) == ("request.body", "/source")
+    assert event.fixability == "auto"
+    assert event.provenance == "community"
+    assert event.deprecated_at == date(2026, 5, 1)
+    assert event.sunset_at == date(2027, 5, 1)
+    assert event.evidence == ["https://docs.acmepay.example/changelog#2026-11-01"]
+
+
+def test_static_analyst_reports_only_the_target_operation(tmp_path: Path) -> None:
+    (tmp_path / "app.py").write_text(
+        "import requests\n"
+        'requests.post("https://api.acmepay.example/v1/charges")\n'
+        'requests.get("https://api.acmepay.example/v1/charges")\n'
+        'requests.post(f"{BASE}/v1/charges")\n',
+        encoding="utf-8",
+    )
+    state = RunState(repo=tmp_path)
+    [event] = asyncio.run(StaticWatcher(load_manifest(MANIFEST)).watch(state))
+
+    report = asyncio.run(StaticAnalyst(load_spec(OLD_SPEC)).analyze(event, state))
+
+    assert report.change_id == event.change_id
+    assert [(s.file, s.line, s.client, s.found_by) for s in report.call_sites] == [
+        ("app.py", 2, "requests", "static")
+    ]
+    assert report.call_sites[0].url == "https://api.acmepay.example/v1/charges"

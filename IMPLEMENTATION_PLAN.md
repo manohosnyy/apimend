@@ -68,19 +68,19 @@ S0 → S1 → S2 → S3 ─────────────→ S8
 **Scope:** `models/`, `registry/schema.py` (subset), `tools/code_search.py`, `tools/http_resolver.py`, `orchestrator/` skeleton, deterministic Watcher and Analyst.
 
 **Tasks**
-- [ ] `models/`: `ChangeEvent`, `ImpactReport`, `CallSite`, `RunState`.
-- [ ] `registry/schema.py` subset: `Manifest`, `Provider`, `Release`, `Change`, `operation` target, `rename_field` transform, `fixability`, `provenance`. JSON Schema export.
-- [ ] Hand-written manifest `registry/providers/acmepay/acmepay-2026-11-01.yaml` with one change: `rename_field /source → /payment_method` on `POST /v1/charges`.
-- [ ] `tools/code_search.py`: ast-grep queries for `requests.*` / `httpx.*` calls and `Session`/`Client` method calls.
-- [ ] `tools/http_resolver.py`: resolve **literal** URLs and f-strings with literal hosts to `(method, path)`; match against OpenAPI paths including path templates.
-- [ ] `orchestrator/pipeline.py`: state machine with Watcher → Analyst stages (both deterministic functions for now, behind the agent interface).
-- [ ] `apimend scan <repo> --manifest <file>` prints a table plus JSON output (`--json`).
+- [x] `models/`: `ChangeEvent`, `ImpactReport`, `CallSite`, `RunState`.
+- [x] `registry/schema.py` subset: `Manifest`, `Provider`, `Release`, `Change`, `operation` target, `rename_field` transform, `fixability`, `provenance`. JSON Schema export.
+- [x] Hand-written manifest `src/apimend/registry/providers/acmepay/acmepay-2026-11-01.yaml` with one change: `rename_field /source → /payment_method` on `POST /v1/charges`.
+- [x] `tools/code_search.py`: ast-grep queries for `requests.*` / `httpx.*` calls and `Session`/`Client` method calls.
+- [x] `tools/http_resolver.py`: resolve **literal** URLs and f-strings with literal hosts to `(method, path)`; match against OpenAPI paths including path templates.
+- [x] `orchestrator/pipeline.py`: state machine with Watcher → Analyst stages (both deterministic functions for now, behind the agent interface).
+- [x] `apimend scan <repo> --manifest <file> --spec <from_version spec>` prints a table plus JSON output (`--json`).
 
 **Done when**
-- [ ] `scan` finds 100% of the literal-URL call sites in the sample repo, with zero false positives, verified by a test.
-- [ ] Manifest validation tests: schema, `sunset_at ≥ deprecated_at`, target exists in the `from_version` spec.
+- [x] `scan` finds 100% of the literal-URL call sites in the sample repo, with zero false positives, verified by a test.
+- [x] Manifest validation tests: schema, `sunset_at ≥ deprecated_at`, target exists in the `from_version` spec.
 
-**Demo:** `uv run apimend scan examples/sample-repo --manifest registry/providers/acmepay/acmepay-2026-11-01.yaml`
+**Demo:** `uv run apimend scan examples/sample-repo --manifest src/apimend/registry/providers/acmepay/acmepay-2026-11-01.yaml --spec tests/fixtures/acmepay/openapi-2026-05-01.json` (`--spec` until S6 fetches specs; see design doc §13)
 
 ---
 

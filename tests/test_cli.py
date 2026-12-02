@@ -31,18 +31,31 @@ def test_version_is_exposed_on_the_package() -> None:
     assert apimend.__version__ == version("apimend")
 
 
-@pytest.mark.parametrize(("command", "slice_id"), [("scan", "S1"), ("fix", "S2")])
-def test_stub_commands_fail_loudly_and_name_their_slice(
-    command: str, slice_id: str, tmp_path: Path
-) -> None:
-    result = runner.invoke(app, [command, str(tmp_path)])
+ROOT = Path(__file__).resolve().parents[1]
+SCAN_OPTIONS = [
+    "--manifest",
+    str(ROOT / "src/apimend/registry/providers/acmepay/acmepay-2026-11-01.yaml"),
+    "--spec",
+    str(ROOT / "tests/fixtures/acmepay/openapi-2026-05-01.json"),
+]
+
+
+def test_fix_stub_fails_loudly_and_names_its_slice(tmp_path: Path) -> None:
+    result = runner.invoke(app, ["fix", str(tmp_path)])
 
     assert result.exit_code == 1
-    assert f"`{command}` is not implemented yet (planned for slice {slice_id})." in result.stderr
+    assert "`fix` is not implemented yet (planned for slice S2)." in result.stderr
     assert result.stdout == ""
 
 
-@pytest.mark.parametrize("command", ["scan", "fix"])
+def test_scan_requires_manifest_and_spec(tmp_path: Path) -> None:
+    result = runner.invoke(app, ["scan", str(tmp_path)])
+
+    assert result.exit_code == 2
+    assert "--manifest" in _plain(result.stderr)
+
+
+@pytest.mark.parametrize(("command", "options"), [("scan", SCAN_OPTIONS), ("fix", [])])
 @pytest.mark.parametrize(
     "missing",
     [
@@ -52,8 +65,10 @@ def test_stub_commands_fail_loudly_and_name_their_slice(
         "/tmp/pytest-of-runner/pytest-0/test_stub_commands_reject_a_mi0/nope",  # noqa: S108
     ],
 )
-def test_stub_commands_reject_a_missing_repo_path(command: str, missing: str) -> None:
-    result = runner.invoke(app, [command, missing])
+def test_commands_reject_a_missing_repo_path(
+    command: str, options: list[str], missing: str
+) -> None:
+    result = runner.invoke(app, [command, missing, *options])
 
     assert result.exit_code == 2
     assert "does not exist" in _plain(result.stderr)
@@ -61,7 +76,7 @@ def test_stub_commands_reject_a_missing_repo_path(command: str, missing: str) ->
 
 def test_logging_still_works_after_a_cli_invocation(capsys: pytest.CaptureFixture[str]) -> None:
     runner.invoke(app, ["--log-level", "info", "--version"])
-    runner.invoke(app, ["--log-level", "info", "scan", "."])
+    runner.invoke(app, ["--log-level", "info", "fix", "."])
 
     get_logger("apimend.test").warning("after.cli")
 
@@ -69,7 +84,7 @@ def test_logging_still_works_after_a_cli_invocation(capsys: pytest.CaptureFixtur
 
 
 def test_unknown_log_level_is_a_user_error_not_a_traceback(tmp_path: Path) -> None:
-    result = runner.invoke(app, ["--log-level", "verbose", "scan", str(tmp_path)])
+    result = runner.invoke(app, ["--log-level", "verbose", "fix", str(tmp_path)])
 
     assert result.exit_code == 1
     assert "unknown log level 'verbose'" in result.stderr

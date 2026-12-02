@@ -122,6 +122,7 @@ apimend/
 │   │   ├── sources.py          # spec / release / changelog fetchers
 │   │   ├── code_search.py      # tree-sitter, ast-grep, semgrep
 │   │   ├── http_resolver.py    # resolve URLs, wrappers, env base URLs
+│   │   ├── openapi_spec.py     # index of a spec's servers and operations
 │   │   ├── webhook_resolver.py # find handlers via event-type dispatch
 │   │   ├── sandbox.py          # git worktree + subprocess isolation
 │   │   ├── checks.py           # pytest, type checker, ruff
@@ -129,13 +130,14 @@ apimend/
 │   │   ├── secret_guard.py     # blocks diffs that touch secret values (principle 6)
 │   │   └── github.py           # PRs, issues, digest issue, comments
 │   ├── orchestrator/
-│   │   ├── interface.py        # Orchestrator protocol (swap point)
+│   │   ├── interface.py        # Orchestrator + stage protocols (swap points)
 │   │   ├── pipeline.py         # explicit state machine
 │   │   └── policy.py           # action routing (§4), autonomy, adoption, budgets
 │   ├── registry/
 │   │   ├── schema.py           # migration-manifest spec (Pydantic → JSON Schema)
 │   │   ├── kinds.yaml          # registry-defined change kinds beyond oasdiff
 │   │   ├── loader.py           # local + remote registry
+│   │   ├── validation.py       # cross-checks manifests against specs
 │   │   └── providers/          # stripe/, github/, openai/ manifests
 │   └── memory/
 │       ├── store.py            # MemoryStore protocol
@@ -241,5 +243,9 @@ Problem: every GitHub Action run starts on a fresh machine, but agents must reme
 | Registry-defined kinds | v1 list + governance | Manifest spec §10 |
 | Auth changes | `change_auth_header` transform + secret-safety policy | Manifest spec §11 |
 | pydantic-ai distribution | `pydantic-ai-slim`; provider extras added per need, so installs don't pull every provider SDK | §5, §6 |
+| Spec source for `scan` before S6 | `--spec <file>`: the OpenAPI spec of the manifest's `from_version`; `scan` refuses a spec that lacks a manifest target or has no absolute, variable-free server URL (it would otherwise report a false all-clear). Replaced by `tools/sources.py` fetching in S6 | §7, plan S1 |
+| Stage interfaces | `Watcher` / `Analyst` protocols in `orchestrator/interface.py`; deterministic `StaticWatcher` / `StaticAnalyst` in `agents/` (S1); LLM agents implement the same protocols from S4. Agents satisfy them structurally and never import `orchestrator/` | §4, §7 |
+| `ChangeEvent` contents | Flattened manifest change (target, lifecycle, fixability, provenance, evidence); transforms are added when the Planner needs them (S2) | §4 |
+| Static scan file safety | `code_search` never follows symlinks, skips virtualenvs (any dir with `pyvenv.cfg`), hidden and build dirs, and files over 2 MiB: scanned repos may be untrusted PR contents | §7 |
 
 New questions go here as they arise.

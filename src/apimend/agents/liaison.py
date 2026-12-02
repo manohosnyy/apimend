@@ -42,7 +42,7 @@ def _cell(text: str) -> str:
     return _text(text).replace("|", "\\|").replace("\r", " ").replace("\n", " ")
 
 
-def _mask_values(message: str) -> str:
+def mask_values(message: str) -> str:
     """Validator messages quote request values, and PR bodies are public: keep quoted
     field names (lowercase snake_case), mask anything else."""
 
@@ -93,14 +93,12 @@ def _verification_section(report: VerificationReport | None) -> list[str]:
     if report is None:
         return ["## Verification", "", "No fix was applied, so nothing was verified.", ""]
     lines = ["## Verification", "", "| Check | Status | Summary |", "|---|---|---|"]
-    lines += [
-        f"| {c.name} | {c.status} | {_cell(_mask_values(c.summary))} |" for c in report.checks
-    ]
+    lines += [f"| {c.name} | {c.status} | {_cell(mask_values(c.summary))} |" for c in report.checks]
     lines.append("")
     if report.contract_violations:
         lines += ["**Contract violations**", ""]
         lines += [
-            f"- `{v.method} {_cell(v.path)}`: {_cell(_mask_values(v.message))}"
+            f"- `{v.method} {_cell(v.path)}`: {_cell(mask_values(v.message))}"
             for v in report.contract_violations
         ]
         lines.append("")

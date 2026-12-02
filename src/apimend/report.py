@@ -1,8 +1,11 @@
-"""`apimend-report.md`: what a local `apimend fix` run changed and how it was verified."""
+"""Markdown reports: `apimend-report.md` for a local `fix`, and the job summary of a
+GitHub-mode `run`."""
 
 from __future__ import annotations
 
+from apimend.agents.liaison import mask_values
 from apimend.models import CheckResult, MigrationPlan, SiteOutcome
+from apimend.orchestrator.github_run import RunResult
 from apimend.orchestrator.pipeline import FixResult
 
 
@@ -87,4 +90,32 @@ def render_report(result: FixResult) -> str:
             lines += ["The diff is withheld because the secret guard blocked it.", ""]
         else:
             lines += ["```diff", state.patch.diff.rstrip("\n"), "```", ""]
+    return "\n".join(lines)
+
+
+def render_summary(result: RunResult) -> str:
+    """The GitHub Actions job summary: one row per change, with what was opened."""
+    links: dict[str, str] = dict(result.duplicates)
+    for delivery, item in result.opened:
+        for change_id in delivery.change_ids:
+            links[change_id] = item.url
+    lines = [f"## apimend: {result.release_id}", ""]
+    decisions = result.state.decisions
+    if not decisions:
+        lines += ["Nothing to do for this repository.", ""]
+    else:
+        lines += ["| Change | Action | Why | Link |", "|---|---|---|---|"]
+        lines += [
+            f"| `{d.change_id}` | {d.action} | {_cell('; '.join(d.reasons))} "
+            f"| {links.get(d.change_id, '')} |"
+            for d in decisions
+        ]
+        lines.append("")
+    report = result.state.verification
+    if report is not None:
+        lines += ["### Verification", "", "| Check | Status | Summary |", "|---|---|---|"]
+        lines += [
+            f"| {c.name} | {c.status} | {_cell(mask_values(c.summary))} |" for c in report.checks
+        ]
+        lines.append("")
     return "\n".join(lines)

@@ -9,17 +9,20 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Annotated
 
+import httpx
 import typer
 
 from apimend import __version__
-from apimend.errors import ApimendError, ConfigError, NotImplementedYetError
+from apimend.config import find_config
+from apimend.errors import ApimendError, ConfigError
 from apimend.log import configure_logging
 from apimend.models import RunState
+from apimend.orchestrator.github_run import GitHubTarget, RunResult, run_github
 from apimend.orchestrator.pipeline import FixResult
 from apimend.orchestrator.pipeline import fix as run_fix
 from apimend.orchestrator.pipeline import scan as run_scan
 from apimend.registry.loader import load_manifest
-from apimend.report import render_report
+from apimend.report import render_report, render_summary
 from apimend.tools.openapi_spec import load_spec, load_spec_document
 
 app = typer.Typer(
@@ -155,6 +158,21 @@ def scan(
         typer.echo(state.model_dump_json(indent=2) if json_output else _render_table(state))
 
 
+_OWN_CREDENTIALS = frozenset({"GITHUB_TOKEN", "GH_TOKEN"})
+_OWN_PREFIXES = ("ACTIONS_", "APIMEND_GITHUB_")
+
+
+def _passed_env(names: list[str] | None) -> dict[str, str]:
+    test_env: dict[str, str] = {}
+    for name in names or []:
+        if name in _OWN_CREDENTIALS or name.startswith(_OWN_PREFIXES):
+            raise ConfigError(f"--pass-env: {name} holds apimend's own credentials")
+        if name not in os.environ:
+            raise ConfigError(f"--pass-env: environment variable {name} is not set")
+        test_env[name] = os.environ[name]
+    return test_env
+
+
 def _plural(n: int, word: str) -> str:
     return f"{n} {word}" if n == 1 else f"{n} {word}s"
 
@@ -225,12 +243,8 @@ def fix(
     """Fix affected call sites, verify them against the new spec, commit a branch."""
     with _user_errors():
         if not local:
-            raise NotImplementedYetError("fix without --local (GitHub mode)", planned_in="S3")
-        test_env: dict[str, str] = {}
-        for name in pass_env or []:
-            if name not in os.environ:
-                raise ConfigError(f"--pass-env: environment variable {name} is not set")
-            test_env[name] = os.environ[name]
+            raise ConfigError("GitHub mode is `apimend run`; use `fix --local` for a local branch")
+        test_env = _passed_env(pass_env)
         result = asyncio.run(
             run_fix(
                 repo,
@@ -250,3 +264,133 @@ def fix(
         typer.echo(line)
         if code:
             raise typer.Exit(code=code)
+
+
+def _github_token() -> str:
+    """`APIMEND_GITHUB_TOKEN_FILE` (read, then deleted before any test runs: the Action
+    uses it so the token is never in the environment the repo's tests start from),
+    else `GITHUB_TOKEN`."""
+    token_file = os.environ.get("APIMEND_GITHUB_TOKEN_FILE")
+    if token_file:
+        path = Path(token_file)
+        try:
+            token = path.read_text(encoding="utf-8").strip()
+            path.unlink()
+        except OSError as exc:
+            raise ConfigError(
+                f"cannot read APIMEND_GITHUB_TOKEN_FILE {path}: {exc.strerror}"
+            ) from exc
+        if not token:
+            raise ConfigError(f"APIMEND_GITHUB_TOKEN_FILE {path} is empty")
+        return token
+    token = os.environ.get("GITHUB_TOKEN", "")
+    if not token:
+        raise ConfigError("GITHUB_TOKEN is not set")
+    return token
+
+
+def _github_transport() -> httpx.AsyncBaseTransport | None:
+    """The HTTP transport for GitHub: the default one. Tests swap in a fake."""
+    return None
+
+
+def _run_summary(result: RunResult) -> str:
+    if result.opened:
+        lines: list[str] = []
+        for delivery, item in result.opened:
+            kind = "issue"
+            if delivery.kind == "pull_request":
+                kind = "draft PR" if delivery.draft else "PR"
+            lines.append(f"Opened {kind} {item.url}")
+        return "\n".join(lines)
+    handled = len(result.duplicates)
+    other = sum(1 for d in result.state.decisions if d.change_id not in result.duplicates)
+    parts = [f"{handled} already handled"] if handled else []
+    if other:
+        parts.append(f"{other} not delivered (see the summary)")
+    return "Nothing opened: " + (", ".join(parts) or "no changes for this repository") + "."
+
+
+@app.command()
+def run(
+    repo: RepoArg,
+    manifest: ManifestOpt,
+    spec: SpecOpt,
+    to_spec: ToSpecOpt,
+    config: Annotated[
+        Path | None,
+        typer.Option(help="Config file (default: <repo>/.apimend.yml if present)."),
+    ] = None,
+    github_repo: Annotated[
+        str | None,
+        typer.Option(
+            "--github-repo",
+            metavar="OWNER/NAME",
+            help="Repository to open PRs and issues in (default: $GITHUB_REPOSITORY).",
+        ),
+    ] = None,
+    python: Annotated[
+        Path | None,
+        typer.Option(help="Interpreter for the repo's tests (default: <repo>/.venv)."),
+    ] = None,
+    pass_env: Annotated[
+        list[str] | None,
+        typer.Option(
+            "--pass-env",
+            metavar="NAME",
+            help="Pass this environment variable to the repo's tests (repeatable).",
+        ),
+    ] = None,
+    summary: Annotated[
+        Path | None,
+        typer.Option(help="Append a Markdown summary here (default: $GITHUB_STEP_SUMMARY)."),
+    ] = None,
+) -> None:
+    """GitHub mode: fix and verify, then open a draft PR or an issue, or only report.
+
+    The token is read from $APIMEND_GITHUB_TOKEN_FILE (then deleted) or $GITHUB_TOKEN;
+    it is never passed to the repo's tests.
+    """
+    with _user_errors():
+        token = _github_token()
+        test_env = _passed_env(pass_env)
+        repo_name = github_repo or os.environ.get("GITHUB_REPOSITORY", "")
+        if not repo_name:
+            raise ConfigError("no repository: pass --github-repo or set GITHUB_REPOSITORY")
+        target = GitHubTarget(
+            repo=repo_name,
+            token=token,
+            # On GitHub Enterprise Server the runner sets GITHUB_API_URL / GITHUB_SERVER_URL:
+            # the token must never go to github.com instead.
+            api_url=os.environ.get("APIMEND_GITHUB_API_URL")
+            or os.environ.get("GITHUB_API_URL")
+            or "https://api.github.com",
+            server_url=os.environ.get("APIMEND_GITHUB_SERVER_URL")
+            or os.environ.get("GITHUB_SERVER_URL")
+            or "https://github.com",
+            transport=_github_transport(),
+        )
+        result = asyncio.run(
+            run_github(
+                repo,
+                load_manifest(manifest),
+                load_spec(spec),
+                load_spec_document(to_spec),
+                config=find_config(repo, config),
+                target=target,
+                python=python,
+                test_env=test_env,
+            )
+        )
+        summary_path = summary or (
+            Path(os.environ["GITHUB_STEP_SUMMARY"])
+            if os.environ.get("GITHUB_STEP_SUMMARY")
+            else None
+        )
+        if summary_path is not None:
+            try:
+                with summary_path.open("a", encoding="utf-8") as fh:
+                    fh.write(render_summary(result) + "\n")
+            except OSError as exc:
+                raise ConfigError(f"cannot write summary {summary_path}: {exc}") from exc
+        typer.echo(_run_summary(result))

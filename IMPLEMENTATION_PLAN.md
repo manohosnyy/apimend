@@ -54,7 +54,7 @@ S0 → S1 → S2 → S3 ─────────────→ S8
 - [x] `tests/fixtures/acmepay/openapi-2026-05-01.json` and `openapi-2026-11-01.json` (hand-written old and new specs).
 
 **Done when**
-- [ ] `uv run apimend --version` works and CI is green. *(`--version` works and every CI step passes locally on 3.11/3.13; tick once the first GitHub run is green.)*
+- [x] `uv run apimend --version` works and CI is green. *(First green GitHub run: PR #6, 2026-12-02.)*
 - [x] The sample repo's own tests pass against the *old* API shape.
 
 **Demo:** `uv run apimend --version` and a green CI run.
@@ -116,17 +116,17 @@ S0 → S1 → S2 → S3 ─────────────→ S8
 **Scope:** deterministic Liaison, `tools/github.py`, `orchestrator/policy.py`, `config.py`, `action/`.
 
 **Tasks**
-- [ ] `config.py`: load and validate `.apimend.yml` (`providers`, `autonomy`, `adoption`, `schedule`, `models`, `budget`, `conventions`).
-- [ ] `orchestrator/policy.py`: action = most conservative of fixability, trust tier, Verifier result, autonomy.
-- [ ] `tools/github.py`: create branch, push, open draft PR or issue; hidden `<!-- apimend:meta {...} -->` block in every body.
-- [ ] Liaison (templated, no LLM yet): PR body with summary, evidence links, sunset date, affected call sites, verification results.
-- [ ] Dedup from PR metadata: skip a change id that already has an open or merged apimend PR.
-- [ ] `action/action.yml` + entrypoint; example workflow with a `concurrency` group and least-privilege permissions.
-- [ ] Push the sample repo to a public test GitHub repo for the demo.
+- [x] `config.py`: load and validate `.apimend.yml` (`providers`, `autonomy`, `adoption`, `schedule`, `models`, `budget`, `conventions`).
+- [x] `orchestrator/policy.py`: action = most conservative of fixability, trust tier, Verifier result, autonomy.
+- [x] `tools/github.py`: create branch, push, open draft PR or issue; hidden `<!-- apimend:meta {...} -->` block in every body.
+- [x] Liaison (templated, no LLM yet): PR body with summary, evidence links, sunset date, affected call sites, verification results.
+- [x] Dedup from PR metadata: skip a change id that already has an open or merged apimend PR.
+- [x] `action/action.yml` + entrypoint; example workflow with a `concurrency` group and least-privilege permissions.
+- [x] Push the sample repo to a public test GitHub repo for the demo. *([manohosnyy/apimend-demo-shop](https://github.com/manohosnyy/apimend-demo-shop).)*
 
 **Done when**
-- [ ] A scheduled run on the test repo opens exactly one draft PR; a second run opens none (dedup).
-- [ ] `autonomy: issue` produces an issue instead of a PR; `report` produces only the Action summary.
+- [x] A scheduled run on the test repo opens exactly one draft PR; a second run opens none (dedup). *(The scheduled workflow in apimend-demo-shop, started by hand on 2026-12-02: one run opened [draft PR #1](https://github.com/manohosnyy/apimend-demo-shop/pull/1), the next reported "1 already handled". Its first run found the shallow-clone push bug fixed in 0d69501.)*
+- [x] `autonomy: issue` produces an issue instead of a PR; `report` produces only the Action summary. *(`tests/orchestrator/test_github_run.py`)*
 
 **Demo:** run the Action manually on the test repo and open the resulting draft PR.
 

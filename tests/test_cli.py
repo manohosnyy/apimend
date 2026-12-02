@@ -15,7 +15,8 @@ runner = CliRunner()
 
 def _plain(text: str) -> str:
     """Rich error panels: drop ANSI codes and box drawing, collapse wrapping."""
-    return " ".join(re.sub(r"\x1b\[[0-9;]*m|[│╭╮╰╯─]", " ", text).split())
+    no_ansi = re.sub(r"\x1b\[[0-9;]*m", "", text)  # codes sit inside words: `-` + code + `-to`
+    return " ".join(re.sub(r"[│╭╮╰╯─]", " ", no_ansi).split())
 
 
 def test_version_flag_prints_the_installed_version() -> None:
@@ -47,12 +48,11 @@ FIX_OPTIONS = [
 ]
 
 
-def test_fix_without_local_is_planned_for_s3(tmp_path: Path) -> None:
+def test_fix_without_local_points_to_run(tmp_path: Path) -> None:
     result = runner.invoke(app, ["fix", str(tmp_path), *FIX_OPTIONS])
 
     assert result.exit_code == 1
-    assert "`fix without --local (GitHub mode)` is not implemented yet" in result.stderr
-    assert "S3" in result.stderr
+    assert "apimend run" in result.stderr
     assert result.stdout == ""
 
 

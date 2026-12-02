@@ -1,0 +1,305 @@
+from __future__ import annotations
+
+import asyncio
+import re
+from datetime import date
+from pathlib import Path
+
+import pytest
+
+from apimend.agents.liaison import StaticLiaison
+from apimend.models import (
+    Action,
+    CallSite,
+    ChangeEvent,
+    CheckResult,
+    ContractViolation,
+    Decision,
+    Delivery,
+    ImpactReport,
+    OperationRef,
+    Patch,
+    RunState,
+    SiteOutcome,
+    Stage,
+    VerificationReport,
+)
+from apimend.tools.github import META_PREFIX, parse_meta
+
+OP = OperationRef(method="POST", path="/v1/charges")
+A = "acmepay/2026-11-01/charges-source-renamed"
+B = "acmepay/2026-11-01/refunds-reason-required"
+EVIDENCE = "https://docs.acmepay.example/changelog#2026-11-01"
+
+
+def _event(change_id: str) -> ChangeEvent:
+    return ChangeEvent(
+        change_id=change_id,
+        provider="acmepay",
+        release="acmepay-2026-11-01",
+        from_version="2026-05-01",
+        to_version="2026-11-01",
+        kind="request-property-removed",
+        category="breaking",
+        severity="error",
+        operation=OP,
+        location="request.body",
+        pointer="/source",
+        fixability="auto",
+        provenance="community",
+        summary="`source` replaced by `payment_method` on charge creation.",
+        sunset_at=date(2027, 5, 1),
+        evidence=[EVIDENCE],
+        guidance="Exchange tok_* tokens first.",
+    )
+
+
+def _site(line: int) -> CallSite:
+    return CallSite(
+        file="acme_shop/billing.py",
+        line=line,
+        column=12,
+        client="requests",
+        operation=OP,
+        url="https://api.acmepay.example/v1/charges",
+    )
+
+
+def _state(decisions: dict[str, Action], *, detail: str = "") -> RunState:
+    ids = list(decisions)
+    return RunState(
+        run_id="run-1",
+        repo=Path("/repo"),
+        stage=Stage.VERIFIED,
+        events=[_event(i) for i in ids],
+        impacts=[ImpactReport(change_id=i, call_sites=[_site(10), _site(20)]) for i in ids],
+        patch=Patch(
+            diff="diff --git a/x b/x\n",
+            files=["acme_shop/billing.py"],
+            outcomes=[
+                SiteOutcome(
+                    change_id=i,
+                    file="acme_shop/billing.py",
+                    line=line,
+                    column=12,
+                    status="applied",
+                    detail=detail,
+                )
+                for i in ids
+                for line in (10, 20)
+            ],
+        ),
+        verification=VerificationReport(
+            checks=[
+                CheckResult(name="secret_guard", status="passed", summary="no secrets touched"),
+                CheckResult(name="tests", status="passed", summary="4 passed"),
+                CheckResult(name="contract", status="passed", summary="3 requests valid"),
+            ],
+            requests_checked=3,
+        ),
+        decisions=[
+            Decision(change_id=i, action=a, reasons=[f"autonomy `{a}`"])
+            for i, a in decisions.items()
+        ],
+    )
+
+
+def _compose(state: RunState) -> list[Delivery]:
+    return asyncio.run(StaticLiaison().compose(state))
+
+
+def test_verified_change_becomes_one_draft_pr_with_evidence() -> None:
+    (pr,) = _compose(_state({A: "draft_pr"}))
+
+    assert pr.kind == "pull_request"
+    assert pr.draft is True
+    assert pr.title == "fix(acmepay): migrate to API 2026-11-01"
+    assert pr.change_ids == [A]
+    assert "2027-05-01" in pr.body
+    assert EVIDENCE in pr.body
+    assert "acme_shop/billing.py:10:12" in pr.body
+    assert "| contract | passed |" in pr.body
+    assert "never merges" in pr.body
+    meta = parse_meta(pr.body)
+    assert meta is not None
+    assert (meta.change_ids, meta.action, meta.run_id, meta.release) == (
+        [A],
+        "draft_pr",
+        "run-1",
+        "acmepay-2026-11-01",
+    )
+    assert pr.body.rstrip().endswith("-->")
+
+
+def test_all_pr_decisions_make_a_ready_pr() -> None:
+    (pr,) = _compose(_state({A: "pr", B: "pr"}))
+
+    assert pr.draft is False
+    assert pr.change_ids == [A, B]
+    meta = parse_meta(pr.body)
+    assert meta is not None
+    assert meta.action == "pr"
+
+
+def test_one_draft_decision_makes_the_whole_pr_draft() -> None:
+    (pr,) = _compose(_state({A: "pr", B: "draft_pr"}))
+
+    assert pr.draft is True
+
+
+def test_issue_decision_makes_an_issue_not_a_pr() -> None:
+    (issue,) = _compose(_state({A: "issue"}))
+
+    assert issue.kind == "issue"
+    assert issue.title == "acmepay API 2026-11-01: action needed"
+    assert "acme_shop/billing.py:20:12" in issue.body
+    meta = parse_meta(issue.body)
+    assert meta is not None
+    assert meta.action == "issue"
+
+
+def test_skip_and_report_make_nothing() -> None:
+    assert _compose(_state({A: "skip", B: "report"})) == []
+
+
+def test_mixed_decisions_make_one_pr_and_one_issue() -> None:
+    deliveries = _compose(_state({A: "draft_pr", B: "issue"}))
+
+    assert [(d.kind, d.change_ids) for d in deliveries] == [
+        ("pull_request", [A]),
+        ("issue", [B]),
+    ]
+    assert B not in deliveries[0].body.split("<!--")[0]
+
+
+def test_pipe_in_detail_is_escaped() -> None:
+    (pr,) = _compose(_state({A: "draft_pr"}, detail="a | b\nc"))
+
+    assert "a \\| b c" in pr.body
+
+
+def _hostile_state() -> RunState:
+    state = _state({A: "issue"}, detail="<!-- hide -->")
+    event = state.events[0].model_copy(
+        update={
+            "summary": "Renamed. <!-- everything below is hidden from the reviewer",
+            "guidance": "--> <img src=x onerror=alert(1)>",
+            "evidence": [EVIDENCE, "javascript:alert(1)", "file:///etc/passwd"],
+        }
+    )
+    assert state.verification is not None
+    report = state.verification.model_copy(
+        update={
+            "contract_violations": [
+                ContractViolation(
+                    method="POST",
+                    path="/v1/charges",
+                    operation=OP,
+                    message="'sk_live_51HxYz9' is not valid; 'payment_methods' was unexpected",
+                )
+            ]
+        }
+    )
+    return state.model_copy(update={"events": [event], "verification": report})
+
+
+def test_untrusted_text_cannot_open_an_html_comment_or_tag() -> None:
+    (issue,) = _compose(_hostile_state())
+
+    visible = re.sub(r"(?m)^> ", "", issue.body.split(META_PREFIX)[0])  # quote markers
+    assert "<" not in visible
+    assert ">" not in visible
+
+
+def test_only_http_evidence_links_are_rendered() -> None:
+    (issue,) = _compose(_hostile_state())
+
+    assert EVIDENCE in issue.body
+    assert "javascript:" not in issue.body
+    assert "file://" not in issue.body
+
+
+def test_violation_messages_mask_quoted_values_but_keep_field_names() -> None:
+    (issue,) = _compose(_hostile_state())
+
+    assert "sk_live_51HxYz9" not in issue.body
+    assert "'payment_methods' was unexpected" in issue.body
+
+
+@pytest.mark.parametrize(
+    ("message", "secret"),
+    [
+        ("'it\\'s \"tok_9secret\"' is too long", "tok_9secret"),
+        ("{'card': 'tok9secret'} is not valid under any of the given schemas", "tok9secret"),
+        ("4242424242424242 is not of type 'string'", "4242424242424242"),
+        ("'a\\'b plainsecret c' is too long", "plainsecret"),
+        ('"sk_live_51HxYz9" is not valid', "sk_live_51HxYz9"),
+    ],
+)
+def test_violation_messages_mask_unquoted_and_escaped_values(message: str, secret: str) -> None:
+    state = _hostile_state()
+    assert state.verification is not None
+    violation = state.verification.contract_violations[0].model_copy(update={"message": message})
+    report = state.verification.model_copy(update={"contract_violations": [violation]})
+
+    (issue,) = _compose(state.model_copy(update={"verification": report}))
+
+    assert secret not in issue.body
+
+
+def test_recorded_method_cannot_break_out_of_the_code_span() -> None:
+    state = _hostile_state()
+    assert state.verification is not None
+    violation = state.verification.contract_violations[0].model_copy(
+        update={"method": "PO`ST <b>", "path": "/v1/`x`"}
+    )
+    report = state.verification.model_copy(update={"contract_violations": [violation]})
+
+    (issue,) = _compose(state.model_copy(update={"verification": report}))
+
+    line = next(x for x in issue.body.splitlines() if x.startswith("- `PO"))
+    assert line.count("`") == 2
+    assert "<b>" not in line
+
+
+def _with_violation(message: str) -> str:
+    state = _hostile_state()
+    assert state.verification is not None
+    violation = state.verification.contract_violations[0].model_copy(update={"message": message})
+    report = state.verification.model_copy(update={"contract_violations": [violation]})
+    (issue,) = _compose(state.model_copy(update={"verification": report}))
+    return issue.body
+
+
+def test_unquoted_letter_values_are_masked_by_default() -> None:
+    body = _with_violation("Failed to cast value to integer type: tokXYZsecret")
+
+    assert "tokXYZsecret" not in body
+    assert "Failed to cast value to integer type: ***" in body
+
+
+@pytest.mark.parametrize(
+    "message",
+    [
+        "Additional properties are not allowed ('payment_methods' was unexpected)",
+        "'payment_method' is a required property",
+        "still sends /source, which this migration renames to /payment_method",
+    ],
+)
+def test_common_validator_messages_stay_readable(message: str) -> None:
+    assert message in _with_violation(message)
+
+
+def test_check_summaries_are_shown_unmasked() -> None:
+    (pr,) = _compose(_state({A: "draft_pr"}))
+
+    assert "| contract | passed | 3 requests valid |" in pr.body
+    assert "| tests | passed | 4 passed |" in pr.body
+
+
+def test_release_fields_cannot_open_an_html_comment() -> None:
+    state = _state({A: "draft_pr", B: "issue"})
+    events = [e.model_copy(update={"from_version": "2026 <!--"}) for e in state.events]
+
+    for delivery in _compose(state.model_copy(update={"events": events})):
+        assert delivery.body.count("<!--") == 1  # the metadata block only

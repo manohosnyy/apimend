@@ -1,0 +1,41 @@
+# Copy to .github/workflows/apimend.yml in the repository apimend should keep current.
+# Repository setting needed for draft PRs: Settings → Actions → General →
+# "Allow GitHub Actions to create and approve pull requests".
+name: apimend
+
+on:
+  schedule:
+    - cron: "0 6 * * *"  # daily
+  workflow_dispatch:
+
+# Only what apimend needs: push its branch, open PRs and issues.
+permissions:
+  contents: write
+  pull-requests: write
+  issues: write
+
+# One run at a time, so two runs never race to open the same PR.
+concurrency:
+  group: apimend
+  cancel-in-progress: false
+
+jobs:
+  apimend:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          # Keep the token out of .git/config, where the repo's tests could read it.
+          # apimend passes it to git itself, only for its own push.
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6.8.0
+      - name: Install the repo's own environment (its tests run during verification)
+        run: uv sync --locked
+      # Third-party actions are pinned to commit SHAs (this job can push and open PRs);
+      # let Dependabot or Renovate update the pins. Pin apimend to a commit SHA too once
+      # it has releases; @main tracks unreleased code.
+      - uses: manohosnyy/apimend/action@main
+        with:
+          manifest: apimend/acmepay-2026-11-01.yaml
+          spec: apimend/openapi-2026-05-01.json
+          to-spec: apimend/openapi-2026-11-01.json

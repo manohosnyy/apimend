@@ -1,0 +1,68 @@
+name: apimend
+description: >
+  Dependabot for APIs: fix code affected by an API change, verify the fix against the
+  new OpenAPI spec, and open a draft PR (or an issue, or only a job summary).
+branding:
+  icon: git-pull-request
+  color: blue
+inputs:
+  manifest:
+    description: Migration manifest (YAML) for the API release.
+    required: true
+  spec:
+    description: OpenAPI spec of the manifest's from_version.
+    required: true
+  to-spec:
+    description: OpenAPI spec of the manifest's to_version.
+    required: true
+  config:
+    description: Config file (default .apimend.yml in working-directory, if present).
+    required: false
+    default: ""
+  python:
+    description: Interpreter for the repo's tests (default <working-directory>/.venv).
+    required: false
+    default: ""
+  working-directory:
+    description: The consumer repository (or a subdirectory of it).
+    required: false
+    default: "."
+  pass-env:
+    description: Space-separated names of environment variables the repo's tests need.
+    required: false
+    default: ""
+  github-token:
+    description: >
+      Token for pushing the branch and opening PRs and issues. Never passed to the
+      repo's tests.
+    required: false
+    default: ${{ github.token }}
+runs:
+  using: composite
+  steps:
+    - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6.8.0
+    # The token goes to apimend through a private file it deletes on start, so it is
+    # never in the environment of the process that runs the repo's tests (which could
+    # read a parent's environment through /proc).
+    - name: Hand the token to apimend
+      shell: bash
+      run: umask 077 && printf '%s' "$APIMEND_TOKEN" > "$RUNNER_TEMP/apimend-token"
+      env:
+        APIMEND_TOKEN: ${{ inputs.github-token }}
+    - name: apimend run
+      shell: bash
+      # Inputs reach the script only as environment variables, never interpolated into it.
+      run: '"$GITHUB_ACTION_PATH/entrypoint.sh"'
+      env:
+        APIMEND_GITHUB_TOKEN_FILE: ${{ runner.temp }}/apimend-token
+        INPUT_MANIFEST: ${{ inputs.manifest }}
+        INPUT_SPEC: ${{ inputs.spec }}
+        INPUT_TO_SPEC: ${{ inputs.to-spec }}
+        INPUT_CONFIG: ${{ inputs.config }}
+        INPUT_PYTHON: ${{ inputs.python }}
+        INPUT_WORKING_DIRECTORY: ${{ inputs.working-directory }}
+        INPUT_PASS_ENV: ${{ inputs.pass-env }}
+    - name: Remove the token file
+      if: always()
+      shell: bash
+      run: rm -f "$RUNNER_TEMP/apimend-token"

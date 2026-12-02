@@ -20,3 +20,6 @@ htmlcov/
 
 # superpowers scratch workspace
 .superpowers/
+
+# apimend fix --local report
+apimend-report.md

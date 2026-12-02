@@ -1,0 +1,88 @@
+"""`apimend-report.md`: what a local `apimend fix` run changed and how it was verified."""
+
+from __future__ import annotations
+
+from apimend.models import CheckResult, MigrationPlan, SiteOutcome
+from apimend.orchestrator.pipeline import FixResult
+
+
+def _cell(text: str) -> str:
+    return text.replace("|", "\\|").replace("\n", " ")
+
+
+def _verdict(result: FixResult) -> str:
+    state = result.state
+    if not state.plans:
+        return "Nothing to fix: no affected call sites."
+    if state.verification is None:
+        return "**Not verified**: no call site could be rewritten automatically."
+    return "**Verified**" if state.verification.passed else "**Not verified**"
+
+
+def _change_section(result: FixResult, plan: MigrationPlan) -> list[str]:
+    event = next((e for e in result.state.events if e.change_id == plan.change_id), None)
+    outcomes: dict[tuple[str, int, int], SiteOutcome] = {}
+    if result.state.patch is not None:
+        outcomes = {
+            (o.file, o.line, o.column): o
+            for o in result.state.patch.outcomes
+            if o.change_id == plan.change_id
+        }
+    lines = [f"### `{plan.change_id}`", ""]
+    if event is not None:
+        meta = f"{event.operation} · fixability `{event.fixability}`"
+        if event.sunset_at:
+            meta += f" · sunset {event.sunset_at.isoformat()}"
+        lines += [event.summary, "", meta, ""]
+        if event.guidance:
+            lines += [f"> {event.guidance.strip()}", ""]
+    lines += [f"Strategy: `{plan.strategy}` ({plan.reason})", ""]
+    lines += ["| Call site | Client | Status | Detail |", "|---|---|---|---|"]
+    for site in plan.sites:
+        outcome = outcomes.get((site.file, site.line, site.column))
+        status = outcome.status if outcome else "not changed"
+        detail = _cell(outcome.detail) if outcome else ""
+        lines.append(
+            f"| {site.file}:{site.line}:{site.column} | {site.client} | {status} | {detail} |"
+        )
+    return [*lines, ""]
+
+
+def _checks_section(checks: list[CheckResult]) -> list[str]:
+    lines = ["## Verification", "", "| Check | Status | Summary |", "|---|---|---|"]
+    lines += [f"| {c.name} | {c.status} | {_cell(c.summary)} |" for c in checks]
+    lines.append("")
+    for check in checks:
+        if check.details:
+            lines += [f"**{check.name}**", ""]
+            lines += [f"- {_cell(d)}" for d in check.details]
+            lines.append("")
+    return lines
+
+
+def render_report(result: FixResult) -> str:
+    state = result.state
+    lines = [f"# apimend report: {result.release_id}", "", _verdict(result), ""]
+    if result.branch and result.commit:
+        lines += [f"Branch: `{result.branch}` ({result.commit[:12]})", ""]
+    elif state.plans:
+        lines += ["No branch created.", ""]
+    if state.plans:
+        lines += ["## Changes", ""]
+        for plan in state.plans:
+            lines += _change_section(result, plan)
+    report = state.verification
+    if report is not None:
+        lines += _checks_section(report.checks)
+        if report.contract_violations:
+            lines += [f"## Contract violations ({result.to_version} spec)", ""]
+            lines += [f"- `{v.method} {v.path}`: {v.message}" for v in report.contract_violations]
+            lines.append("")
+    if state.patch is not None and state.patch.diff:
+        guard = report.check("secret_guard") if report else None
+        lines += ["## Diff", ""]
+        if guard is not None and guard.status == "failed":
+            lines += ["The diff is withheld because the secret guard blocked it.", ""]
+        else:
+            lines += ["```diff", state.patch.diff.rstrip("\n"), "```", ""]
+    return "\n".join(lines)

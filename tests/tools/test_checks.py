@@ -184,3 +184,17 @@ def test_typecheck_skipped_when_checker_not_installed(tmp_path: Path) -> None:
         "skipped",
         "mypy not installed in the repo's environment",
     )
+
+
+def test_find_python_makes_a_relative_interpreter_absolute_without_resolving_symlinks(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    venv_bin = tmp_path / "venv" / "bin"
+    venv_bin.mkdir(parents=True)
+    (venv_bin / "python").symlink_to(PY)
+    monkeypatch.chdir(tmp_path)
+
+    found = find_python(tmp_path / "repo", Path("venv/bin/python"))
+
+    assert found == venv_bin / "python"
+    assert found.is_absolute()

@@ -11,12 +11,15 @@ from typing import Annotated
 import typer
 
 from apimend import __version__
-from apimend.errors import ApimendError, NotImplementedYetError
+from apimend.errors import ApimendError, ConfigError, NotImplementedYetError
 from apimend.log import configure_logging
 from apimend.models import RunState
+from apimend.orchestrator.pipeline import FixResult
+from apimend.orchestrator.pipeline import fix as run_fix
 from apimend.orchestrator.pipeline import scan as run_scan
 from apimend.registry.loader import load_manifest
-from apimend.tools.openapi_spec import load_spec
+from apimend.report import render_report
+from apimend.tools.openapi_spec import load_spec, load_spec_document
 
 app = typer.Typer(
     name="apimend",
@@ -57,6 +60,17 @@ SpecOpt = Annotated[
         dir_okay=False,
         resolve_path=True,
         help="OpenAPI spec (JSON or YAML) of the manifest's from_version.",
+    ),
+]
+ToSpecOpt = Annotated[
+    Path,
+    typer.Option(
+        "--to-spec",
+        exists=True,
+        file_okay=True,
+        dir_okay=False,
+        resolve_path=True,
+        help="OpenAPI spec (JSON or YAML) of the manifest's to_version.",
     ),
 ]
 
@@ -140,8 +154,79 @@ def scan(
         typer.echo(state.model_dump_json(indent=2) if json_output else _render_table(state))
 
 
+def _plural(n: int, word: str) -> str:
+    return f"{n} {word}" if n == 1 else f"{n} {word}s"
+
+
+def _fix_summary(result: FixResult, report: Path) -> tuple[str, int]:
+    state = result.state
+    if not state.plans:
+        return f"No affected call sites; nothing to fix. Report: {report}", 0
+    if state.verification is None or state.patch is None:
+        return (
+            "Not fixed: no call site could be rewritten automatically. "
+            f"No branch created. Report: {report}",
+            1,
+        )
+    outcomes = state.patch.outcomes
+    applied = sum(o.status == "applied" for o in outcomes)
+    manual = sum(o.status == "unresolved" for o in outcomes)
+    if not state.verification.passed or result.branch is None or result.commit is None:
+        failed = [c.name for c in state.verification.checks if c.status in ("failed", "error")]
+        return (
+            f"Not verified: {', '.join(failed) or 'incomplete checks'}. "
+            f"No branch created. Report: {report}",
+            1,
+        )
+    line = (
+        f"Verified: {_plural(applied, 'call site')} rewritten in "
+        f"{_plural(len(state.patch.files), 'file')}."
+    )
+    if manual:
+        line += f" {_plural(manual, 'call site')} need a manual fix."
+    line += f" Branch {result.branch} ({result.commit[:12]}). Report: {report}"
+    return line, 0
+
+
 @app.command()
-def fix(repo: RepoArg) -> None:
-    """Run the full pipeline: find, fix and verify affected call sites."""
+def fix(
+    repo: RepoArg,
+    manifest: ManifestOpt,
+    spec: SpecOpt,
+    to_spec: ToSpecOpt,
+    local: Annotated[
+        bool, typer.Option("--local", help="Commit a local branch instead of opening a PR.")
+    ] = False,
+    python: Annotated[
+        Path | None,
+        typer.Option(help="Interpreter for the repo's tests (default: <repo>/.venv)."),
+    ] = None,
+    branch: Annotated[
+        str | None, typer.Option(help="Branch name (default: apimend/<release-id>).")
+    ] = None,
+    report: Annotated[Path, typer.Option(help="Where to write the Markdown report.")] = Path(
+        "apimend-report.md"
+    ),
+) -> None:
+    """Fix affected call sites, verify them against the new spec, commit a branch."""
     with _user_errors():
-        raise NotImplementedYetError("fix", planned_in="S2")
+        if not local:
+            raise NotImplementedYetError("fix without --local (GitHub mode)", planned_in="S3")
+        result = asyncio.run(
+            run_fix(
+                repo,
+                load_manifest(manifest),
+                load_spec(spec),
+                load_spec_document(to_spec),
+                python=python,
+                branch=branch,
+            )
+        )
+        try:
+            report.write_text(render_report(result), encoding="utf-8")
+        except OSError as exc:
+            raise ConfigError(f"cannot write report {report}: {exc}") from exc
+        line, code = _fix_summary(result, report)
+        typer.echo(line)
+        if code:
+            raise typer.Exit(code=code)

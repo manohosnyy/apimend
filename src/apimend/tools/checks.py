@@ -30,10 +30,12 @@ def find_python(repo: Path, explicit: Path | None = None) -> Path:
     if explicit is not None:
         if not explicit.exists():
             raise ToolError(f"python interpreter not found: {explicit}")
-        return explicit
+        # Absolute (checks run with the worktree as cwd) but not resolved: a venv's
+        # `python` is a symlink, and resolving it would escape the virtualenv.
+        return explicit.absolute()
     for candidate in (repo / ".venv" / "bin" / "python", repo / ".venv" / "Scripts" / "python.exe"):
         if candidate.exists():
-            return candidate
+            return candidate.absolute()
     raise ToolError(f"no virtualenv found at {repo / '.venv'}; pass --python")
 
 

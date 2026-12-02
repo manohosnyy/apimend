@@ -1,23 +1,31 @@
 """The pipeline as an explicit state machine over `RunState`.
 
 Each transition maps the stage a run has completed to the step that advances it.
-Steps return a new `RunState`; they never mutate the one they were given.
-S1 covers Watcher -> Analyst; later slices add Planner, Fixer, Verifier and Liaison.
+Steps return a new `RunState`; they never mutate the one they were given. A stage
+whose implementation isn't given has no transition, so the run stops before it.
+S2 covers Watcher -> Analyst -> Planner -> Fixer -> Verifier; the Liaison comes in S3.
 """
 
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Mapping
+from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 from apimend.agents.analyst import StaticAnalyst
+from apimend.agents.fixer import StaticFixer
+from apimend.agents.planner import StaticPlanner
+from apimend.agents.verifier import StaticVerifier
 from apimend.agents.watcher import StaticWatcher
 from apimend.errors import ManifestError, ToolError
 from apimend.log import get_logger
 from apimend.models import RunState, Stage
-from apimend.orchestrator.interface import Analyst, Watcher
+from apimend.orchestrator.interface import Analyst, Fixer, Planner, Verifier, Watcher
 from apimend.registry.schema import Manifest
 from apimend.registry.validation import missing_operation_targets
+from apimend.tools import sandbox
+from apimend.tools.checks import find_python
 from apimend.tools.openapi_spec import SpecIndex
 
 _log = get_logger("apimend.orchestrator.pipeline")
@@ -26,13 +34,27 @@ Step = Callable[[RunState], Awaitable[RunState]]
 
 
 class Pipeline:
-    def __init__(self, *, watcher: Watcher, analyst: Analyst) -> None:
+    def __init__(
+        self,
+        *,
+        watcher: Watcher,
+        analyst: Analyst,
+        planner: Planner | None = None,
+        fixer: Fixer | None = None,
+        verifier: Verifier | None = None,
+    ) -> None:
         self._watcher = watcher
         self._analyst = analyst
         self._transitions: dict[Stage, Step] = {
             Stage.START: self._watch,
             Stage.WATCHED: self._analyze,
         }
+        if planner is not None:
+            self._transitions[Stage.ANALYZED] = self._planning(planner)
+        if fixer is not None:
+            self._transitions[Stage.PLANNED] = self._fixing(fixer)
+        if verifier is not None:
+            self._transitions[Stage.FIXED] = self._verifying(verifier)
 
     async def run(self, state: RunState, *, stop_after: Stage = Stage.ANALYZED) -> RunState:
         while state.stage != stop_after and (step := self._transitions.get(state.stage)):
@@ -53,14 +75,118 @@ class Pipeline:
         )
         return state.model_copy(update={"stage": Stage.ANALYZED, "impacts": impacts})
 
+    @staticmethod
+    def _planning(planner: Planner) -> Step:
+        async def step(state: RunState) -> RunState:
+            impacts = {report.change_id: report for report in state.impacts}
+            plans = [
+                await planner.plan(event, impacts[event.change_id], state)
+                for event in state.events
+                if event.change_id in impacts and impacts[event.change_id].call_sites
+            ]
+            _log.info("pipeline.stage", stage=Stage.PLANNED.value, plans=len(plans))
+            return state.model_copy(update={"stage": Stage.PLANNED, "plans": plans})
 
-async def scan(repo: Path, manifest: Manifest, spec: SpecIndex) -> RunState:
-    """Watch + analyze one manifest against `repo`, with the deterministic stages."""
+        return step
+
+    @staticmethod
+    def _fixing(fixer: Fixer) -> Step:
+        async def step(state: RunState) -> RunState:
+            patch = await fixer.fix(state.plans, state)
+            _log.info("pipeline.stage", stage=Stage.FIXED.value, files=len(patch.files))
+            return state.model_copy(update={"stage": Stage.FIXED, "patch": patch})
+
+        return step
+
+    @staticmethod
+    def _verifying(verifier: Verifier) -> Step:
+        async def step(state: RunState) -> RunState:
+            report = None
+            if state.patch is not None and state.patch.diff:
+                report = await verifier.verify(state.patch, state)
+            _log.info(
+                "pipeline.stage",
+                stage=Stage.VERIFIED.value,
+                passed=report.passed if report else None,
+            )
+            return state.model_copy(update={"stage": Stage.VERIFIED, "verification": report})
+
+        return step
+
+
+def _preflight(manifest: Manifest, spec: SpecIndex) -> None:
     missing = missing_operation_targets(manifest, spec.operations)
     if missing:
         raise ManifestError("manifest targets are missing from the spec: " + "; ".join(missing))
     if not spec.servers:
         # Without one, no URL can resolve and the scan would report a false all-clear.
         raise ToolError("the OpenAPI spec has no absolute server URL; cannot resolve call sites")
+
+
+async def scan(repo: Path, manifest: Manifest, spec: SpecIndex) -> RunState:
+    """Watch + analyze one manifest against `repo`, with the deterministic stages."""
+    _preflight(manifest, spec)
     pipeline = Pipeline(watcher=StaticWatcher(manifest), analyst=StaticAnalyst(spec))
     return await pipeline.run(RunState(repo=repo))
+
+
+@dataclass(frozen=True)
+class FixResult:
+    state: RunState
+    release_id: str
+    to_version: str
+    branch: str | None  # set only when verification passed and a commit was made
+    commit: str | None
+
+
+async def fix(
+    repo: Path,
+    manifest: Manifest,
+    from_spec: SpecIndex,
+    to_spec: Mapping[str, Any],
+    *,
+    python: Path | None = None,
+    branch: str | None = None,
+) -> FixResult:
+    """Fix, verify and (if verified) commit a local branch, in an isolated worktree.
+
+    The user's working tree is never touched: the run starts from `HEAD` in a temp
+    worktree, which is removed afterwards. Only the Fixer's files are committed.
+    """
+    _preflight(manifest, from_spec)
+    missing = missing_operation_targets(manifest, SpecIndex.from_document(to_spec).operations)
+    if missing:
+        raise ManifestError(
+            "manifest targets are missing from the to_version spec: " + "; ".join(missing)
+        )
+    interpreter = find_python(repo, python)
+    branch_name = branch or f"apimend/{manifest.release.id}"
+    pipeline = Pipeline(
+        watcher=StaticWatcher(manifest),
+        analyst=StaticAnalyst(from_spec),
+        planner=StaticPlanner(),
+        fixer=StaticFixer(),
+        verifier=StaticVerifier(to_spec, python=interpreter),
+    )
+    commit: str | None = None
+    async with sandbox.worktree(repo) as wt:
+        state = await pipeline.run(
+            RunState(repo=repo, workspace=wt.repo_dir), stop_after=Stage.VERIFIED
+        )
+        patch, report = state.patch, state.verification
+        if patch is not None and patch.files and report is not None and report.passed:
+            fixed = sorted({o.change_id for o in patch.outcomes if o.status == "applied"})
+            message = (
+                f"fix({manifest.provider.id}): migrate to API {manifest.release.to_version}\n\n"
+                + "\n".join(fixed)
+            )
+            commit = await sandbox.commit_branch(
+                wt, branch=branch_name, files=patch.files, message=message
+            )
+    return FixResult(
+        state=state.model_copy(update={"workspace": None}),
+        release_id=manifest.release.id,
+        to_version=manifest.release.to_version,
+        branch=branch_name if commit else None,
+        commit=commit,
+    )

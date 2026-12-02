@@ -27,7 +27,9 @@ from apimend.tools.github import render_meta
 _NEVER_MERGES = "apimend never merges: a human reviews and merges this change."
 
 
-_QUOTED = re.compile(r"'([^']*)'|\"([^\"]*)\"")
+# Python reprs as validators print them: quotes may be backslash-escaped inside.
+_QUOTED = re.compile(r"'((?:[^'\\]|\\.)*)'|\"((?:[^\"\\]|\\.)*)\"")
+_DIGITS = re.compile(r"[^\s'\"]*\d[^\s'\"]*")
 _FIELD_NAME = re.compile(r"[a-z][a-z_]{0,39}")
 _MAX_MESSAGE = 300
 
@@ -36,6 +38,11 @@ def _text(text: str) -> str:
     """Untrusted text (manifest fields, outcome details, tool messages) as inert
     Markdown: no HTML tags or comments, so nothing can hide the rest of the body."""
     return text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+
+
+def _code(text: str) -> str:
+    """Text for inside a `code span`: a backtick would end the span."""
+    return _cell(text).replace("`", "'")
 
 
 def _cell(text: str) -> str:
@@ -50,7 +57,15 @@ def mask_values(message: str) -> str:
         literal = match.group(1) if match.group(1) is not None else match.group(2)
         return match.group(0) if _FIELD_NAME.fullmatch(literal) else "'***'"
 
-    masked = _QUOTED.sub(keep_names, message)
+    parts: list[str] = []
+    last = 0
+    for match in _QUOTED.finditer(message):
+        # Unquoted values are numbers, booleans or containers: mask anything with digits.
+        parts.append(_DIGITS.sub("***", message[last : match.start()]))
+        parts.append(keep_names(match))
+        last = match.end()
+    parts.append(_DIGITS.sub("***", message[last:]))
+    masked = "".join(parts)
     return masked if len(masked) <= _MAX_MESSAGE else masked[:_MAX_MESSAGE] + "…"
 
 
@@ -67,7 +82,7 @@ def _change_section(state: RunState, event: ChangeEvent, decision: Decision) -> 
             for o in state.patch.outcomes
             if o.change_id == event.change_id
         }
-    meta = f"**Operation:** `{_cell(str(event.operation))}` · **Fixability:** `{event.fixability}`"
+    meta = f"**Operation:** `{_code(str(event.operation))}` · **Fixability:** `{event.fixability}`"
     if event.sunset_at:
         meta += f" · **Sunset:** {event.sunset_at.isoformat()}"
     lines = [f"### `{event.change_id}`", "", _text(event.summary.strip()), "", meta, ""]
@@ -98,7 +113,7 @@ def _verification_section(report: VerificationReport | None) -> list[str]:
     if report.contract_violations:
         lines += ["**Contract violations**", ""]
         lines += [
-            f"- `{v.method} {_cell(v.path)}`: {_cell(mask_values(v.message))}"
+            f"- `{_code(v.method)} {_code(v.path)}`: {_cell(mask_values(v.message))}"
             for v in report.contract_violations
         ]
         lines.append("")

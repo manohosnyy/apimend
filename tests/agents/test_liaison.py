@@ -5,6 +5,8 @@ import re
 from datetime import date
 from pathlib import Path
 
+import pytest
+
 from apimend.agents.liaison import StaticLiaison
 from apimend.models import (
     Action,
@@ -222,3 +224,39 @@ def test_violation_messages_mask_quoted_values_but_keep_field_names() -> None:
 
     assert "sk_live_51HxYz9" not in issue.body
     assert "'payment_methods' was unexpected" in issue.body
+
+
+@pytest.mark.parametrize(
+    ("message", "secret"),
+    [
+        ("'it\\'s \"tok_9secret\"' is too long", "tok_9secret"),
+        ("{'card': 'tok9secret'} is not valid under any of the given schemas", "tok9secret"),
+        ("4242424242424242 is not of type 'string'", "4242424242424242"),
+        ("'a\\'b plainsecret c' is too long", "plainsecret"),
+        ('"sk_live_51HxYz9" is not valid', "sk_live_51HxYz9"),
+    ],
+)
+def test_violation_messages_mask_unquoted_and_escaped_values(message: str, secret: str) -> None:
+    state = _hostile_state()
+    assert state.verification is not None
+    violation = state.verification.contract_violations[0].model_copy(update={"message": message})
+    report = state.verification.model_copy(update={"contract_violations": [violation]})
+
+    (issue,) = _compose(state.model_copy(update={"verification": report}))
+
+    assert secret not in issue.body
+
+
+def test_recorded_method_cannot_break_out_of_the_code_span() -> None:
+    state = _hostile_state()
+    assert state.verification is not None
+    violation = state.verification.contract_violations[0].model_copy(
+        update={"method": "PO`ST <b>", "path": "/v1/`x`"}
+    )
+    report = state.verification.model_copy(update={"contract_violations": [violation]})
+
+    (issue,) = _compose(state.model_copy(update={"verification": report}))
+
+    line = next(x for x in issue.body.splitlines() if x.startswith("- `PO"))
+    assert line.count("`") == 2
+    assert "<b>" not in line

@@ -27,11 +27,17 @@ dependencies = [
     "typer>=0.12",
 ]
 
+[project.optional-dependencies]
+# Model providers for the LLM agents (design doc §6): install the one you use.
+openai = ["pydantic-ai-slim[openai]>=1.0"]
+anthropic = ["pydantic-ai-slim[anthropic]>=1.0"]
+
 [project.scripts]
 apimend = "apimend.cli:app"
 
 [dependency-groups]
 dev = [
+    "apimend[openai,anthropic]",
     "openapi-spec-validator>=0.7",
     "pyright>=1.1.390",
     "pytest>=8.0",

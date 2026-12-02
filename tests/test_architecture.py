@@ -123,3 +123,53 @@ def test_models_rule_allows_sibling_models_and_rejects_the_rest() -> None:
     )
     imported = _imports_in_source(source, ["apimend", "models"])
     assert sorted(filter(_outside_models, imported)) == ["apimend", "apimend.tools"]
+
+
+_PROVIDER_SDKS = ("openai", "anthropic", "google", "groq", "mistralai", "cohere")
+_MODEL_LAYER = ("pydantic_ai.models", "pydantic_ai.providers")
+
+
+def _calls_infer_model(source: str) -> bool:
+    for node in ast.walk(ast.parse(source)):
+        if (isinstance(node, ast.Name) and node.id == "infer_model") or (
+            isinstance(node, ast.Attribute) and node.attr == "infer_model"
+        ):
+            return True
+    return False
+
+
+def _selects_models(path: Path) -> bool:
+    imported = _imported_modules(path)
+    return any(m == p or m.startswith(p + ".") for m in imported for p in _MODEL_LAYER) or (
+        _calls_infer_model(path.read_text(encoding="utf-8"))
+    )
+
+
+def test_model_selection_only_in_agents_base() -> None:
+    """Hard rule 5: only agents/base.py turns a provider:model string into a model."""
+    allowed = SRC / "agents" / "base.py"
+    offenders = sorted(
+        str(path.relative_to(SRC))
+        for path in SRC.rglob("*.py")
+        if path != allowed and _selects_models(path)
+    )
+    assert offenders == []
+    assert _selects_models(allowed)  # guards the guard
+
+
+def test_no_provider_sdk_imports() -> None:
+    """Hard rule 5: no provider-specific SDKs anywhere in the package."""
+    offenders = {
+        str(path.relative_to(SRC)): sorted(
+            m for m in _imported_modules(path) if m.split(".")[0] in _PROVIDER_SDKS
+        )
+        for path in SRC.rglob("*.py")
+    }
+    assert {k: v for k, v in offenders.items() if v} == {}
+
+
+def test_model_rule_scanner_sees_imports_and_calls() -> None:
+    assert _calls_infer_model("from x import y\nm = pydantic_ai.models.infer_model('a:b')\n")
+    assert not _calls_infer_model("infer = 1\n")
+    imported = _imports_in_source("from pydantic_ai.providers.openai import P\n", ["apimend"])
+    assert any(m.startswith("pydantic_ai.providers") for m in imported)

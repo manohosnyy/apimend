@@ -41,9 +41,27 @@ def test_action_run_scripts_never_interpolate_inputs() -> None:
     assert run_steps
     for step in run_steps:
         assert "${{" not in step["run"], step["run"]
-    env = run_steps[-1]["env"]
-    assert env["GITHUB_TOKEN"] == "${{ inputs.github-token }}"
-    assert env["INPUT_MANIFEST"] == "${{ inputs.manifest }}"
+    main = next(s for s in run_steps if s.get("name") == "apimend run")
+    assert main["env"]["INPUT_MANIFEST"] == "${{ inputs.manifest }}"
+
+
+def test_token_reaches_apimend_only_through_a_file_it_deletes() -> None:
+    steps = _yaml(ACTION_DIR / "action.yml")["runs"]["steps"]
+    names = [s.get("name") for s in steps]
+    stash = steps[names.index("Hand the token to apimend")]
+    main = steps[names.index("apimend run")]
+    cleanup = steps[names.index("Remove the token file")]
+
+    assert stash["env"] == {"APIMEND_TOKEN": "${{ inputs.github-token }}"}
+    assert "umask 077" in stash["run"]
+    # The process that starts the repo's tests never has the token in its environment.
+    assert all(
+        "token" not in str(v) for k, v in main["env"].items() if k != "APIMEND_GITHUB_TOKEN_FILE"
+    )
+    assert "GITHUB_TOKEN" not in main["env"]
+    assert main["env"]["APIMEND_GITHUB_TOKEN_FILE"] == "${{ runner.temp }}/apimend-token"
+    assert cleanup["if"] == "always()"
+    assert 'rm -f "$RUNNER_TEMP/apimend-token"' in cleanup["run"]
 
 
 def test_entrypoint_is_strict_and_has_no_eval() -> None:

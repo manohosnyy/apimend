@@ -158,9 +158,15 @@ def scan(
         typer.echo(state.model_dump_json(indent=2) if json_output else _render_table(state))
 
 
+_OWN_CREDENTIALS = frozenset({"GITHUB_TOKEN", "GH_TOKEN"})
+_OWN_PREFIXES = ("ACTIONS_", "APIMEND_GITHUB_")
+
+
 def _passed_env(names: list[str] | None) -> dict[str, str]:
     test_env: dict[str, str] = {}
     for name in names or []:
+        if name in _OWN_CREDENTIALS or name.startswith(_OWN_PREFIXES):
+            raise ConfigError(f"--pass-env: {name} holds apimend's own credentials")
         if name not in os.environ:
             raise ConfigError(f"--pass-env: environment variable {name} is not set")
         test_env[name] = os.environ[name]
@@ -260,6 +266,29 @@ def fix(
             raise typer.Exit(code=code)
 
 
+def _github_token() -> str:
+    """`APIMEND_GITHUB_TOKEN_FILE` (read, then deleted before any test runs: the Action
+    uses it so the token is never in the environment the repo's tests start from),
+    else `GITHUB_TOKEN`."""
+    token_file = os.environ.get("APIMEND_GITHUB_TOKEN_FILE")
+    if token_file:
+        path = Path(token_file)
+        try:
+            token = path.read_text(encoding="utf-8").strip()
+            path.unlink()
+        except OSError as exc:
+            raise ConfigError(
+                f"cannot read APIMEND_GITHUB_TOKEN_FILE {path}: {exc.strerror}"
+            ) from exc
+        if not token:
+            raise ConfigError(f"APIMEND_GITHUB_TOKEN_FILE {path} is empty")
+        return token
+    token = os.environ.get("GITHUB_TOKEN", "")
+    if not token:
+        raise ConfigError("GITHUB_TOKEN is not set")
+    return token
+
+
 def _github_transport() -> httpx.AsyncBaseTransport | None:
     """The HTTP transport for GitHub: the default one. Tests swap in a fake."""
     return None
@@ -319,12 +348,12 @@ def run(
 ) -> None:
     """GitHub mode: fix and verify, then open a draft PR or an issue, or only report.
 
-    The token is read from $GITHUB_TOKEN; it is never passed to the repo's tests.
+    The token is read from $APIMEND_GITHUB_TOKEN_FILE (then deleted) or $GITHUB_TOKEN;
+    it is never passed to the repo's tests.
     """
     with _user_errors():
-        token = os.environ.get("GITHUB_TOKEN", "")
-        if not token:
-            raise ConfigError("GITHUB_TOKEN is not set")
+        token = _github_token()
+        test_env = _passed_env(pass_env)
         repo_name = github_repo or os.environ.get("GITHUB_REPOSITORY", "")
         if not repo_name:
             raise ConfigError("no repository: pass --github-repo or set GITHUB_REPOSITORY")
@@ -344,7 +373,7 @@ def run(
                 config=find_config(repo, config),
                 target=target,
                 python=python,
-                test_env=_passed_env(pass_env),
+                test_env=test_env,
             )
         )
         summary_path = summary or (

@@ -11,6 +11,8 @@ from typer.testing import CliRunner, Result
 
 from apimend import cli
 from apimend.cli import app
+from apimend.errors import ConfigError
+from apimend.orchestrator.github_run import GitHubTarget
 from apimend.tools.sandbox import run_git
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -90,3 +92,58 @@ def test_run_opens_draft_pr_and_writes_summary(
     assert again.exit_code == 0, again.stderr
     assert again.stdout.strip() == "Nothing opened: 1 already handled."
     assert f"| `{CHANGE}` | skip |" in summary.read_text()
+
+
+@pytest.mark.parametrize(
+    "name", ["GITHUB_TOKEN", "GH_TOKEN", "ACTIONS_RUNTIME_TOKEN", "APIMEND_GITHUB_API_URL"]
+)
+def test_pass_env_refuses_credentials(tmp_path: Path, name: str) -> None:
+    env: dict[str, str | None] = {
+        "GITHUB_TOKEN": TOKEN,
+        "GITHUB_REPOSITORY": "acme/shop",
+        name: "v",
+    }
+
+    result = _invoke(tmp_path, env, "--pass-env", name)
+
+    assert result.exit_code == 1
+    assert f"--pass-env: {name} holds apimend's own credentials" in result.stderr
+
+
+def test_run_reads_the_token_file_and_deletes_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    token_file = tmp_path / "token"
+    token_file.write_text(TOKEN + "\n")
+    seen: list[str] = []
+
+    async def fake_run_github(*args: object, target: GitHubTarget, **kwargs: object) -> None:
+        seen.append(target.token)
+        assert not token_file.exists()  # gone before any test of the repo runs
+        raise ConfigError("stop here")
+
+    monkeypatch.setattr(cli, "run_github", fake_run_github)
+    env: dict[str, str | None] = {
+        "GITHUB_TOKEN": None,
+        "GITHUB_REPOSITORY": "acme/shop",
+        "APIMEND_GITHUB_TOKEN_FILE": str(token_file),
+    }
+
+    result = _invoke(tmp_path, env)
+
+    assert seen == [TOKEN]
+    assert "stop here" in result.stderr
+
+
+def test_unreadable_token_file_is_a_config_error(tmp_path: Path) -> None:
+    env: dict[str, str | None] = {
+        "GITHUB_TOKEN": None,
+        "GITHUB_REPOSITORY": "acme/shop",
+        "APIMEND_GITHUB_TOKEN_FILE": str(tmp_path / "missing"),
+    }
+
+    result = _invoke(tmp_path, env)
+
+    assert result.exit_code == 1
+    assert "APIMEND_GITHUB_TOKEN_FILE" in result.stderr
+    assert TOKEN not in result.stderr

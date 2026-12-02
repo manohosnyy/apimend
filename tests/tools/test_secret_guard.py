@@ -161,3 +161,72 @@ def test_ensure_safe_raises_secret_guard_error() -> None:
 
 def test_ensure_safe_accepts_a_clean_diff() -> None:
     ensure_safe(_diff("app.py", ["x = 1"], ["x = 2"]))
+
+
+def test_rename_of_a_secret_file_is_blocked_by_its_old_path() -> None:
+    diff = (
+        "diff --git a/.env b/notes.txt\n"
+        "similarity index 100%\n"
+        "rename from .env\n"
+        "rename to notes.txt\n"
+    )
+
+    [violation] = find_violations(diff)
+
+    assert (violation.file, violation.rule) == (".env", "secret_config_touched")
+
+
+def test_renamed_file_with_edits_checks_the_old_path() -> None:
+    diff = _diff("notes.txt", ["A=1"], ["A=2"], old=".env")
+
+    assert [v.rule for v in find_violations(diff)] == ["secret_config_touched"]
+
+
+def test_hunk_lines_that_look_like_headers_stay_content() -> None:
+    diff = (
+        "diff --git a/app.py b/app.py\n"
+        "--- a/app.py\n"
+        "+++ b/app.py\n"
+        "@@ -1,2 +1,2 @@\n"
+        "--- old note\n"
+        "+++ b/.env\n"
+        " x = 1\n"
+    )
+
+    assert find_violations(diff) == []
+
+
+def test_binary_changes_fail_closed() -> None:
+    diff = "diff --git a/logo.png b/logo.png\nBinary files a/logo.png and b/logo.png differ\n"
+
+    [violation] = find_violations(diff)
+
+    assert (violation.file, violation.rule) == ("logo.png", "uninspectable_change")
+
+
+def test_inconsistent_hunk_counts_fail_closed() -> None:
+    diff = "--- a/app.py\n+++ b/app.py\n@@ -1,3 +1,3 @@\n-x = 1\n+x = 2\n"
+
+    assert [v.rule for v in find_violations(diff)] == ["uninspectable_change"]
+
+
+@pytest.mark.parametrize(
+    "line", ["key = os.environ[name]", "env = dict(os.environ)", "os.getenv(KEY_NAME)"]
+)
+def test_new_non_literal_environment_access_is_blocked(line: str) -> None:
+    [violation] = find_violations(_diff("app.py", [], [line]))
+
+    assert violation.rule == "secret_reference_changed"
+
+
+def test_moving_unchanged_non_literal_access_is_allowed() -> None:
+    diff = _diff("app.py", ["    key = os.environ[name]"], ["        key = os.environ[name]"])
+
+    assert find_violations(diff) == []
+
+
+@pytest.mark.parametrize("path", [".ENV", "certs/Server.PEM", "app/My_Secrets.py"])
+def test_secret_config_patterns_ignore_case(path: str) -> None:
+    [violation] = find_violations(_diff(path, ["A=1"], ["A=2"]))
+
+    assert violation.rule == "secret_config_touched"

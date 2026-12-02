@@ -16,7 +16,7 @@ from __future__ import annotations
 import re
 from collections import Counter
 from dataclasses import dataclass, field
-from fnmatch import fnmatch
+from fnmatch import fnmatchcase
 from pathlib import PurePosixPath
 from typing import Literal
 
@@ -24,7 +24,12 @@ from pydantic import BaseModel, ConfigDict
 
 from apimend.errors import SecretGuardError
 
-SecretRule = Literal["literal_credential", "secret_reference_changed", "secret_config_touched"]
+SecretRule = Literal[
+    "literal_credential",
+    "secret_reference_changed",
+    "secret_config_touched",
+    "uninspectable_change",  # binary or malformed diff: fail closed
+]
 
 SECRET_CONFIG_PATTERNS = (
     ".env",
@@ -66,6 +71,12 @@ _CREDENTIALS: tuple[tuple[str, re.Pattern[str]], ...] = tuple(
 )
 
 
+_ENV_ACCESS = re.compile(r"\b(?:environ|getenv)\b")
+_NON_LITERAL = "<non-literal environment access>"
+_HUNK = re.compile(r"@@ -\d+(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
+_DIFF_GIT = re.compile(r"diff --git a/(.*) b/(.*)$")
+
+
 class SecretViolation(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
@@ -76,9 +87,19 @@ class SecretViolation(BaseModel):
 
 @dataclass
 class _FileDiff:
-    path: str
+    paths: list[str] = field(default_factory=list[str])  # every name the file had (old, new)
     added: list[tuple[int, str]] = field(default_factory=list[tuple[int, str]])
     removed: list[str] = field(default_factory=list[str])
+    hunks: int = 0
+    uninspectable: str | None = None
+
+    @property
+    def path(self) -> str:
+        return self.paths[-1] if self.paths else "<unknown>"
+
+    def add_path(self, path: str | None) -> None:
+        if path is not None and path not in self.paths:
+            self.paths.append(path)
 
 
 def _strip_prefix(path: str) -> str | None:
@@ -88,57 +109,133 @@ def _strip_prefix(path: str) -> str | None:
     return path[2:] if path.startswith(("a/", "b/")) else path
 
 
-def _parse(diff: str) -> list[_FileDiff]:
-    files: list[_FileDiff] = []
-    current: _FileDiff | None = None
-    old_path: str | None = None
-    new_line = 0
-    for line in diff.splitlines():
-        if line.startswith("--- "):
-            old_path = _strip_prefix(line[4:])
+class _Parser:
+    """Unified diff -> per-file changes. Lines inside a hunk are content, never headers:
+    hunk line counts decide where a hunk ends."""
+
+    def __init__(self) -> None:
+        self.files: list[_FileDiff] = []
+        self._file: _FileDiff | None = None
+        self._old = self._new = 0  # lines left in the open hunk
+        self._line = 0  # next line number on the new side
+
+    def _start_file(self) -> _FileDiff:
+        self._file = _FileDiff()
+        self.files.append(self._file)
+        return self._file
+
+    def _current(self) -> _FileDiff:
+        return self._file or self._start_file()
+
+    def feed(self, line: str) -> None:
+        if self._old > 0 or self._new > 0:
+            self._hunk_line(line)
+        else:
+            self._header_line(line)
+
+    def finish(self) -> list[_FileDiff]:
+        if (self._old > 0 or self._new > 0) and self._file is not None:
+            self._file.uninspectable = "a hunk is shorter than its header says"
+        return self.files
+
+    def _hunk_line(self, line: str) -> None:
+        file = self._current()
+        marker, text = line[:1], line[1:]
+        if marker in (" ", ""):
+            self._old, self._new, self._line = self._old - 1, self._new - 1, self._line + 1
+        elif marker == "-":
+            self._old -= 1
+            file.removed.append(text)
+        elif marker == "+":
+            self._new -= 1
+            file.added.append((self._line, text))
+            self._line += 1
+        elif marker == "\\":
+            return  # "\ No newline at end of file"
+        else:
+            file.uninspectable = "unexpected line inside a hunk"
+            self._old = self._new = 0
+            return
+        if self._old < 0 or self._new < 0:
+            file.uninspectable = "a hunk is longer than its header says"
+            self._old = self._new = 0
+
+    def _header_line(self, line: str) -> None:
+        if match := _DIFF_GIT.match(line):
+            file = self._start_file()
+            file.add_path(match.group(1))
+            file.add_path(match.group(2))
+        elif line.startswith("--- "):
+            # Reuse the file a `diff --git` line opened; a plain diff starts a new one.
+            current = self._file
+            file = current if current is not None and not current.hunks else self._start_file()
+            file.add_path(_strip_prefix(line[4:]))
         elif line.startswith("+++ "):
-            path = _strip_prefix(line[4:]) or old_path or "<unknown>"
-            current = _FileDiff(path=path)
-            files.append(current)
+            self._current().add_path(_strip_prefix(line[4:]))
+        elif line.startswith(("rename from ", "rename to ", "copy from ", "copy to ")):
+            self._current().add_path(line.split(" ", 2)[2])
+        elif line.startswith(("Binary files ", "GIT binary patch")):
+            self._current().uninspectable = "binary change"
         elif line.startswith("@@"):
-            match = re.match(r"@@ -\d+(?:,\d+)? \+(\d+)", line)
-            new_line = int(match.group(1)) if match else 0
-        elif current is None:
-            continue
-        elif line.startswith("+"):
-            current.added.append((new_line, line[1:]))
-            new_line += 1
-        elif line.startswith("-"):
-            current.removed.append(line[1:])
-        elif line.startswith(" "):
-            new_line += 1
-    return files
+            match = _HUNK.match(line)
+            file = self._current()
+            if match is None:
+                file.uninspectable = "malformed hunk header"
+                return
+            old, start, new = match.groups()
+            self._old = 1 if old is None else int(old)
+            self._new = 1 if new is None else int(new)
+            self._line = int(start)
+            file.hunks += 1
+
+
+def _parse(diff: str) -> list[_FileDiff]:
+    parser = _Parser()
+    for line in diff.splitlines():
+        parser.feed(line)
+    return parser.finish()
 
 
 def _references(lines: list[str]) -> Counter[str]:
+    """Secret names referenced, plus a count of environment accesses with no literal name."""
     names: Counter[str] = Counter()
     for line in lines:
+        literal_env = 0
         for match in _REFERENCE.finditer(line):
             names[next(g for g in match.groups() if g is not None)] += 1
+            literal_env += match.group("d") is None
+        dynamic = len(_ENV_ACCESS.findall(line)) - literal_env
+        if dynamic > 0:
+            names[_NON_LITERAL] += dynamic
     return names
 
 
-def _is_secret_config(file: _FileDiff) -> bool:
-    path = PurePosixPath(file.path)
-    if any(fnmatch(path.name, pattern) for pattern in SECRET_CONFIG_PATTERNS):
-        return True
-    in_workflows = path.parts[:2] == (".github", "workflows")
+def _secret_config_path(file: _FileDiff) -> str | None:
+    """The first of the file's names (old or new) that is secret configuration."""
     changed = [text for _, text in file.added] + file.removed
-    return in_workflows and any("secrets." in text for text in changed)
+    for name in file.paths:
+        path = PurePosixPath(name)
+        if any(fnmatchcase(path.name.lower(), p) for p in SECRET_CONFIG_PATTERNS):
+            return name
+        in_workflows = path.parts[:2] == (".github", "workflows")
+        if in_workflows and any("secrets." in text for text in changed):
+            return name
+    return None
 
 
 def find_violations(diff: str) -> list[SecretViolation]:
     violations: list[SecretViolation] = []
     for file in _parse(diff):
-        if _is_secret_config(file):
+        if file.uninspectable is not None:
             violations.append(
                 SecretViolation(
-                    file=file.path,
+                    file=file.path, rule="uninspectable_change", detail=file.uninspectable
+                )
+            )
+        if (secret_path := _secret_config_path(file)) is not None:
+            violations.append(
+                SecretViolation(
+                    file=secret_path,
                     rule="secret_config_touched",
                     detail="changes to secret configuration need a human",
                 )

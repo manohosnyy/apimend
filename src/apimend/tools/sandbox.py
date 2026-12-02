@@ -119,7 +119,8 @@ async def run_git(args: Sequence[str], *, cwd: Path, timeout: float = DEFAULT_TI
     """Run git; raise `SandboxError` with git's stderr on failure. Returns stdout."""
     result = await run_command(["git", *args], cwd=cwd, timeout=timeout)
     if result.returncode != 0:
-        raise SandboxError(f"git {args[0]} failed: {result.stderr.strip()}")
+        command = next((a for a in args if not a.startswith("-") and "=" not in a), "")
+        raise SandboxError(f"git {command} failed: {result.stderr.strip()}".replace("  ", " "))
     return result.stdout
 
 
@@ -178,23 +179,58 @@ async def diff(repo_dir: Path) -> str:
 
 
 async def changed_files(repo_dir: Path) -> list[str]:
-    out = await run_git(["diff", "--name-only", "--relative"], cwd=repo_dir)
-    return sorted(line for line in out.splitlines() if line)
+    # -z: raw paths, not C-quoted (which `git add` would not understand).
+    out = await run_git(["diff", "--name-only", "--relative", "-z"], cwd=repo_dir)
+    return sorted(name for name in out.split("\0") if name)
 
 
-async def commit_branch(wt: Worktree, *, branch: str, files: Sequence[str], message: str) -> str:
-    """Commit exactly `files` (relative to `repo_dir`) on a new local branch; return its sha."""
-    check = await run_command(["git", "check-ref-format", "--branch", branch], cwd=wt.root)
+async def _check_branch(git_root: Path, branch: str) -> None:
+    check = await run_command(["git", "check-ref-format", "--branch", branch], cwd=git_root)
     if check.returncode != 0:
         raise SandboxError(f"invalid branch name: {branch!r}")
     exists = await run_command(
-        ["git", "rev-parse", "--verify", "--quiet", f"refs/heads/{branch}"], cwd=wt.root
+        ["git", "rev-parse", "--verify", "--quiet", f"refs/heads/{branch}"], cwd=git_root
     )
     if exists.returncode == 0:
         raise SandboxError(f"branch {branch} already exists; delete it or choose another name")
-    await run_git(["switch", "--quiet", "-c", branch], cwd=wt.root)
+
+
+async def check_new_branch(repo: Path, branch: str) -> None:
+    """Fail early if `branch` is not a valid, unused branch name in `repo`'s repository."""
+    git_root = Path((await run_git(["rev-parse", "--show-toplevel"], cwd=repo)).strip())
+    await _check_branch(git_root, branch)
+
+
+async def commit_branch(wt: Worktree, *, branch: str, files: Sequence[str], message: str) -> str:
+    """Commit exactly `files` (relative to `repo_dir`) on a new local branch; return its sha.
+
+    The commit is made on the detached worktree HEAD and the branch is created only
+    afterwards, atomically (`update-ref` with an empty old value refuses an existing
+    ref), so a failed commit leaves no branch behind. The repo's commit hooks and
+    signing are skipped: hooks could change the verified files, and signing needs
+    agents the sandbox does not pass through. The user reviews the branch anyway.
+    """
+    await _check_branch(wt.root, branch)
     await run_git(["add", "--", *files], cwd=wt.repo_dir)
-    await run_git([*_BOT_IDENTITY, "commit", "--quiet", "-m", message], cwd=wt.root)
+    await run_git(
+        [
+            *_BOT_IDENTITY,
+            "-c",
+            "commit.gpgsign=false",
+            "commit",
+            "--quiet",
+            "--no-verify",
+            "-m",
+            message,
+        ],
+        cwd=wt.root,
+    )
     sha = (await run_git(["rev-parse", "HEAD"], cwd=wt.root)).strip()
+    try:
+        await run_git(["update-ref", f"refs/heads/{branch}", sha, ""], cwd=wt.root)
+    except SandboxError as exc:
+        raise SandboxError(
+            f"branch {branch} already exists; delete it or choose another name"
+        ) from exc
     _log.info("sandbox.branch_committed", branch=branch, files=len(files))
     return sha

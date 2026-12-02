@@ -195,3 +195,49 @@ def test_commit_branch_rejects_invalid_branch_name(git_repo: Path) -> None:
 
     with pytest.raises(SandboxError, match="invalid branch name"):
         asyncio.run(scenario())
+
+
+def test_failed_commit_leaves_no_branch(git_repo: Path) -> None:
+    async def scenario() -> None:
+        async with worktree(git_repo) as wt:
+            await commit_branch(wt, branch="apimend/x", files=["sub/a.py"], message="m")
+
+    with pytest.raises(SandboxError, match="git commit failed"):
+        asyncio.run(scenario())  # nothing changed: the commit itself fails
+    listed = asyncio.run(run_git(["branch", "--list", "apimend/x"], cwd=git_repo))
+    assert listed.strip() == ""
+
+
+def test_commit_skips_the_repos_hooks_and_signing(git_repo: Path) -> None:
+    hook = git_repo / ".git" / "hooks" / "pre-commit"
+    hook.write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
+    hook.chmod(0o755)
+    asyncio.run(run_git(["config", "commit.gpgsign", "true"], cwd=git_repo))
+
+    async def scenario() -> str:
+        async with worktree(git_repo) as wt:
+            (wt.repo_dir / "sub" / "a.py").write_text("x = 2\n", encoding="utf-8")
+            return await commit_branch(wt, branch="apimend/x", files=["sub/a.py"], message="m")
+
+    sha = asyncio.run(scenario())
+
+    tip = asyncio.run(run_git(["rev-parse", "apimend/x"], cwd=git_repo))
+    assert tip.strip() == sha
+
+
+def test_changed_files_and_commit_handle_non_ascii_paths(git_repo: Path) -> None:
+    (git_repo / "sub" / "café.py").write_text("x = 1\n", encoding="utf-8")
+    asyncio.run(run_git(["add", "-A"], cwd=git_repo))
+    asyncio.run(
+        run_git(["-c", "user.name=t", "-c", "user.email=t@e", "commit", "-qm", "c"], cwd=git_repo)
+    )
+
+    async def scenario() -> tuple[list[str], str]:
+        async with worktree(git_repo / "sub") as wt:
+            (wt.repo_dir / "café.py").write_text("x = 2\n", encoding="utf-8")
+            files = await changed_files(wt.repo_dir)
+            return files, await commit_branch(wt, branch="apimend/x", files=files, message="m")
+
+    files, _ = asyncio.run(scenario())
+
+    assert files == ["café.py"]

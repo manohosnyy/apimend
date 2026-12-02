@@ -31,6 +31,8 @@ VERB_METHODS = frozenset({"get", "post", "put", "patch", "delete", "head", "opti
 GENERIC_METHODS = frozenset({"request", "stream"})  # (method, url, ...)
 SKIPPED_DIRS = frozenset({"__pycache__", "node_modules", "site-packages", "build", "dist"})
 _PUNCTUATION = frozenset({"(", ")", ",", "comment"})
+# Scanned repos may be untrusted (PR contents in CI): never read a file larger than this.
+MAX_SOURCE_BYTES = 2 * 1024 * 1024
 
 
 class HttpCall(BaseModel):
@@ -56,7 +58,10 @@ class _Binding:
 
 
 def iter_python_files(root: Path) -> Iterator[Path]:
-    """`.py` files under `root`, sorted, skipping virtualenvs, hidden and build dirs."""
+    """Regular `.py` files under `root`, sorted.
+
+    Skips symlinks, virtualenvs (any dir with `pyvenv.cfg`), hidden and build dirs.
+    """
     found: list[Path] = []
     for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
         current = Path(dirpath)
@@ -67,7 +72,12 @@ def iter_python_files(root: Path) -> Iterator[Path]:
             and d not in SKIPPED_DIRS
             and not (current / d / "pyvenv.cfg").exists()
         ]
-        found.extend(current / f for f in filenames if f.endswith(".py"))
+        found.extend(
+            current / f
+            for f in filenames
+            # Symlinks could point outside the repo or at a device; only regular files.
+            if f.endswith(".py") and not (current / f).is_symlink() and (current / f).is_file()
+        )
     yield from sorted(found)
 
 
@@ -77,6 +87,9 @@ def find_http_calls(root: Path) -> list[HttpCall]:
     for path in iter_python_files(root):
         rel = path.relative_to(root).as_posix()
         try:
+            if path.stat().st_size > MAX_SOURCE_BYTES:
+                _log.warning("code_search.skipped_file", file=rel, reason="too_large")
+                continue
             source = path.read_bytes().decode("utf-8")
         except (OSError, UnicodeDecodeError) as exc:
             _log.warning("code_search.skipped_file", file=rel, reason=type(exc).__name__)

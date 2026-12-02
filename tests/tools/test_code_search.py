@@ -5,7 +5,12 @@ from textwrap import dedent
 
 import pytest
 
-from apimend.tools.code_search import HttpCall, find_http_calls, find_http_calls_in_source
+from apimend.tools.code_search import (
+    MAX_SOURCE_BYTES,
+    HttpCall,
+    find_http_calls,
+    find_http_calls_in_source,
+)
 
 SAMPLE_REPO = Path(__file__).resolve().parents[2] / "examples" / "sample-repo"
 
@@ -168,3 +173,18 @@ def test_sample_repo_inventory() -> None:
         ("acme_shop/refunds.py", 17, "httpx", "POST"),
     }
     assert len(calls) == 6
+
+
+def test_symlinks_and_oversized_files_are_not_read(tmp_path: Path) -> None:
+    outside = tmp_path / "outside"
+    repo = tmp_path / "repo"
+    outside.mkdir()
+    repo.mkdir()
+    body = 'import requests\nrequests.get("u")\n'
+    (outside / "secret.py").write_text(body, encoding="utf-8")
+    (repo / "ok.py").write_text(body, encoding="utf-8")
+    (repo / "link.py").symlink_to(outside / "secret.py")
+    (repo / "linkdir").symlink_to(outside, target_is_directory=True)
+    (repo / "huge.py").write_text(body + "#" * MAX_SOURCE_BYTES, encoding="utf-8")
+
+    assert [c.file for c in find_http_calls(repo)] == ["ok.py"]

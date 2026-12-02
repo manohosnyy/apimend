@@ -1,8 +1,9 @@
-# apimend: Design Doc (v0.4)
+# apimend: Design Doc (v0.5)
 
 *Open-source, model-agnostic agentic engine that turns API changes into verified Pull Requests. "Dependabot for APIs."*
 
 **Changelog**
+- v0.5: S2 decisions: contract recording and coverage, sandbox environment, local fix delivery, `secret_guard` rules (§13); layout adds `models/fix.py`, `tools/transforms.py`, `tools/_contract_recorder.py`, `report.py`.
 - v0.4: Closed all open questions. Name decided (**apimend**); repo-memory persistence designed (§9). Manifest-level questions closed in manifest spec v0.3.
 - v0.3: Synced with manifest spec v0.2: `adoption` config key, action-routing rule, webhook handlers in Analyst scope; closed manifest-format and registry-bootstrap questions.
 - v0.2: Decided framework (PydanticAI agents + plain-Python orchestrator); added package layout.
@@ -105,10 +106,12 @@ apimend/
 │   ├── config.py               # loads + validates .apimend.yml
 │   ├── errors.py               # exception hierarchy (ApimendError and subclasses)
 │   ├── log.py                  # structlog setup; redacts headers, bodies, tokens
+│   ├── report.py               # apimend-report.md for local `fix` runs
 │   ├── models/                 # shared typed state — depends on nothing else
 │   │   ├── change.py           # ChangeEvent
 │   │   ├── impact.py           # ImpactReport, CallSite
 │   │   ├── plan.py             # MigrationPlan, FixStrategy
+│   │   ├── fix.py              # Patch, SiteOutcome (what the Fixer changed; no reasoning)
 │   │   ├── verification.py     # VerificationReport
 │   │   ├── memory.py           # RepoMemory, PROutcome, PRMeta
 │   │   └── run.py              # RunState
@@ -125,8 +128,10 @@ apimend/
 │   │   ├── openapi_spec.py     # index of a spec's servers and operations
 │   │   ├── webhook_resolver.py # find handlers via event-type dispatch
 │   │   ├── sandbox.py          # git worktree + subprocess isolation
+│   │   ├── transforms.py       # deterministic manifest transforms (libcst)
 │   │   ├── checks.py           # pytest, type checker, ruff
 │   │   ├── contract_check.py   # validate requests / webhook fixtures against OpenAPI
+│   │   ├── _contract_recorder.py # stdlib-only pytest plugin injected into the repo's tests
 │   │   ├── secret_guard.py     # blocks diffs that touch secret values (principle 6)
 │   │   └── github.py           # PRs, issues, digest issue, comments
 │   ├── orchestrator/
@@ -247,5 +252,15 @@ Problem: every GitHub Action run starts on a fresh machine, but agents must reme
 | Stage interfaces | `Watcher` / `Analyst` protocols in `orchestrator/interface.py`; deterministic `StaticWatcher` / `StaticAnalyst` in `agents/` (S1); LLM agents implement the same protocols from S4. Agents satisfy them structurally and never import `orchestrator/` | §4, §7 |
 | `ChangeEvent` contents | Flattened manifest change (target, lifecycle, fixability, provenance, evidence); transforms are added when the Planner needs them (S2) | §4 |
 | Static scan file safety | `code_search` never follows symlinks, skips virtualenvs (any dir with `pyvenv.cfg`), hidden and build dirs, and files over 2 MiB: scanned repos may be untrusted PR contents | §7 |
+| Contract recording | A stdlib-only pytest plugin (`tools/_contract_recorder.py`) is injected into the repo's own interpreter via `PYTHONPATH` + `-p`. It records each request at `requests.Session.send` / `httpx.Client.send` / `httpx.AsyncClient.send` (above `responses`/`respx` mocks) into a private JSONL file. Credentials are redacted to their scheme (`token <redacted>`) before they are written. Validation runs in apimend's process with `openapi-core`, so nothing is installed in the repo's environment | §4, §12 |
+| Contract coverage | A changed operation that no test request reaches fails the contract check: an untested call can't be proved correct. Unrecordable requests also fail it | §4 |
+| External `$ref`s | Specs whose `$ref`s are not in-document (`#/...`) are refused before validation: resolving them would read files or fetch URLs named by a possibly untrusted spec. Inlining comes with S6 if a provider needs it | §7 |
+| Consumer interpreter | `--python`, else `<repo>/.venv`. The worktree (and its `src/`) go first on `PYTHONPATH`, so they shadow an editable install of the original checkout | §7 |
+| Sandbox environment | Subprocesses get an allowlisted environment (`PATH`, `HOME`, locale, temp dirs) plus explicit additions: apimend's own credentials never reach the repo's tests. Timeouts kill the whole process group | §3, §7 |
+| Spec source for `fix` before S6 | `--spec` (from_version) and `--to-spec` (to_version) files, like `scan` | plan S2 |
+| Local fix delivery | The fix runs in a detached worktree of `HEAD` in a temp dir, so the user's working tree is never touched. Branch `apimend/<release-id>` is committed only when verification passes, and holds only the files the Fixer changed. The report is written to `apimend-report.md` | §10 |
+| `secret_guard` rules | Diff-based: literal credentials on added lines; per-file env/secret names on removed vs added lines (non-literal access counts as its own name); secret config paths (old and new names, case-insensitive). Binary or malformed diffs fail closed (`uninspectable_change`) | §7 rule 6 |
+| Lint and types in verification | ruff / mypy / pyright run only if the repo configures them, only on changed files, and are skipped when not installed in its environment | §4 |
+| `ChangeEvent` transforms | `ChangeEvent` now carries the manifest's `transforms` (as `RenameFieldSpec`) and `guidance`. `rename_field` rewrites dict literals, `dict(...)` calls and once-bound local names passed as `json=` / `data=` / `params=`; anything else is `unresolved` | §4, manifest spec §6 |
 
 New questions go here as they arise.

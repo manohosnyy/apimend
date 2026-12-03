@@ -509,3 +509,17 @@ def test_ast_guard_env_alias_named_like_a_store_stays_an_env_object() -> None:
     after = "import os\nenv = os.environ\nk = env.copy()['B']\n"
 
     assert len(find_python_violations("app.py", before, after)) == 1
+
+
+def test_ast_guard_records_secret_named_private_store_attribute() -> None:
+    before = "k = settings._live_api_key\n"
+    after = "k = settings._test_api_key\n"
+
+    assert len(find_python_violations("app.py", before, after)) == 1
+
+
+def test_ast_guard_dynamic_file_fails_closed_on_renamed_attribute() -> None:
+    before = "import os\nenv = os.environ\nk = cfg.live_key\n"
+    after = "import os\nenv = os.environ\nk = cfg.test_key\n"
+
+    assert len(find_python_violations("app.py", before, after)) == 1

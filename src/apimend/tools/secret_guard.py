@@ -463,13 +463,17 @@ class _SecretReferences:
         self.names = Counter(self.sequence)
         # Each read with where its value goes, so swapping two reads is a change.
         self.flows = Counter(f"{name} -> {flow}" for _, _, name, flow in self._found)
-        # Only compared when an access can't be named: then any string change counts.
-        strings: list[str] = [
-            repr(node.value)
-            for node in ast.walk(tree)
-            if isinstance(node, ast.Constant) and isinstance(node.value, str | bytes)
-        ]
-        self.strings = Counter(strings)
+        # Only compared when an access can't be named: then any change to a string,
+        # attribute name or identifier counts.
+        surface: list[str] = []
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Constant) and isinstance(node.value, str | bytes):
+                surface.append(repr(node.value))
+            elif isinstance(node, ast.Attribute):
+                surface.append("." + node.attr)
+            elif isinstance(node, ast.Name):
+                surface.append(node.id)
+        self.strings = Counter(surface)
 
     def _aliases(self, tree: ast.Module, assigned: list[tuple[str, ast.expr]]) -> None:
         for node in ast.walk(tree):
@@ -574,6 +578,8 @@ class _SecretReferences:
         if isinstance(key, str) and (key.startswith("_") or key in _BULK_STORE_ACCESS):
             # `settings.__dict__[...]`, `settings.model_dump()`: names can't be known.
             self._add(node, _NON_LITERAL_STORE)
+            if _SECRET_NAME.search(key):
+                self._add(node, form.format(store=_last_name(base) or "?", key=key))
             return
         text = key if isinstance(key, str) else _string(key)
         if text is None and isinstance(key, ast.Name):
@@ -631,8 +637,8 @@ def find_python_violations(
 
     Fails closed: a read whose value now goes elsewhere (another keyword, dict key or
     variable) or that changes place with another read counts as a change, and when
-    either side has an access whose name can't be resolved, any change to a string
-    constant in the file counts too."""
+    either side has an access whose name can't be resolved, any change to a string,
+    attribute name or identifier in the file counts too."""
     try:
         old = _SecretReferences(ast.parse(before)) if before is not None else None
         new = _SecretReferences(ast.parse(after)) if after is not None else None
@@ -663,7 +669,7 @@ def find_python_violations(
     new_strings = new.strings if new else Counter[str]()
     if dynamic and old_strings != new_strings:
         return violation(
-            "the file reads secrets by computed names and its string constants changed; "
+            "the file reads secrets by computed names and its strings or names changed; "
             "a human must check which secret is read"
         )
     return []

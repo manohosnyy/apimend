@@ -178,3 +178,34 @@ def test_apply_bump_version_follows_an_imported_constant(tmp_path: Path) -> None
 
     assert edits == [("shop/versions.py", 1)]
     assert (pkg / "versions.py").read_text(encoding="utf-8") == 'ACME = "2026-11-01"\n'
+
+
+def test_replace_operation_refuses_a_target_path_that_is_not_url_safe() -> None:
+    source = 'import requests\nrequests.get(f"https://api.x/v1/charges/{cid}")\n'
+    evil = OperationRef(method="GET", path='/v2/"+__import__("os").getcwd()+"/{charge_id}')
+
+    new, [edit] = replace_operation_in_source(
+        source, sites=[(2, 1)], from_operation=V1, to_operation=evil
+    )
+
+    assert (new, edit.status) == (source, "unresolved")
+
+
+def test_replace_operation_refuses_a_url_literal_with_escapes() -> None:
+    source = 'import requests\nrequests.get("https://api.x\\x2fv1/charges/\\x2fv1/charges/ch_1")\n'
+
+    new, [edit] = replace_operation_in_source(
+        source, sites=[(2, 1)], from_operation=V1, to_operation=V2
+    )
+
+    assert (new, edit.status) == (source, "unresolved")
+
+
+def test_bump_version_refuses_a_version_that_is_not_a_plain_token() -> None:
+    source = 'H = {"Acme-Version": "2026-05-01"}\n'
+
+    new, lines = bump_version_in_source(
+        source, header="Acme-Version", from_version="2026-05-01", to_version='x" + secret + "'
+    )
+
+    assert (new, lines) == (source, [])

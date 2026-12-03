@@ -148,7 +148,7 @@ S0 → S1 → S2 → S3 ─────────────→ S8
 - [x] Unit tests for the agent with `TestModel` / `FunctionModel`.
 
 **Done when**
-- [ ] Analyst recall ≥ 95% and precision ≥ 90% on the eval set with at least two different model providers. *(Harness ready and checked offline; needs a run with real provider keys: `uv run python -m evals.run --model openai:<m> --model anthropic:<m>`.)*
+- [x] Analyst recall ≥ 95% and precision ≥ 90% on the eval set with at least two different model providers. *(2026-12-03: `groq:openai/gpt-oss-120b` and `groq:qwen/qwen3.8-27b` both scored 100% recall and 100% precision; see `evals/RESULTS.md`. Both are on Groq: two model families from one provider, which the project owner accepted for S4. Google's free tier was rate-limited.)*
 - [x] Unit tests pass with no model calls.
 
 **Demo:** `apimend scan examples/sample-repo-wrapped` finds wrapper-based call sites that S1 missed, with confidence scores.

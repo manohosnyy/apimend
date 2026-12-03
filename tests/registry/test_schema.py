@@ -228,3 +228,66 @@ def test_report_only_change_allows_only_manual() -> None:
 
     _change(data)["migration"]["transforms"] = [{"manual": {"guidance": "Ask an admin."}}]
     assert Manifest.model_validate(data).changes[0].fixability == "report_only"
+
+
+_PIN_FROM = {
+    "url": "https://raw.githubusercontent.com/o/r/" + "a" * 40 + "/spec.json",
+    "sha256": "0" * 64,
+}
+_PIN_TO = {
+    "url": "https://raw.githubusercontent.com/o/r/" + "b" * 40 + "/spec.json",
+    "sha256": "f" * 64,
+}
+
+
+def test_release_accepts_spec_pins() -> None:
+    data = _valid()
+    data["release"]["from_spec"] = _PIN_FROM
+    data["release"]["to_spec"] = _PIN_TO
+    manifest = Manifest.model_validate(data)
+    assert manifest.release.from_spec is not None
+    assert manifest.release.from_spec.url == _PIN_FROM["url"]
+    assert manifest.release.to_spec is not None
+    assert manifest.release.to_spec.sha256 == "f" * 64
+    dumped = manifest.model_dump(mode="json", by_alias=True, exclude_none=True)
+    assert Manifest.model_validate(dumped) == manifest
+
+
+@pytest.mark.parametrize(
+    "pin",
+    [
+        {"url": "http://x", "sha256": "0" * 64},
+        {"url": "https://x", "sha256": "0" * 63},
+        {"url": "https://x", "sha256": "A" * 64},
+    ],
+    ids=["http", "short-sha", "uppercase-sha"],
+)
+def test_spec_pin_rejects_http_and_short_sha(pin: dict[str, str]) -> None:
+    data = _valid()
+    data["release"]["to_spec"] = pin
+    with pytest.raises(ValidationError):
+        Manifest.model_validate(data)
+
+
+_ADOPTION = {"suggest_when": "the repo polls for status", "benefit": "fewer requests"}
+
+
+def test_adoption_only_on_feature() -> None:
+    data = _valid()
+    _change(data)["adoption"] = _ADOPTION
+    with pytest.raises(ValidationError, match="adoption is allowed only on category: feature"):
+        Manifest.model_validate(data)
+    _change(data)["category"] = "feature"
+    manifest = Manifest.model_validate(data)
+    assert manifest.changes[0].adoption is not None
+    assert manifest.changes[0].adoption.benefit == "fewer requests"
+
+
+def test_adoption_replaces_must_be_a_change_id() -> None:
+    data = _valid()
+    _change(data)["category"] = "feature"
+    _change(data)["adoption"] = {**_ADOPTION, "replaces": "not a change id"}
+    with pytest.raises(ValidationError):
+        Manifest.model_validate(data)
+    _change(data)["adoption"] = {**_ADOPTION, "replaces": "acmepay/2026-05-01/old-polling"}
+    assert Manifest.model_validate(data).changes[0].adoption is not None

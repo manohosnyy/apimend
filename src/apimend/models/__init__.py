@@ -17,7 +17,7 @@ from apimend.models.change import (
     TransformSpec,
 )
 from apimend.models.delivery import Action, Autonomy, Decision, Delivery
-from apimend.models.fix import EditedBy, Patch, SiteOutcome, SiteStatus
+from apimend.models.fix import EditedBy, Patch, RepairFeedback, SiteOutcome, SiteStatus
 from apimend.models.impact import CallSite, ImpactReport
 from apimend.models.memory import PRMeta, TrackedItem
 from apimend.models.plan import FixStrategy, MigrationPlan
@@ -57,6 +57,7 @@ __all__ = [
     "Patch",
     "Provenance",
     "RenameFieldSpec",
+    "RepairFeedback",
     "ReplaceOperationSpec",
     "RunState",
     "Severity",

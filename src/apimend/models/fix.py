@@ -36,3 +36,15 @@ class Patch(BaseModel):
     @property
     def applied(self) -> bool:
         return any(o.status == "applied" for o in self.outcomes)
+
+
+class RepairFeedback(BaseModel):
+    """What the Verifier found wrong, for the Fixer's next round. Facts only."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    round: int = Field(ge=1)
+    failed_checks: list[str] = Field(default_factory=list[str])
+    contract_violations: list[str] = Field(default_factory=list[str])
+    objections: list[str] = Field(default_factory=list[str])  # the Critic's
+    test_output: list[str] = Field(default_factory=list[str])  # failure lines from the tests

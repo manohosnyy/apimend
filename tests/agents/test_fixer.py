@@ -1,12 +1,19 @@
 from __future__ import annotations
 
 import asyncio
+import shutil
 from pathlib import Path
 
+import pytest
+from pydantic_ai.messages import ModelMessage, ModelResponse, ToolCallPart, UserPromptPart
+from pydantic_ai.models.function import AgentInfo, FunctionModel
+
 from apimend.agents.analyst import StaticAnalyst
-from apimend.agents.fixer import StaticFixer
+from apimend.agents.base import RunBudget
+from apimend.agents.fixer import LLMFixer, StaticFixer
 from apimend.agents.planner import StaticPlanner
 from apimend.agents.watcher import StaticWatcher
+from apimend.config import Conventions
 from apimend.models import (
     AddRequiredFieldSpec,
     CallSite,
@@ -14,12 +21,13 @@ from apimend.models import (
     OperationRef,
     Patch,
     RenameFieldSpec,
+    RepairFeedback,
     ReplaceOperationSpec,
     RunState,
     TransformSpec,
 )
 from apimend.registry.loader import load_manifest
-from apimend.tools.openapi_spec import load_spec
+from apimend.tools.openapi_spec import load_spec, load_spec_document
 from apimend.tools.sandbox import run_git
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -168,3 +176,193 @@ def test_static_fixer_bumps_the_version_header(sample_git_repo: Path) -> None:
     assert {o.status for o in patch.outcomes} == {"applied"}
     assert all("acme_shop/acmepay.py:7" in o.detail for o in patch.outcomes)
     assert '+ACME_VERSION = "2026-11-01"' in patch.diff
+
+
+# --- LLMFixer -------------------------------------------------------------------------
+
+REFUNDS_REPO = ROOT / "tests/fixtures/repos/refunds"
+SPEC_2027 = ROOT / "tests/fixtures/acmepay/openapi-2027-03-01.json"
+REFUNDS = OperationRef(method="POST", path="/v1/refunds")
+REFUND_SITE = CallSite(file="refunds.py", line=7, column=16, client="requests", operation=REFUNDS)
+CALL = '    response = requests.post(\n        f"{API}/v1/refunds",\n'
+
+
+@pytest.fixture
+def refunds_repo(tmp_path: Path) -> Path:
+    repo = tmp_path / "refunds"
+    shutil.copytree(REFUNDS_REPO, repo)
+    asyncio.run(run_git(["init", "-q"], cwd=repo))
+    asyncio.run(_commit_all(repo))
+    return repo
+
+
+def _llm_plan(*sites: CallSite) -> MigrationPlan:
+    return MigrationPlan(
+        change_id="acmepay/2027-03-01/refunds-reason-required",
+        strategy="llm_edit",
+        operation=REFUNDS,
+        location="request.body",
+        transforms=[AddRequiredFieldSpec(pointer="/reason", type="string", value_hint="why")],
+        sites=list(sites) or [REFUND_SITE],
+        instructions=["send reason='requested_by_customer'"],
+        reason="assisted",
+    )
+
+
+def _scripted(
+    edits: list[tuple[str, str, str]], report: list[dict[str, object]], prompts: list[str]
+) -> FunctionModel:
+    """Makes each edit in turn, then returns `report`; records every user prompt."""
+
+    def script(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        for message in messages:
+            for part in message.parts:
+                if (
+                    isinstance(part, UserPromptPart)
+                    and isinstance(part.content, str)
+                    and (not prompts or prompts[-1] != part.content)
+                ):
+                    prompts.append(part.content)
+        done = sum(isinstance(m, ModelResponse) for m in messages)
+        if done < len(edits):
+            path, old, new = edits[done]
+            args = {"path": path, "old_text": old, "new_text": new}
+            return ModelResponse(parts=[ToolCallPart("edit_file", args)])
+        return ModelResponse(parts=[ToolCallPart(info.output_tools[0].name, {"sites": report})])
+
+    return FunctionModel(script)
+
+
+def _fixer(model: FunctionModel) -> LLMFixer:
+    return LLMFixer(
+        model=model,
+        budget=RunBudget(1),
+        to_spec=load_spec_document(SPEC_2027),
+        conventions=Conventions(http_client="requests"),
+    )
+
+
+def _applied(line: int = 7, note: str = "added reason") -> dict[str, object]:
+    return {"file": "refunds.py", "line": line, "status": "applied", "note": note}
+
+
+def _run_fix(repo: Path, model: FunctionModel, *plans: MigrationPlan) -> Patch:
+    state = RunState(repo=repo, workspace=repo)
+    return asyncio.run(_fixer(model).fix(list(plans) or [_llm_plan()], state))
+
+
+def test_llm_fixer_applies_edit_and_maps_outcome_line(refunds_repo: Path) -> None:
+    edit = ("refunds.py", CALL, '    reason = "requested_by_customer"\n' + CALL)
+    patch = _run_fix(refunds_repo, _scripted([edit], [_applied()], []))
+
+    [outcome] = patch.outcomes
+    assert (outcome.status, outcome.by, outcome.line) == ("applied", "llm", 7)
+    assert (outcome.after_line, outcome.after_column) == (8, 16)
+    assert outcome.detail == "added reason"
+    assert patch.files == ["refunds.py"]
+
+
+def test_llm_fixer_downgrades_claim_without_change(refunds_repo: Path) -> None:
+    patch = _run_fix(refunds_repo, _scripted([], [_applied()], []))
+
+    [outcome] = patch.outcomes
+    assert (outcome.status, outcome.detail) == (
+        "unresolved",
+        "claimed applied but the file is unchanged",
+    )
+
+
+def test_llm_fixer_downgrades_when_call_disappears(refunds_repo: Path) -> None:
+    old = CALL + '        json={"charge": charge_id},\n        timeout=10,\n    )\n'
+    edit = ("refunds.py", old, "    response = None\n")
+    patch = _run_fix(refunds_repo, _scripted([edit], [_applied()], []))
+
+    [outcome] = patch.outcomes
+    assert (outcome.status, outcome.detail) == ("unresolved", "call no longer found after the edit")
+
+
+def test_llm_fixer_marks_unreported_sites_unresolved(refunds_repo: Path) -> None:
+    patch = _run_fix(refunds_repo, _scripted([], [], []))
+
+    [outcome] = patch.outcomes
+    assert (outcome.status, outcome.detail, outcome.by) == (
+        "unresolved",
+        "not reported by the fixer",
+        "llm",
+    )
+
+
+def test_llm_fixer_note_is_sanitized(refunds_repo: Path) -> None:
+    edit = ("refunds.py", CALL, '    reason = "x"\n' + CALL)
+    note = "ok\x1b[31m‮evil\n" + "y" * 400
+    patch = _run_fix(refunds_repo, _scripted([edit], [_applied(note=note)], []))
+
+    [outcome] = patch.outcomes
+    assert "\x1b" not in outcome.detail
+    assert "‮" not in outcome.detail
+    assert "\n" not in outcome.detail
+    assert len(outcome.detail) == 200
+
+
+def test_llm_fixer_model_failure_leaves_sites_unresolved(refunds_repo: Path) -> None:
+    def script(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        return ModelResponse(parts=[ToolCallPart(info.output_tools[0].name, {"bad": 1})])
+
+    patch = _run_fix(refunds_repo, FunctionModel(script))
+
+    [outcome] = patch.outcomes
+    assert outcome.status == "unresolved"
+    assert outcome.detail.startswith("fixer model failed")
+
+
+def test_llm_fixer_runs_codemods_first_and_glues_unresolved(sample_git_repo: Path) -> None:
+    sdk = 'import acmepay\n\nacmepay.Charge.create(amount=1, source="tok")\n'
+    (sample_git_repo / "acme_shop" / "sdk.py").write_text(sdk, encoding="utf-8")
+    asyncio.run(_commit_all(sample_git_repo))
+    state = RunState(repo=sample_git_repo, workspace=sample_git_repo)
+    prompts: list[str] = []
+
+    async def scenario() -> Patch:
+        plan = (await _plan(state)).model_copy(update={"llm_glue": True})
+        edit = ("acme_shop/sdk.py", 'source="tok"', 'payment_method="tok"')
+        report: list[dict[str, object]] = [
+            {"file": "acme_shop/sdk.py", "line": 3, "status": "applied", "note": "renamed"}
+        ]
+        return await _fixer(_scripted([edit], report, prompts)).fix([plan], state)
+
+    patch = asyncio.run(scenario())
+
+    by_file = {(o.file, o.line): (o.status, o.by) for o in patch.outcomes}
+    assert by_file[("acme_shop/billing.py", 15)] == ("applied", "codemod")
+    assert by_file[("acme_shop/sdk.py", 3)] == ("applied", "llm")
+    assert len(patch.outcomes) == 4
+    [prompt] = prompts
+    assert "acme_shop/sdk.py:3" in prompt
+    assert "acme_shop/billing.py:15" not in prompt
+
+
+def test_llm_fixer_repair_prompt_contains_feedback_and_diff(refunds_repo: Path) -> None:
+    prompts: list[str] = []
+    edit = ("refunds.py", CALL, '    reason = "x"\n' + CALL)
+    fixer = _fixer(_scripted([edit], [_applied()], prompts))
+    state = RunState(repo=refunds_repo, workspace=refunds_repo)
+    feedback = RepairFeedback(
+        round=1,
+        failed_checks=["contract"],
+        contract_violations=["POST /v1/refunds: does not send /reason"],
+        objections=["reason is never sent"],
+        test_output=["FAILED tests/test_refunds.py::test_create_refund_posts_the_charge"],
+    )
+
+    async def scenario() -> Patch:
+        await fixer.fix([_llm_plan()], state)
+        return await fixer.repair([_llm_plan()], feedback, state)
+
+    asyncio.run(scenario())
+
+    repair = prompts[-1]
+    assert "does not send /reason" in repair
+    assert "reason is never sent" in repair
+    assert "test_create_refund_posts_the_charge" in repair
+    data = repair[repair.index("<repo-data>") :]
+    assert "diff --git a/refunds.py" in data

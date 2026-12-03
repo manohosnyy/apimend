@@ -302,3 +302,31 @@ def test_transform_violations_cover_every_new_transform() -> None:
         "does not send /reason",
         "still calls GET /v1/charges/{charge_id}",
     ]
+
+
+def test_moved_llm_site_is_checked_at_its_new_position(tmp_path: Path) -> None:
+    (tmp_path / "app.py").write_text(
+        "import requests\nreason = 'x'\nrequests.post(\n    'u',\n)\n", encoding="utf-8"
+    )
+    outcome = SiteOutcome(
+        change_id="c/1/x",
+        file="app.py",
+        line=2,
+        column=1,
+        status="applied",
+        by="llm",
+        after_line=3,
+        after_column=1,
+    )
+    sent = RecordedRequest(
+        client="requests",
+        method="POST",
+        url="u",
+        headers={},
+        body=None,
+        body_captured=True,
+        frames=[("app.py", 4)],
+    )
+    patch = Patch(diff="d", files=["app.py"], outcomes=[outcome])
+
+    assert StaticVerifier._unreached([sent], patch, tmp_path) == []  # pyright: ignore[reportPrivateUsage]

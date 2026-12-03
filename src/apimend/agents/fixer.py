@@ -4,30 +4,49 @@
 (`rename_field`, `replace_operation`, header `bump_version`); other strategies are
 left to the LLM Fixer. A site no transform can prove safe is reported `unresolved`
 and left untouched.
+
+`LLMFixer` runs the codemods first, then has a model edit the `llm_edit` plans' sites
+and the sites a `llm_glue` codemod plan left unresolved, only through the workspace
+edit tool. Its claims are checked against the files before they become outcomes.
 """
 
 from __future__ import annotations
 
+import re
 from collections import defaultdict
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
 
-from apimend.errors import ToolError
+from pydantic import BaseModel, ConfigDict, Field
+from pydantic_ai import ModelRetry, RunContext, Tool
+
+from apimend.agents.base import ModelSpec, RunBudget, load_prompt, make_agent, run_structured
+from apimend.agents.repo_tools import READ_TOOLS, repo_data, sanitize
+from apimend.config import Conventions
+from apimend.errors import AgentError, ToolError
 from apimend.log import get_logger
 from apimend.models import (
     BumpVersionSpec,
     CallSite,
+    ChangeEvent,
     MigrationPlan,
     Patch,
     RenameFieldSpec,
+    RepairFeedback,
     ReplaceOperationSpec,
     RunState,
     SiteOutcome,
     SiteStatus,
 )
 from apimend.tools import sandbox
-from apimend.tools.code_search import HTTP_CLIENTS
+from apimend.tools.code_search import HTTP_CLIENTS, locate_call
+from apimend.tools.openapi_spec import operation_excerpt
 from apimend.tools.operation_transforms import apply_bump_version, apply_replace_operation
+from apimend.tools.repo_files import RepoFiles
 from apimend.tools.transforms import SiteEdit, apply_rename_field
+from apimend.tools.workspace import Workspace, map_line
 
 _log = get_logger("apimend.agents.fixer")
 
@@ -153,3 +172,309 @@ class StaticFixer:
             return "unresolved", f"no {header} value {transform.from_version} found"
         where = ", ".join(f"{file}:{line}" for file, line in edits)
         return "applied", f"{header} now {transform.to_version} ({where})"
+
+
+# --- LLM Fixer ------------------------------------------------------------------------
+
+NOTE_CHARS = 200
+MAX_DIFF_CHARS = 20_000
+MAX_FEEDBACK_LINES = 30
+FEEDBACK_LINE_CHARS = 300
+
+
+class FixedSite(BaseModel):
+    """The model's account of one listed site."""
+
+    file: str = Field(description="The site's file, exactly as listed")
+    line: int = Field(ge=1, description="The site's line, exactly as listed (before edits)")
+    status: SiteStatus = Field(
+        description="applied: fixed; not_present: nothing to change; unresolved: not fixed"
+    )
+    note: str = Field(default="", description="One short sentence on what you did or why not")
+
+
+class FixerReport(BaseModel):
+    """One entry per listed site."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    sites: list[FixedSite] = Field(default_factory=list[FixedSite])
+
+
+@dataclass(frozen=True)
+class FixerDeps:
+    workspace: Workspace
+
+    @property
+    def files(self) -> RepoFiles:
+        return self.workspace.files
+
+
+def edit_file(ctx: RunContext[FixerDeps], path: str, old_text: str, new_text: str) -> str:
+    """Replace `old_text`, which must occur exactly once in the file, with `new_text`.
+    `path` is a file from `list_files`; copy `old_text` exactly from `read_file`
+    (without the line-number prefixes) and include enough lines to make it unique."""
+    try:
+        result = ctx.deps.workspace.replace(path, old_text, new_text)
+    except ToolError as exc:
+        raise ModelRetry(str(exc)) from None
+    return f"edited {result.path}: new text at lines {result.first_line}-{result.last_line}"
+
+
+_TOOLS: list[Tool[Any]] = [*READ_TOOLS, Tool(edit_file, takes_ctx=True)]
+
+
+def _lines(items: Sequence[str]) -> str:
+    shown = [f"- {sanitize(i, FEEDBACK_LINE_CHARS)}" for i in items[:MAX_FEEDBACK_LINES]]
+    if len(items) > MAX_FEEDBACK_LINES:
+        shown.append(f"- ... {len(items) - MAX_FEEDBACK_LINES} more")
+    return "\n".join(shown) or "- none"
+
+
+def build_fixer_prompt(
+    event: ChangeEvent | None,
+    plan: MigrationPlan,
+    sites: Sequence[CallSite],
+    excerpt: str,
+    conventions: Conventions,
+    feedback: RepairFeedback | None,
+    diff: str | None,
+) -> str:
+    transforms = "\n".join(f"- {t.model_dump_json()}" for t in plan.transforms) or "- none"
+    lines = [
+        f"Change: {plan.change_id}",
+        f"Operation: {plan.operation}",
+        f"Changed part: {plan.location}" + (f" {event.pointer}" if event else ""),
+        f"Summary: {event.summary if event else plan.reason}",
+        "Transforms:",
+        transforms,
+        f"Manifest guidance: {(event.guidance if event else None) or 'none'}",
+        "Planner steps:",
+        _lines(plan.instructions),
+        "",
+        "Sites to fix (file:line client), lines as they were before any edit:",
+        "\n".join(f"- {s.file}:{s.line} ({s.client})" for s in sites),
+        "",
+        "New API contract for this operation (parameters and request body, JSON):",
+        excerpt or "not available",
+    ]
+    if feedback is not None:
+        lines += [
+            "",
+            f"Repair round {feedback.round}: your last edit did not pass verification.",
+            f"Failed checks: {', '.join(feedback.failed_checks) or 'none'}",
+            "Contract violations:",
+            _lines(feedback.contract_violations),
+            "Reviewer objections:",
+            _lines(feedback.objections),
+        ]
+    convention_lines = [
+        f"HTTP client: {conventions.http_client or 'not set'}",
+        f"Test style: {conventions.test_style or 'not set'}",
+        *(f"Note: {n}" for n in conventions.notes),
+    ]
+    lines += ["", "<repo-data>", "Repository conventions:", repo_data("\n".join(convention_lines))]
+    if feedback is not None:
+        lines += ["", "Test failures:", repo_data(_lines(feedback.test_output))]
+    if diff:
+        cut = diff if len(diff) <= MAX_DIFF_CHARS else diff[:MAX_DIFF_CHARS] + "\n... (cut)"
+        lines += ["", "Current diff of these files:", repo_data(cut)]
+    lines += [
+        "</repo-data>",
+        "",
+        "Fix every listed site with edit_file, then report each one.",
+    ]
+    return "\n".join(lines)
+
+
+_DIFF_START = re.compile(r"(?m)^(?=diff --git )")
+
+
+def _diff_for(diff: str, files: set[str]) -> str:
+    return "".join(
+        chunk
+        for chunk in _DIFF_START.split(diff)
+        if any(chunk.startswith(f"diff --git a/{f} ") for f in files)
+    )
+
+
+Key4 = tuple[str, str, int, int]
+
+
+def _key(o: SiteOutcome | tuple[str, CallSite]) -> Key4:
+    if isinstance(o, SiteOutcome):
+        return (o.change_id, o.file, o.line, o.column)
+    change_id, site = o
+    return (change_id, site.file, site.line, site.column)
+
+
+class LLMFixer:
+    """Codemods, then model edits through `edit_file`. Satisfies `Fixer`."""
+
+    def __init__(
+        self,
+        *,
+        model: ModelSpec,
+        budget: RunBudget,
+        to_spec: Mapping[str, Any],
+        conventions: Conventions,
+    ) -> None:
+        self._static = StaticFixer()
+        self._budget = budget
+        self._to_spec = to_spec
+        self._conventions = conventions
+        self._workspaces: dict[Path, Workspace] = {}
+        self._codemod: dict[Path, list[SiteOutcome]] = {}
+        self._agent = make_agent(
+            role="fixer",
+            model=model,
+            output_type=FixerReport,
+            deps_type=FixerDeps,
+            instructions=load_prompt("fixer"),
+            tools=_TOOLS,
+        )
+
+    async def fix(self, plans: Sequence[MigrationPlan], state: RunState) -> Patch:
+        root = state.source_dir
+        codemod = [
+            o for p in plans if p.strategy == "codemod" for o in self._static.apply(p, state)
+        ]
+        self._codemod[root] = codemod
+        self._workspaces.pop(root, None)  # files may have changed under a previous one
+        return await self._llm_round(plans, state, codemod, feedback=None)
+
+    async def repair(
+        self, plans: Sequence[MigrationPlan], feedback: RepairFeedback, state: RunState
+    ) -> Patch:
+        codemod = self._codemod.get(state.source_dir, [])
+        return await self._llm_round(plans, state, codemod, feedback=feedback)
+
+    async def _llm_round(
+        self,
+        plans: Sequence[MigrationPlan],
+        state: RunState,
+        codemod: list[SiteOutcome],
+        *,
+        feedback: RepairFeedback | None,
+    ) -> Patch:
+        root = state.source_dir
+        outcomes: dict[Key4, SiteOutcome] = {_key(o): o for o in codemod}
+        full_diff = await sandbox.diff(root) if feedback is not None else ""
+        for plan in plans:
+            sites = self._llm_sites(plan, codemod)
+            if not sites:
+                continue
+            diff = _diff_for(full_diff, {s.file for s in sites}) if feedback else None
+            for outcome in await self._run(plan, sites, state, feedback, diff):
+                outcomes[_key(outcome)] = outcome
+        ordered = sorted(outcomes.values(), key=lambda o: (o.change_id, o.file, o.line, o.column))
+        files = await sandbox.changed_files(root)
+        if not files:
+            return Patch(diff="", files=[], outcomes=ordered)
+        _log.info("fixer.patched", files=len(files), sites=len(ordered))
+        return Patch(diff=await sandbox.diff(root), files=files, outcomes=ordered)
+
+    @staticmethod
+    def _llm_sites(plan: MigrationPlan, codemod: list[SiteOutcome]) -> list[CallSite]:
+        if plan.strategy == "llm_edit":
+            return list(plan.sites)
+        if plan.strategy == "codemod" and plan.llm_glue:
+            unresolved = {
+                _key(o)
+                for o in codemod
+                if o.change_id == plan.change_id and o.status == "unresolved"
+            }
+            return [s for s in plan.sites if _key((plan.change_id, s)) in unresolved]
+        return []
+
+    def _workspace(self, root: Path) -> Workspace:
+        if root not in self._workspaces:
+            self._workspaces[root] = Workspace(root)
+        return self._workspaces[root]
+
+    async def _run(
+        self,
+        plan: MigrationPlan,
+        sites: list[CallSite],
+        state: RunState,
+        feedback: RepairFeedback | None,
+        diff: str | None,
+    ) -> list[SiteOutcome]:
+        root = state.source_dir
+        workspace = self._workspace(root)
+        event = next((e for e in state.events if e.change_id == plan.change_id), None)
+        excerpt = operation_excerpt(self._to_spec, plan.operation)
+        prompt = build_fixer_prompt(event, plan, sites, excerpt, self._conventions, feedback, diff)
+        try:
+            report = await run_structured(
+                self._agent, prompt, deps=FixerDeps(workspace), budget=self._budget
+            )
+        except AgentError as exc:
+            _log.warning("fixer.llm_failed", change_id=plan.change_id, error=str(exc))
+            detail = sanitize(f"fixer model failed: {exc}", NOTE_CHARS)
+            return [_outcome(plan, s, "unresolved", detail) for s in sites]
+        return await self._check(plan, sites, report, workspace, root)
+
+    @staticmethod
+    async def _check(
+        plan: MigrationPlan,
+        sites: list[CallSite],
+        report: FixerReport,
+        workspace: Workspace,
+        root: Path,
+    ) -> list[SiteOutcome]:
+        """The model's claims, checked: an `applied` site's file must have changed and
+        must still hold the call, whose new position is recorded."""
+        claims = {(c.file, c.line): c for c in report.sites}
+        changed = set(await sandbox.changed_files(root))
+        outcomes: list[SiteOutcome] = []
+        for site in sites:
+            claim = claims.get((site.file, site.line))
+            if claim is None:
+                outcomes.append(_outcome(plan, site, "unresolved", "not reported by the fixer"))
+                continue
+            note = sanitize(claim.note, NOTE_CHARS)
+            if claim.status != "applied":
+                outcomes.append(_outcome(plan, site, claim.status, note))
+                continue
+            if site.file not in changed:
+                outcomes.append(
+                    _outcome(plan, site, "unresolved", "claimed applied but the file is unchanged")
+                )
+                continue
+            before = await sandbox.file_at_head(root, site.file)
+            workspace.files.refresh(site.file)
+            after = workspace.files.source(site.file)
+            located = (
+                locate_call(after, map_line(before.replace("\r\n", "\n"), after, site.line))
+                if before is not None
+                else None
+            )
+            if located is None:
+                outcomes.append(
+                    _outcome(plan, site, "unresolved", "call no longer found after the edit")
+                )
+                continue
+            outcomes.append(_outcome(plan, site, "applied", note, after=located))
+        return outcomes
+
+
+def _outcome(
+    plan: MigrationPlan,
+    site: CallSite,
+    status: SiteStatus,
+    detail: str,
+    *,
+    after: tuple[int, int] | None = None,
+) -> SiteOutcome:
+    return SiteOutcome(
+        change_id=plan.change_id,
+        file=site.file,
+        line=site.line,
+        column=site.column,
+        status=status,
+        detail=detail,
+        by="llm",
+        after_line=after[0] if after else None,
+        after_column=after[1] if after else None,
+    )

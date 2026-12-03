@@ -208,8 +208,11 @@ class StaticVerifier:
         for outcome in patch.outcomes:
             if outcome.status != "applied":
                 continue
-            span = site_call_span(root, outcome.file, line=outcome.line, column=outcome.column)
-            first, last = span or (outcome.line, outcome.line)
+            # An LLM edit may have moved the call: check it where it is now.
+            line = outcome.after_line or outcome.line
+            column = outcome.after_column or outcome.column
+            span = site_call_span(root, outcome.file, line=line, column=column)
+            first, last = span or (line, line)
             if not site_reached(recordings, outcome.file, first, last):
                 unreached.append(f"{outcome.file}:{outcome.line}:{outcome.column}")
         return unreached

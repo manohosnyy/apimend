@@ -9,7 +9,7 @@ import yaml
 
 from apimend.errors import ToolError
 from apimend.models import OperationRef
-from apimend.tools.openapi_spec import SpecIndex, load_spec
+from apimend.tools.openapi_spec import SpecIndex, load_spec, load_spec_document, operation_excerpt
 
 DOC: dict[str, Any] = {
     "servers": [{"url": "/api"}, {"url": "https://x.example/"}],
@@ -89,3 +89,18 @@ def test_load_spec_document_returns_the_mapping(fixtures_dir: Path) -> None:
 
     assert doc["info"]["version"] == "2026-11-01"
     assert "/v1/charges" in doc["paths"]
+
+
+def test_operation_excerpt_inlines_refs_and_truncates(fixtures_dir: Path) -> None:
+    doc = load_spec_document(fixtures_dir / "acmepay" / "openapi-2027-03-01.json")
+    refunds = OperationRef(method="POST", path="/v1/refunds")
+
+    excerpt = operation_excerpt(doc, refunds)
+    short = operation_excerpt(doc, refunds, limit=50)
+
+    assert '"reason"' in excerpt
+    assert "$ref" not in excerpt
+    assert "Acme-Version" in excerpt
+    assert len(short) == 50
+    assert short.endswith("…")
+    assert operation_excerpt(doc, OperationRef(method="GET", path="/nope")) == ""

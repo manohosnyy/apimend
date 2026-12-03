@@ -1,8 +1,9 @@
-# apimend: Design Doc (v0.7)
+# apimend: Design Doc (v0.8)
 
 *Open-source, model-agnostic agentic engine that turns API changes into verified Pull Requests. "Dependabot for APIs."*
 
 **Changelog**
+- v0.8: S5 decisions: secret guard on ASTs, LLM stages in `fix`/`run`, draft PR as the ceiling for LLM work, per-site grouping, Fixer edit scope, repair loop, codemod fallback, budget stop, `bump_version`, the Critic, fix evals (§13); layout adds `tools/workspace.py`, `tools/operation_transforms.py`, `agents/repo_tools.py`, `orchestrator/stages.py`, `orchestrator/repair.py`, `evals/fix_cases/` and the fix-eval repos.
 - v0.7: S4 decisions: agent factory, model resolution and budget, provider extras, SDK call sites, verified LLM Analyst sites, Analyst scope (§13); layout adds `tools/repo_files.py`, `evals/` (cases, repos, scoring, runner), `examples/sample-repo-wrapped/`.
 - v0.6: S3 decisions: GitHub mode (`apimend run`), action routing caps, dedup, delivery grouping, PR body safety, token handling in the Action (§13); layout adds `models/delivery.py`, `orchestrator/github_run.py`, `action/entrypoint.sh`.
 - v0.5: S2 decisions: contract recording and coverage, sandbox environment, local fix delivery, `secret_guard` rules (§13); layout adds `models/fix.py`, `tools/transforms.py`, `tools/_contract_recorder.py`, `report.py`.
@@ -121,7 +122,8 @@ apimend/
 │   ├── agents/                 # one PydanticAI Agent per role
 │   │   ├── base.py             # agent factory: per-role model, retries, budget
 │   │   ├── watcher.py  analyst.py  planner.py
-│   │   ├── fixer.py    verifier.py liaison.py
+│   │   ├── fixer.py    verifier.py liaison.py   # verifier.py also holds the Critic
+│   │   ├── repo_tools.py       # read-only tools shared by the LLM agents
 │   │   └── prompts/            # system prompts as .md files
 │   ├── tools/                  # deterministic tools — never call an LLM
 │   │   ├── openapi_diff.py     # oasdiff wrapper
@@ -133,6 +135,8 @@ apimend/
 │   │   ├── webhook_resolver.py # find handlers via event-type dispatch
 │   │   ├── sandbox.py          # git worktree + subprocess isolation
 │   │   ├── transforms.py       # deterministic manifest transforms (libcst)
+│   │   ├── operation_transforms.py # replace_operation / bump_version codemods
+│   │   ├── workspace.py        # the LLM Fixer's only write path (exact, unique replacements)
 │   │   ├── checks.py           # pytest, type checker, ruff
 │   │   ├── contract_check.py   # validate requests / webhook fixtures against OpenAPI
 │   │   ├── _contract_recorder.py # stdlib-only pytest plugin injected into the repo's tests
@@ -142,6 +146,8 @@ apimend/
 │   │   ├── interface.py        # Orchestrator + stage protocols (swap points)
 │   │   ├── pipeline.py         # explicit state machine
 │   │   ├── github_run.py       # GitHub mode: dedup → pipeline → push + PR / issue
+│   │   ├── stages.py           # which implementation runs each stage (static or LLM)
+│   │   ├── repair.py           # Verifier report → RepairFeedback for the Fixer
 │   │   └── policy.py           # action routing (§4), autonomy, adoption, budgets
 │   ├── registry/
 │   │   ├── schema.py           # migration-manifest spec (Pydantic → JSON Schema)
@@ -155,7 +161,7 @@ apimend/
 │       ├── local_store.py      # .apimend/ backend (CLI)
 │       └── rebuild.py          # reconstruct memory from PR/issue metadata
 ├── action/                     # GitHub Action (composite action.yml + entrypoint.sh)
-├── evals/                      # cases/*.yaml, repos/, scoring.py, run.py (python -m evals.run)
+├── evals/                      # cases/ + fix_cases/*.yaml, repos/, scoring.py, run.py (python -m evals.run)
 ├── examples/sample-repo/       # demo consumer repo pinned to old API shapes
 ├── examples/sample-repo-wrapped/ # S4 demo: wrapper client, URL helpers, env base URL, SDK
 └── tests/
@@ -266,7 +272,7 @@ Problem: every GitHub Action run starts on a fresh machine, but agents must reme
 | Sandbox environment | Subprocesses get an allowlisted environment (`PATH`, `HOME`, locale, temp dirs) plus explicit additions: apimend's own credentials never reach the repo's tests. `--pass-env NAME` passes a variable the user names (by name; an unset name is an error). Timeouts kill the whole process group. Not yet: a baseline run at `HEAD`, generated or gitignored files, submodules. Those fail closed as "Not verified" | §3, §7 |
 | Spec source for `fix` before S6 | `--spec` (from_version) and `--to-spec` (to_version) files, like `scan` | plan S2 |
 | Local fix delivery | The fix runs in a detached worktree of `HEAD` in a temp dir, so the user's working tree is never touched. Branch `apimend/<release-id>` is committed only when verification passes, and holds only the files the Fixer changed, staged as literal paths. The staged diff must equal the verified diff, or nothing is committed: the repo's tests ran in the same worktree and could have changed the files after verification and the secret guard. The commit is made on the worktree's detached `HEAD` and the branch created afterwards with `update-ref` (refusing an existing ref), so a failed commit leaves no branch. The repo's commit hooks and signing are skipped: hooks could change verified files, and signing agents aren't passed into the sandbox. The branch name and the to-spec are checked before any test runs. The report is written to `apimend-report.md` | §10 |
-| `secret_guard` rules | Diff-based: literal credentials on added lines; per-file env/secret names on removed vs added lines (non-literal access counts as its own name); secret config paths (old and new names, case-insensitive). Binary or malformed diffs fail closed (`uninspectable_change`). Known gaps, to close before the S5 LLM Fixer: the comparison is per line, so it misses a renamed name on the middle line of a multi-line call, through an alias (`E = os.environ`), or via `config(...)` / `settings.X`. Python files should then be compared on the AST of the before and after files | §7 rule 6 |
+| `secret_guard` rules | Diff-based: literal credentials on added lines; per-file env/secret names on removed vs added lines (non-literal access counts as its own name); secret config paths (old and new names, case-insensitive). Binary or malformed diffs fail closed (`uninspectable_change`). The per-line gaps (a renamed name on the middle line of a multi-line call, an alias, `settings.X`) are closed in S5 by the AST comparison below | §7 rule 6 |
 | Lint and types in verification | ruff / mypy / pyright run only if the repo configures them, only on changed files, and are skipped when not installed in its environment | §4 |
 | `ChangeEvent` transforms | `ChangeEvent` now carries the manifest's `transforms` (as `RenameFieldSpec`) and `guidance`. `rename_field` rewrites dict literals, `dict(...)` calls and once-bound local names passed as `json=` / `data=` / `params=`. A local name is followed only when all its uses are visible: passed to a helper, aliased, used in a method call or a nested scope, read by the old/new key, or in a lambda makes the site `unresolved` | §4, manifest spec §6 |
 | Spec source for `run` before S6 | `--spec` / `--to-spec` files (Action inputs `spec` / `to-spec`), like `fix` | plan S3 |
@@ -285,8 +291,20 @@ Problem: every GitHub Action run starts on a fresh machine, but agents must reme
 | Budget (S4) | One `RunBudget` per run from `budget.max_llm_cost_per_run`; each agent run gets the remainder as pydantic-ai's `cost_limit` plus a request limit (30). Costs come from the library's price table; a model it can't price (e.g. local) is counted as unpriced, logged once, and bounded only by the request limit. Agent errors never carry prompts or response bodies | §6, §8 |
 | Provider extras | `apimend[openai]`, `apimend[anthropic]`, `apimend[google]` (Gemini via AI Studio) and `apimend[groq]` install `pydantic-ai-slim`'s provider extras; the base install pulls no provider SDK. Google and Groq were added for their free tiers, so the evals can run on two providers at no cost | §6 |
 | Unparseable model output | Every agent's model is wrapped in `agents/base.py` so that a provider's "output could not be parsed" error (Groq's 400 `output_parse_failed`, seen with gpt-oss when it writes prose instead of calling the output tool) becomes a plain-text answer. The agent then retries it as invalid output within the usual 2 output retries. pydantic-ai recovers Groq's `tool_use_failed` the same way but not this code. Any other 4xx/5xx still fails the run. No rate-limit retries: a 429 ends the run with the static sites kept and a note | §6 |
-| SDK call sites | A change's `sdk_symbols.python` are matched deterministically through the module's imports (`import pkg [as p]`, `from pkg import A [as X]`, `from pkg.A import b`); these sites are certain (`confidence=1.0`, `found_by=static`, `url` empty). The S2 transforms only rewrite raw HTTP calls, so the Fixer marks SDK sites `unresolved` until S5 | §4, manifest spec §4.1 |
+| SDK call sites | A change's `sdk_symbols.python` are matched deterministically through the module's imports (`import pkg [as p]`, `from pkg import A [as X]`, `from pkg.A import b`); these sites are certain (`confidence=1.0`, `found_by=static`, `url` empty). The S2 codemods only rewrite raw HTTP calls, so the static Fixer marks SDK sites `unresolved`; from S5 the LLM Fixer can edit them | §4, manifest spec §4.1 |
 | LLM Analyst sites are verified | The LLM Analyst runs the static analysis first; static sites are authoritative (never removed or rescored). The model gets the change, the confirmed sites and leads (unresolved HTTP calls, lines mentioning the path prefix or API host, modules importing an HTTP library) inside a `<repo-data>` block it is told never to obey, and explores through read-only tools (`tools/repo_files.py`: only the files `code_search` scans). A claimed site is kept only if its confidence is ≥ 0.5, its file is one apimend scans, and a call starts on or spans the line (reported at the call's start, column from the source). Model text (`client`, `url`, `reasoning`) has control, format and separator characters replaced and is truncated before it is stored or printed. On a model error or an exhausted budget the static sites are kept and `ImpactReport.notes` says why | §3, §4 |
-| LLM Analyst scope in S4 | `scan` and `evals` only. `fix` and `run` keep `StaticAnalyst` until the LLM Fixer and Critic (S5), so an LLM-found site cannot reach a PR before an LLM-aware Verifier exists | plan S4, S5 |
+| LLM Analyst scope | S4: `scan` and `evals` only. S5: also `fix` and `run` when a model is configured, now that the Critic and the LLM routing caps exist (an LLM-found site is capped at a draft PR) | plan S4, S5 |
+| Secret guard on ASTs (S5) | Closes the S2 gaps before the LLM Fixer: Python files are also compared on their ASTs, before vs after (`find_python_violations`), alias-aware, so a name changed on the middle line of a multi-line call, through `E = os.environ` or via `settings.X` / `config(...)` is caught. It compares which secret names are read and in what order; bulk or dynamic store access counts as dynamic, and in a file with a dynamic read any AST change is a violation | §7 rule 6 |
+| Stages from config (S5) | `orchestrator/stages.py` `build_stages` picks each stage's implementation. A role gets an LLM agent only when a model resolves for it (§6). No fixer model: the deterministic pipeline (assisted changes are escalated to an issue). A fixer without a critic model still runs, but its edits fail the `critic` check, so they become issues. `fix --local` takes models only from `--model` / `--config`, like `scan`; `run` reads the repo's own `.apimend.yml` (it is the owner's Action) | §6, §8 |
+| Routing caps in S5 | `assisted` → at most `draft_pr` (was `issue`). Any change with an LLM-found site or an LLM-edited outcome → at most `draft_pr`. A patch with LLM edits (claimed or not: `Patch.llm_edits`) needs a passed `critic` check, else `issue` | §4, manifest spec §3 |
+| Planner (S5) | Deterministic routing first: `report_only` → report; `auto` with only deterministic transforms → codemod; otherwise LLM edit when a fixer model exists, else escalate. The model is asked only about assisted LLM-edit plans: it can escalate named sites (they go to the issue) and write up to 8 edit steps. At most 20 sites per LLM edit; the rest are escalated. A model error edits every site | §4 |
+| PR grouping (S5) | Still one PR per release (S3). The Planner "groups" by deciding per site: edit it (it goes in the PR) or escalate it (it goes in the issue) | §4 |
+| Fixer edit scope (S5) | The LLM Fixer edits existing Python files only, through `tools/workspace.py`: an exact, unique replacement that must leave the file parseable, at most 60 edits and 20,000 new characters per run, never a secret-named file. Only the sites' files and test files (never `conftest.py`) may be edited. It can't create, delete or rename files. Claims are checked: an `applied` site whose file is unchanged, or whose call no longer exists, becomes `unresolved`. A repair round's report that leaves a site out keeps the earlier round's claim, checked again the same way | §3, §7 rule 3 |
+| Critic (S5) | A separate agent reviews the diff, the change events and spec excerpts for the changed operations; its prompt builder takes only those three, so the Fixer's reasoning and notes can't reach it (a test proves it). It runs only after the static checks pass, fails closed on a diff over 40,000 characters, and a rejection without objections counts as one | §4 |
+| Repair loop (S5) | Up to `budget.max_repair_rounds` (default 3). Only `failed` tests / contract / lint / types / critic start a repair; a secret-guard failure or an `error` result ends the loop at once. The worktree keeps the last edit; the Fixer gets the failed checks, contract violations, Critic objections, test output and its own diff. Rounds are shown in the report and the PR body | §4 |
+| Codemod fallback (S5) | When the loop ends unverified (or the budget runs out) and codemod plans exist, the worktree is reset, only the codemods are re-applied and verified again. Auto changes still get their PR; the LLM changes go to the issue, with a note | §4 |
+| Budget stop (S5) | `BudgetExceededError` from any LLM stage is caught by the orchestrator, recorded in `RunState.notes` and treated as an unverified LLM attempt: the Planner falls back to static routing, the Fixer to the codemod fallback | §6, §8 |
+| `bump_version` (S5) | Implemented for `header` versioning as a repo-wide codemod on version-header literals. `path` versioning goes to the LLM. `"*"` operation targets stay unsupported until S9, so a version bump is declared per operation | manifest spec §6 |
+| Fix evals (S5) | `evals/fix_cases/*.yaml` + `evals/repos/`, pinned to the 2026-11-01 shape; the repos' tests run on the sample repo's interpreter. A case passes as `verified` only when routed to a PR with every check and the Critic passed; any PR with an unpassed verification is a bad PR (must be 0). Target: ≥ 80% verified | plan S5 |
 
 New questions go here as they arise.

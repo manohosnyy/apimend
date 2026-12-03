@@ -162,19 +162,19 @@ S0 → S1 → S2 → S3 ─────────────→ S8
 **Scope:** `agents/planner.py`, `agents/fixer.py`, `agents/verifier.py` (Critic), orchestrator repair loop.
 
 **Tasks**
-- [ ] Planner agent: choose codemod vs LLM edit vs escalate; group sites into PRs; respect `conventions`.
-- [ ] Fixer agent: edits through sandbox file tools only; updates tests; follows `migration.guidance`.
-- [ ] Critic agent: reviews the diff against the manifest and spec **without** seeing the Fixer's reasoning; returns structured objections.
-- [ ] Repair loop: Verifier fail → structured feedback → Fixer, up to `max_repair_rounds`; then downgrade to issue.
-- [ ] Transforms: `add_required_field`, `replace_operation`, `bump_version`, `manual`.
-- [ ] Budget enforcement: stop cleanly with a report when `max_llm_cost_per_run` is reached.
-- [ ] Evals v2: fix cases with expected outcomes; score = contract-valid + tests pass + Critic accept.
+- [x] Planner agent: choose codemod vs LLM edit vs escalate; group sites into PRs; respect `conventions`. *(Grouping is per site: edit it (PR) or escalate it (issue); one PR per release stays, design doc §13.)*
+- [x] Fixer agent: edits through sandbox file tools only; updates tests; follows `migration.guidance`. *(`tools/workspace.py` is its only write path; only the sites' files and test files.)*
+- [x] Critic agent: reviews the diff against the manifest and spec **without** seeing the Fixer's reasoning; returns structured objections.
+- [x] Repair loop: Verifier fail → structured feedback → Fixer, up to `max_repair_rounds`; then downgrade to issue. *(Plus a codemod-only fallback so auto changes in the same release still get their PR.)*
+- [x] Transforms: `add_required_field`, `replace_operation`, `bump_version`, `manual`. *(`replace_operation` and header `bump_version` have codemods; `add_required_field`, path `bump_version` and `manual` go to the LLM Fixer, and the contract check enforces each.)*
+- [x] Budget enforcement: stop cleanly with a report when `max_llm_cost_per_run` is reached.
+- [x] Evals v2: fix cases with expected outcomes; score = contract-valid + tests pass + Critic accept. *(`python -m evals.run --suite fix`, 5 cases.)*
 
 **Done when**
-- [ ] ≥ 80% of `assisted` eval cases end with a verified fix; the rest end as issues, never as bad PRs.
-- [ ] A test proves the Critic never receives the Fixer's reasoning.
+- [ ] ≥ 80% of `assisted` eval cases end with a verified fix; the rest end as issues, never as bad PRs. *(Not yet demonstrated, 2026-12-03: the free-tier quotas (three Groq models, Gemini) ran out before any model finished the 5 cases. `refund-desk` was verified by qwen3.8-27b (with one repair round) and gpt-oss-20b; no run produced a bad PR. See `evals/RESULTS.md`. Re-run when quotas reset or with a paid key.)*
+- [x] A test proves the Critic never receives the Fixer's reasoning. *(`tests/agents/test_critic.py::test_critic_never_receives_fixer_reasoning`.)*
 
-**Demo:** an `add_required_field` change fixed end-to-end with one visible repair round in the report.
+**Demo:** an `add_required_field` change fixed end-to-end with one visible repair round in the report. *(Scripted: `tests/test_fix_assisted.py`. Real model: qwen3.8-27b on `evals/repos/refund-desk`, see `evals/RESULTS.md`.)*
 
 ---
 

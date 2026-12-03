@@ -2,7 +2,7 @@
 
 Dependabot for APIs: an open-source, model-agnostic agentic engine that turns API changes into verified pull requests.
 
-> Status: pre-alpha (slice S4). `scan` reports call sites affected by a hand-written manifest; with a model it also finds the ones static rules miss (wrapper clients, URLs built across functions, base URLs from settings), each with a confidence and a reason, and every site the model claims is checked against the source. `fix --local` rewrites them, runs the repo's tests while checking every outgoing request against the new OpenAPI spec, and commits a local branch only if that passes. `run` does the same in GitHub mode: it opens a draft PR with the evidence, or an issue, or only a job summary, and never opens a second one for a change it already handled.
+> Status: pre-alpha (slice S5). `scan` reports call sites affected by a hand-written manifest; with a model it also finds the ones static rules miss (wrapper clients, URLs built across functions, base URLs from settings), each with a confidence and a reason, and every site the model claims is checked against the source. `fix --local` rewrites them, runs the repo's tests while checking every outgoing request against the new OpenAPI spec, and commits a local branch only if that passes. `run` does the same in GitHub mode: it opens a draft PR with the evidence, or an issue, or only a job summary, and never opens a second one for a change it already handled. With a model, `fix` and `run` also handle `assisted` changes: an LLM Planner, Fixer and Critic edit the code, a repair loop feeds failed checks back to the Fixer, and LLM work is never more than a draft PR.
 
 ```bash
 uv sync
@@ -32,7 +32,23 @@ uv run apimend scan examples/sample-repo-wrapped \
 uv run python -m evals.run --model openai:<model> --model anthropic:<model>   # see evals/README.md
 ```
 
-The LLM runs only with `--model` or `--config`: the scanned repo's own `.apimend.yml` never picks a model or a budget. `fix` and `run` stay deterministic until S5.
+The LLM runs only with `--model` or `--config`: the scanned repo's own `.apimend.yml` never picks a model or a budget.
+
+### LLM Fixer, Critic and repair loop (S5)
+
+```bash
+cp -r evals/repos/refund-desk /tmp/refund-desk && git -C /tmp/refund-desk init -q -b main \
+  && git -C /tmp/refund-desk add -A && git -C /tmp/refund-desk commit -qm init
+uv run apimend fix /tmp/refund-desk --local \
+  --manifest src/apimend/registry/providers/acmepay/acmepay-2027-03-01.yaml \
+  --spec tests/fixtures/acmepay/openapi-2026-11-01.json \
+  --to-spec tests/fixtures/acmepay/openapi-2027-03-01.json \
+  --python examples/sample-repo/.venv/bin/python \
+  --model groq:openai/gpt-oss-120b   # or --config <file> with models.fixer / models.critic
+uv run python -m evals.run --suite fix --model <model>   # see evals/README.md
+```
+
+`fix --local` takes models only from `--model` / `--config`, like `scan`; `run` (GitHub mode) reads the repository's own `.apimend.yml`, since there it is the owner's config. `--static` turns every model off.
 
 ## GitHub Action
 

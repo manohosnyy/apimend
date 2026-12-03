@@ -45,9 +45,9 @@ Target: **≥ 80% of the expected fixes verified, no bad PRs**, and every expect
 |---|---|---|
 | `refund-desk` | `refunds-reason-required` | The tests assert the exact body, so they need updating too (usually one repair round) |
 | `refund-wrapper` | `refunds-reason-required` | An httpx wrapper; the body comes from a helper. Only the LLM Analyst finds the site |
-| `charge-lookup` | `charges-retrieve-moved` | The URL is built by a helper in another module, which the Fixer may not edit |
-| `charge-lookup-async` | `charges-retrieve-moved` | `httpx.AsyncClient(base_url=...)` with a relative f-string path |
-| `charge-export` | `list-charges-paginated` | `limit=100` is over the new cap of 50; the fix pages with `starting_after` |
+| `charge-lookup` | `charges-retrieve-moved` | The URL is built by a helper in another module, which the Fixer may not edit. Only the LLM Analyst finds the site |
+| `charge-lookup-async` | `charges-retrieve-moved` | `httpx.AsyncClient(base_url=...)` with a relative f-string path. Only the LLM Analyst finds the site |
+| `charge-export` | `list-charges-paginated` | `limit=100` is over the new cap of 50; the fix pages with `starting_after`. The URL uses a module constant, so only the LLM Analyst finds the site |
 
 ```bash
 uv run python -m evals.run --suite fix --model groq:openai/gpt-oss-120b --out evals/RESULTS.md

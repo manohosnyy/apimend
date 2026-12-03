@@ -57,3 +57,32 @@ def oasdiff_entries(
 ) -> list[OasdiffChange]:
     data = json.loads((FIXTURES / "oasdiff" / name).read_text(encoding="utf-8"))
     return [OasdiffChange.model_validate(entry) for entry in data]
+
+
+BRANCH_SHA = "d" * 40
+
+
+def github_routes(changelog_html: str = "<p>`source` is replaced by `payment_method`.</p>"):
+    """An httpx handler serving AcmePay's fixture specs as if from GitHub, plus a
+    changelog page. Returns (handler, seen requests)."""
+    import httpx
+
+    seen: list[httpx.Request] = []
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        host, path = request.url.host, request.url.path
+        if host == "api.github.com" and path == "/repos/acmepay/openapi":
+            return httpx.Response(200, json={"default_branch": "main"})
+        if host == "api.github.com" and path == "/repos/acmepay/openapi/commits/main":
+            return httpx.Response(200, json={"sha": BRANCH_SHA})
+        prefix = f"/acmepay/openapi/{BRANCH_SHA}/"
+        if host == "raw.githubusercontent.com" and path.startswith(prefix):
+            file = FIXTURES / "acmepay" / path.removeprefix(prefix)
+            if file.is_file():
+                return httpx.Response(200, content=file.read_bytes())
+        if host == "docs.acmepay.example" and path == "/changelog":
+            return httpx.Response(200, text=changelog_html)
+        return httpx.Response(404)
+
+    return handle, seen

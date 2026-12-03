@@ -94,8 +94,16 @@ def _kind_problems(change: Change, kinds: KindRegistry) -> list[str]:
 
 def _target_problems(change: Change, specs: SpecPair) -> list[str]:
     """Operation targets (from- and to-spec) and field-level transform targets."""
+    # Manifest spec §9: the target exists in from_version; only replacement operations
+    # must exist in to_version (a removed operation is a valid, unfixable change).
     problems = _missing_from(change, _operations(specs.from_document))
-    problems += _missing_to(change, _operations(specs.to_document))
+    to_operations = _operations(specs.to_document)
+    problems += [
+        f"{change.id}: {t.replace_operation.to_ref} not in spec"
+        for t in change.migration.transforms
+        if isinstance(t, ReplaceOperationTransform)
+        and t.replace_operation.to_ref not in to_operations
+    ]
     location = change.target.location
     if location.startswith("response."):
         return problems

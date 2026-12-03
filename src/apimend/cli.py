@@ -1,4 +1,4 @@
-"""Command-line entry point: `apimend scan | fix`."""
+"""Command-line entry point: `apimend scan | fix | run | registry draft | registry check`."""
 
 from __future__ import annotations
 
@@ -6,6 +6,7 @@ import asyncio
 import os
 from collections.abc import Generator
 from contextlib import contextmanager
+from datetime import date
 from pathlib import Path
 from typing import Annotated
 
@@ -15,20 +16,26 @@ import typer
 from apimend import __version__
 from apimend.agents.analyst import LLMAnalyst
 from apimend.agents.base import RunBudget, build_model, resolve_model
-from apimend.config import CONFIG_FILE, ApimendConfig, find_config
+from apimend.agents.repo_tools import sanitize
+from apimend.agents.watcher import LLMWatcher
+from apimend.config import CONFIG_FILE, ApimendConfig, find_config, load_config
 from apimend.errors import ApimendError, ConfigError
 from apimend.log import configure_logging
 from apimend.models import RunState
+from apimend.orchestrator.drafting import draft_release, write_manifest
 from apimend.orchestrator.github_run import GitHubTarget, RunResult, run_github
 from apimend.orchestrator.interface import Analyst
 from apimend.orchestrator.pipeline import FixResult
 from apimend.orchestrator.pipeline import fix as run_fix
 from apimend.orchestrator.pipeline import scan as run_scan
 from apimend.orchestrator.stages import build_stages
+from apimend.registry.ci import check_registry, registry_manifests
+from apimend.registry.kinds import load_kinds
 from apimend.registry.loader import load_manifest
 from apimend.report import render_report, render_summary
 from apimend.tools.checks import find_python
 from apimend.tools.openapi_spec import SpecIndex, load_spec, load_spec_document
+from apimend.tools.sources import Fetcher, provider_source
 
 app = typer.Typer(
     name="apimend",
@@ -37,6 +44,9 @@ app = typer.Typer(
     add_completion=False,
     pretty_exceptions_enable=False,
 )
+
+registry_app = typer.Typer(no_args_is_help=True, help="Draft and check migration manifests.")
+app.add_typer(registry_app, name="registry")
 
 RepoArg = Annotated[
     Path,
@@ -523,3 +533,137 @@ def run(
         typer.echo(_run_summary(result))
         if result.budget is not None:
             typer.echo(_cost_line(result.budget))
+
+
+def _sources_transport() -> httpx.AsyncBaseTransport | None:
+    """The HTTP transport for spec and changelog fetching: the default one. Tests swap
+    in a fake."""
+    return None
+
+
+_NOTE_CHARS = 500
+
+
+@registry_app.command("draft")
+def registry_draft(
+    provider: Annotated[str, typer.Argument(help="Provider id: stripe, github or openai.")],
+    from_version: Annotated[
+        str,
+        typer.Option("--from", metavar="VERSION[@REF]", help="API version to migrate from."),
+    ],
+    to_version: Annotated[
+        str, typer.Option("--to", metavar="VERSION[@REF]", help="API version to migrate to.")
+    ],
+    out: Annotated[
+        Path, typer.Option(help="Directory to write <provider>/<release>.yaml into.")
+    ] = Path("registry-drafts"),
+    only: Annotated[
+        list[str] | None,
+        typer.Option(
+            "--only", metavar="PATH_PREFIX", help="Draft only operations under this path."
+        ),
+    ] = None,
+    changelog: Annotated[
+        list[str] | None,
+        typer.Option("--changelog", metavar="URL", help="Another https changelog page to read."),
+    ] = None,
+    published: Annotated[
+        str | None, typer.Option(metavar="YYYY-MM-DD", help="Release date (default: today).")
+    ] = None,
+    refresh: Annotated[
+        bool, typer.Option("--refresh", help="Fetch specs and changelogs again.")
+    ] = False,
+    model: Annotated[
+        str | None,
+        typer.Option(
+            "--model",
+            metavar="PROVIDER:MODEL",
+            help="Model for the Watcher (default: models.watcher or models.default).",
+        ),
+    ] = None,
+    config: Annotated[
+        Path | None,
+        typer.Option(help="Your config file for models.watcher / models.default and budget."),
+    ] = None,
+    max_cost: Annotated[
+        float | None,
+        typer.Option(
+            "--max-cost", min=0, help="LLM budget in USD (default: the config's, else 2.00)."
+        ),
+    ] = None,
+) -> None:
+    """Draft a `generated` manifest from two real spec versions and the changelog.
+
+    Without a model (--model or --config) the draft holds the oasdiff facts only.
+    """
+    with _user_errors():
+        source = provider_source(provider)
+        extra = list(changelog or [])
+        for url in extra:
+            if not url.startswith("https://") or not httpx.URL(url).host:
+                raise ConfigError(f"--changelog {url!r} must be an https URL")
+        try:
+            day = date.fromisoformat(published) if published else date.today()
+        except ValueError:
+            raise ConfigError(f"--published {published!r} must be YYYY-MM-DD") from None
+        settings = load_config(config) if config is not None else ApimendConfig()
+        chosen = resolve_model("watcher", settings, override=model)
+        kinds = load_kinds()
+        budget: RunBudget | None = None
+        watcher: LLMWatcher | None = None
+        if chosen is not None:
+            limit = settings.budget.max_llm_cost_per_run if max_cost is None else max_cost
+            budget = RunBudget(limit)
+            watcher = LLMWatcher(model=build_model(chosen), budget=budget, kinds=kinds)
+        hosts = source.changelog_hosts | {httpx.URL(url).host for url in extra}
+        fetcher = Fetcher(extra_hosts=hosts, transport=_sources_transport())
+        result = asyncio.run(
+            draft_release(
+                source,
+                from_version,
+                to_version,
+                fetcher=fetcher,
+                kinds=kinds,
+                watcher=watcher,
+                only=list(only or []),
+                extra_changelogs=extra,
+                published=day,
+                refresh=refresh,
+            )
+        )
+        path = write_manifest(result.manifest, out)
+        typer.echo(str(path))
+        for note in result.notes:
+            typer.echo(f"note: {sanitize(note, _NOTE_CHARS)}", err=True)
+        if budget is not None:
+            typer.echo(_cost_line(budget))
+
+
+@registry_app.command("check")
+def registry_check(
+    paths: Annotated[
+        list[Path] | None,
+        typer.Argument(help="Manifests to check (default: every manifest in the package)."),
+    ] = None,
+    spec_dir: Annotated[
+        Path | None,
+        typer.Option(
+            "--spec-dir",
+            file_okay=False,
+            help="Specs for unpinned manifests: <dir>/<provider>/openapi-<version>.json.",
+        ),
+    ] = None,
+    refresh: Annotated[bool, typer.Option("--refresh", help="Fetch pinned specs again.")] = False,
+) -> None:
+    """Run registry CI (manifest spec §9) on manifests; exit 1 on any problem."""
+    with _user_errors():
+        targets = list(paths or registry_manifests())
+        fetcher = Fetcher(transport=_sources_transport())
+        problems = asyncio.run(
+            check_registry(targets, fetcher=fetcher, spec_dir=spec_dir, refresh=refresh)
+        )
+        for problem in problems:
+            typer.echo(sanitize(problem, _NOTE_CHARS))
+        if problems:
+            raise typer.Exit(code=1)
+        typer.echo(f"{_plural(len(targets), 'manifest')} OK")

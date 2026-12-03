@@ -23,7 +23,7 @@ git show apimend/acmepay-2026-11-01         # the verified fix; details in apime
 ### LLM Analyst (S4)
 
 ```bash
-uv sync --extra openai          # or --extra anthropic; the base install has no provider SDK
+uv sync --extra openai          # or anthropic, google, groq; the base install has no provider SDK
 export OPENAI_API_KEY=...
 uv run apimend scan examples/sample-repo-wrapped \
   --manifest src/apimend/registry/providers/acmepay/acmepay-2026-11-01.yaml \

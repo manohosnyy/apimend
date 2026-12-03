@@ -12,8 +12,14 @@ Targets: **recall ≥ 95%** and **precision ≥ 90%**.
 export OPENAI_API_KEY=...  ANTHROPIC_API_KEY=...
 uv run python -m evals.run --model openai:<model> --model anthropic:<model> --out evals/RESULTS.md
 uv run python -m evals.run --model test        # offline harness check (finds no LLM sites)
+
+# free tiers (no card): Google AI Studio and Groq
+export GOOGLE_API_KEY=...  GROQ_API_KEY=...
+uv run python -m evals.run --model google:<flash-model-id> --model groq:openai/gpt-oss-120b
 uv run python -m evals.run --model <m> --case self-client
 ```
+
+Free tiers report no price, so the table shows those runs as unpriced and `--max-cost` can't bound them; each case is still capped at 30 model requests. Groq's free tier allows about 200k tokens a day per model: if a full run hits it, run one `--case` at a time. Free-tier prompts may be used by the provider, so use them only on the demo repos.
 
 Exit code: 0 when every model meets both targets, 1 otherwise, 2 for a setup error. `--max-cost` (USD, default 2.00) is the budget per model.
 

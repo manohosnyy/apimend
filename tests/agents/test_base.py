@@ -59,10 +59,29 @@ def test_build_model_unknown_provider_is_a_config_error() -> None:
         build_model("nope:x")
 
 
-def test_build_model_without_api_key_is_a_config_error(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
-    with pytest.raises(ConfigError, match="OPENAI_API_KEY"):
-        build_model("openai:gpt-5.2")
+@pytest.mark.parametrize(
+    ("model", "env"),
+    [
+        ("openai:gpt-5.2", "OPENAI_API_KEY"),
+        ("anthropic:claude-x", "ANTHROPIC_API_KEY"),
+        ("google:gemini-flash", "GOOGLE_API_KEY"),
+        ("groq:openai/gpt-oss-120b", "GROQ_API_KEY"),
+    ],
+)
+def test_build_model_without_api_key_is_a_config_error(
+    monkeypatch: pytest.MonkeyPatch, model: str, env: str
+) -> None:
+    """Every provider extra apimend ships is installed in dev and names its key."""
+    for name in (
+        "OPENAI_API_KEY",
+        "ANTHROPIC_API_KEY",
+        "GOOGLE_API_KEY",
+        "GEMINI_API_KEY",
+        "GROQ_API_KEY",
+    ):
+        monkeypatch.delenv(name, raising=False)
+    with pytest.raises(ConfigError, match=env):
+        build_model(model)
 
 
 def test_make_agent_sets_name_and_retries() -> None:

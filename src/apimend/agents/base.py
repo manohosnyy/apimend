@@ -12,7 +12,7 @@ import warnings
 from collections.abc import Sequence
 from decimal import Decimal
 from importlib import resources
-from typing import TypeVar
+from typing import TypeVar, cast
 
 from pydantic_ai import (
     Agent,
@@ -24,7 +24,10 @@ from pydantic_ai import (
     UsageLimitExceeded,
     UserError,
 )
-from pydantic_ai.models import Model, infer_model
+from pydantic_ai.messages import ModelMessage, ModelResponse, TextPart
+from pydantic_ai.models import Model, ModelRequestParameters, infer_model
+from pydantic_ai.models.wrapper import WrapperModel
+from pydantic_ai.settings import ModelSettings
 from pydantic_ai.usage import RunUsage, UsageLimits
 
 from apimend.config import ApimendConfig, ModelRole
@@ -73,6 +76,48 @@ def build_model(spec: ModelSpec) -> Model:
         raise ConfigError(f"model {spec}: {exc}") from exc
 
 
+def _unparsed_output(exc: ModelHTTPError) -> str | None:
+    """The model's text when a provider rejected it as unparseable output, else None.
+
+    Groq answers 400 `output_parse_failed` when a model (e.g. gpt-oss) writes prose
+    instead of calling the output tool. pydantic-ai recovers Groq's `tool_use_failed`
+    this way but not this code, so the run would end on a model's formatting slip.
+    """
+    body = exc.body
+    if exc.status_code != 400 or not isinstance(body, dict):
+        return None
+    error = cast("dict[str, object]", body).get("error")
+    if not isinstance(error, dict):
+        return None
+    fields = cast("dict[str, object]", error)
+    text = fields.get("failed_generation")
+    if fields.get("code") != "output_parse_failed" or not isinstance(text, str):
+        return None
+    return text
+
+
+class _OutputRecoveringModel(WrapperModel):
+    """Turns a provider's "unparseable output" error into a plain-text answer, which the
+    agent treats as invalid output and retries within OUTPUT_RETRIES."""
+
+    async def request(
+        self,
+        messages: list[ModelMessage],
+        model_settings: ModelSettings | None,
+        model_request_parameters: ModelRequestParameters,
+    ) -> ModelResponse:
+        try:
+            return await self.wrapped.request(messages, model_settings, model_request_parameters)
+        except ModelHTTPError as exc:
+            text = _unparsed_output(exc)
+            if text is None:
+                raise
+            _log.warning("model.output_unparsed", model=exc.model_name)
+            return ModelResponse(
+                parts=[TextPart(content=text)], model_name=exc.model_name, finish_reason="error"
+            )
+
+
 def load_prompt(name: str) -> str:
     """The system prompt `agents/prompts/<name>.md`."""
     if not _PROMPT_NAME.match(name):
@@ -93,7 +138,7 @@ def make_agent(
 ) -> Agent[DepsT, OutputT]:
     """An agent whose output is validated against `output_type`, retried on failure."""
     return Agent(
-        build_model(model),
+        _OutputRecoveringModel(build_model(model)),
         output_type=output_type,
         deps_type=deps_type,
         instructions=instructions,

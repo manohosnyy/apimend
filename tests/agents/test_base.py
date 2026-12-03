@@ -5,7 +5,7 @@ from decimal import Decimal
 
 import pytest
 from pydantic import BaseModel
-from pydantic_ai import ModelHTTPError, Tool
+from pydantic_ai import Agent, ModelHTTPError, Tool
 from pydantic_ai.messages import ModelMessage, ModelResponse, TextPart, ToolCallPart
 from pydantic_ai.models.function import AgentInfo, FunctionModel
 from pydantic_ai.models.test import TestModel
@@ -213,3 +213,69 @@ def test_plain_text_answer_is_retried_not_accepted() -> None:
     )
     with pytest.raises(AgentError):
         asyncio.run(run_structured(agent, "q", deps=None, budget=RunBudget(1)))
+
+
+def _parse_failed(text: str = "I think it is five") -> ModelHTTPError:
+    """Groq's 400 when a model answers in prose instead of calling the output tool."""
+    return ModelHTTPError(
+        status_code=400,
+        model_name="m",
+        body={
+            "error": {
+                "message": "Parsing failed. The model generated output that could not be parsed.",
+                "type": "invalid_request_error",
+                "code": "output_parse_failed",
+                "failed_generation": text,
+            }
+        },
+    )
+
+
+def _failing_first(errors: list[ModelHTTPError]) -> tuple[FunctionModel, list[int]]:
+    """Raises `errors` in order, then answers; also counts requests."""
+    pending = list(errors)
+    calls = [0]
+
+    def script(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        calls[0] += 1
+        if pending:
+            raise pending.pop(0)
+        return _output(info, {"value": 5})
+
+    return FunctionModel(script), calls
+
+
+def _agent_for(model: FunctionModel) -> Agent[None, Answer]:
+    return make_agent(
+        role="analyst", model=model, output_type=Answer, deps_type=type(None), instructions="a"
+    )
+
+
+def test_output_parse_failure_is_retried_as_invalid_output() -> None:
+    model, calls = _failing_first([_parse_failed()])
+
+    result = asyncio.run(run_structured(_agent_for(model), "q", deps=None, budget=RunBudget(1)))
+
+    assert result == Answer(value=5)
+    assert calls[0] == 2
+
+
+def test_repeated_output_parse_failures_use_up_output_retries() -> None:
+    model, calls = _failing_first([_parse_failed()] * 10)
+
+    with pytest.raises(AgentError, match="no valid structured output"):
+        asyncio.run(run_structured(_agent_for(model), "q", deps=None, budget=RunBudget(1)))
+    assert calls[0] == 1 + OUTPUT_RETRIES
+
+
+def test_other_bad_requests_are_not_retried() -> None:
+    other = ModelHTTPError(
+        status_code=400,
+        model_name="m",
+        body={"error": {"type": "invalid_request_error", "code": "context_length_exceeded"}},
+    )
+    model, calls = _failing_first([other])
+
+    with pytest.raises(AgentError, match="HTTP 400"):
+        asyncio.run(run_structured(_agent_for(model), "q", deps=None, budget=RunBudget(1)))
+    assert calls[0] == 1

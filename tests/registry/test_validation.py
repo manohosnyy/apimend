@@ -238,3 +238,82 @@ def test_removed_target_need_not_exist_in_to_spec(manifest: Manifest, specs: Spe
     )
 
     assert _problems(changed, pair) == []
+
+
+WEBHOOK_ID = "acmepay/2026-11-01/webhook-charge-source-renamed"
+
+
+def _webhook_change(
+    manifest: Manifest,
+    *,
+    event: str = "charge.succeeded",
+    to: str = "/payment_method",
+    **extra: Any,
+) -> Manifest:
+    data = manifest.changes[0].model_dump(mode="json", by_alias=True, exclude_none=True)
+    data.update(
+        id=WEBHOOK_ID,
+        kind="webhook-payload-changed",
+        target={
+            "type": "webhook",
+            "event": event,
+            "location": "payload",
+            "pointer": "/data/object/source",
+        },
+        fixability="auto",
+        evidence=["https://docs.acmepay.example/changelog#2026-11-01"],
+        migration={
+            "transforms": [
+                {"payload_shape_change": {"pointer": "/data/object", "from": "/source", "to": to}}
+            ]
+        },
+    )
+    data.update(extra)
+    return manifest.model_copy(update={"changes": [Change.model_validate(data)]})
+
+
+def test_acmepay_webhook_change_passes(manifest: Manifest, specs: SpecPair) -> None:
+    assert _problems(_webhook_change(manifest), specs) == []
+
+
+def test_webhook_target_must_exist(manifest: Manifest, specs: SpecPair) -> None:
+    problems = _problems(_webhook_change(manifest, event="charge.exploded"), specs)
+
+    assert problems == [f"{WEBHOOK_ID}: webhook charge.exploded not in spec"]
+
+
+def test_payload_shape_change_fields_are_checked(manifest: Manifest, specs: SpecPair) -> None:
+    problems = _problems(_webhook_change(manifest, to="/payment_methodx"), specs)
+
+    assert problems == [
+        f"{WEBHOOK_ID}: payload_shape_change.to /data/object/payment_methodx is not a payload "
+        "field of webhook charge.succeeded in the to_version spec"
+    ]
+
+
+def test_payload_shape_change_from_is_checked(manifest: Manifest, specs: SpecPair) -> None:
+    changed = _webhook_change(manifest)
+    data = changed.changes[0].model_dump(mode="json", by_alias=True)
+    data["migration"]["transforms"][0]["payload_shape_change"]["from"] = "/sourcex"
+    changed = changed.model_copy(update={"changes": [Change.model_validate(data)]})
+
+    assert _problems(changed, specs) == [
+        f"{WEBHOOK_ID}: payload_shape_change.from /data/object/sourcex is not a payload "
+        "field of webhook charge.succeeded in the from_version spec"
+    ]
+
+
+def test_webhook_without_webhooks_object_needs_evidence_and_assisted(
+    manifest: Manifest, specs: SpecPair
+) -> None:
+    from_doc = {k: v for k, v in specs.from_document.items() if k != "webhooks"}
+    to_doc = {k: v for k, v in specs.to_document.items() if k != "webhooks"}
+    bare = SpecPair(from_document=from_doc, to_document=to_doc)
+
+    problems = _problems(_webhook_change(manifest, evidence=[]), bare)
+
+    assert problems == [
+        f"{WEBHOOK_ID}: the spec has no webhooks object: webhook changes need evidence",
+        f"{WEBHOOK_ID}: the spec has no webhooks object: fixability is capped at assisted",
+    ]
+    assert _problems(_webhook_change(manifest, fixability="assisted"), bare) == []

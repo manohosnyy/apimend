@@ -21,6 +21,7 @@ from apimend.models import (
 )
 from apimend.orchestrator.pipeline import Pipeline, check_fix_inputs, scan
 from apimend.registry.loader import load_manifest
+from apimend.registry.schema import Change, Manifest
 from apimend.tools.openapi_spec import SpecIndex, load_spec, load_spec_document
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -257,3 +258,55 @@ def test_check_fix_inputs_keeps_present_targets() -> None:
     to_spec = load_spec_document(ROOT / "tests/fixtures/acmepay/openapi-2026-11-01.json")
 
     assert check_fix_inputs(manifest, from_spec, to_spec) == manifest
+
+
+def _webhook_manifest() -> Manifest:
+    manifest = load_manifest(MANIFEST)
+    data = manifest.changes[0].model_dump(mode="json", by_alias=True, exclude_none=True)
+    data.update(
+        id="acmepay/2026-11-01/webhook-charge-source-renamed",
+        kind="webhook-payload-changed",
+        target={
+            "type": "webhook",
+            "event": "charge.succeeded",
+            "location": "payload",
+            "pointer": "/data/object/source",
+        },
+        fixability="auto",
+        migration={
+            "transforms": [
+                {
+                    "payload_shape_change": {
+                        "pointer": "/data/object",
+                        "from": "/source",
+                        "to": "/payment_method",
+                    }
+                }
+            ]
+        },
+    )
+    return manifest.model_copy(update={"changes": [Change.model_validate(data)]})
+
+
+def test_check_fix_inputs_caps_webhook_without_contract() -> None:
+    manifest = _webhook_manifest()
+    from_spec = load_spec(ROOT / "tests/fixtures/acmepay/openapi-2026-05-01.json")
+    to_spec = load_spec_document(ROOT / "tests/fixtures/acmepay/openapi-2026-11-01.json")
+
+    assert check_fix_inputs(manifest, from_spec, to_spec) == manifest
+    del to_spec["webhooks"]
+
+    (change,) = check_fix_inputs(manifest, from_spec, to_spec).changes
+    assert change.fixability == "assisted"
+    assert change.target == manifest.changes[0].target
+
+
+def test_preflight_refuses_unknown_webhook(tmp_path: Path) -> None:
+    manifest = _webhook_manifest()
+    data = manifest.changes[0].model_dump(mode="json", by_alias=True, exclude_none=True)
+    data["target"]["event"] = "charge.exploded"
+    manifest = manifest.model_copy(update={"changes": [Change.model_validate(data)]})
+    spec = load_spec(ROOT / "tests/fixtures/acmepay/openapi-2026-05-01.json")
+
+    with pytest.raises(ManifestError, match=r"webhook charge\.exploded not in spec"):
+        asyncio.run(scan(tmp_path, manifest, spec))

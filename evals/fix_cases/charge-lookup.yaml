@@ -1,0 +1,7 @@
+# requests.get with the URL built by a helper in another module.
+repo: evals/repos/charge-lookup
+manifest: src/apimend/registry/providers/acmepay/acmepay-2027-03-01.yaml
+spec: tests/fixtures/acmepay/openapi-2026-11-01.json
+to_spec: tests/fixtures/acmepay/openapi-2027-03-01.json
+expect:
+  acmepay/2027-03-01/charges-retrieve-moved: verified

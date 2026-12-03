@@ -1,0 +1,7 @@
+# An httpx wrapper client; the body is built in a helper (the LLM Analyst must find the site).
+repo: evals/repos/refund-wrapper
+manifest: src/apimend/registry/providers/acmepay/acmepay-2027-03-01.yaml
+spec: tests/fixtures/acmepay/openapi-2026-11-01.json
+to_spec: tests/fixtures/acmepay/openapi-2027-03-01.json
+expect:
+  acmepay/2027-03-01/refunds-reason-required: verified

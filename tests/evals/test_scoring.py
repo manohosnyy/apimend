@@ -56,3 +56,80 @@ def test_scores_are_micro_averaged() -> None:
     )
     assert total == Score(expected=10, found=3, true_positives=3)
     assert total.recall == 0.3
+
+
+# --- fix suite ---------------------------------------------------------------------------
+
+from evals.fix_cases import FixCase  # noqa: E402
+from evals.scoring import FIX_TARGET, FixScore, score_fix_case  # noqa: E402
+
+from apimend.models import CheckResult, Decision, VerificationReport  # noqa: E402
+
+A, B = "x/1/a", "x/1/b"
+
+
+def _fix_case(expect: dict[str, str]) -> FixCase:
+    p = Path(".")
+    return FixCase.model_validate(
+        {"name": "f", "repo": p, "manifest": p, "spec": p, "to_spec": p, "expect": expect}
+    )
+
+
+def _report(*, passed: bool, critic: str | None = "passed") -> VerificationReport:
+    names = ("secret_guard", "tests", "contract")
+    checks = [
+        CheckResult(name=n, status="passed" if passed else "failed", summary="") for n in names
+    ]
+    if critic is not None:
+        checks.append(CheckResult(name="critic", status=critic, summary=""))  # type: ignore[arg-type]
+    return VerificationReport(checks=checks)
+
+
+def _decide(**actions: str) -> list[Decision]:
+    ids = {"a": A, "b": B}
+    return [Decision(change_id=ids[k], action=v, reasons=["r"]) for k, v in actions.items()]  # type: ignore[arg-type]
+
+
+def test_fix_scoring_counts_a_verified_pr() -> None:
+    score = score_fix_case(_fix_case({A: "verified"}), _decide(a="draft_pr"), _report(passed=True))
+
+    assert score == FixScore(expected_verified=1, verified=1, expected_issue=0, issues=0, bad_prs=0)
+    assert score.passes
+
+
+def test_fix_scoring_needs_a_passed_critic() -> None:
+    report = _report(passed=True, critic=None)
+
+    score = score_fix_case(_fix_case({A: "verified"}), _decide(a="draft_pr"), report)
+
+    assert score.verified == 0
+    assert not score.passes
+
+
+def test_fix_scoring_counts_bad_prs() -> None:
+    score = score_fix_case(
+        _fix_case({A: "verified"}), _decide(a="pr", b="draft_pr"), _report(passed=False)
+    )
+
+    assert (score.verified, score.bad_prs) == (0, 2)
+    assert not score.passes
+
+
+def test_fix_scoring_expected_issue() -> None:
+    case = _fix_case({A: "verified", B: "issue"})
+
+    good = score_fix_case(case, _decide(a="pr", b="issue"), _report(passed=True))
+    missed = score_fix_case(case, _decide(a="pr", b="skip"), _report(passed=True))
+
+    assert good.passes
+    assert (missed.issues, missed.passes) == (0, False)
+
+
+def test_fix_scores_add_up_against_the_target() -> None:
+    hit = FixScore(expected_verified=4, verified=4, expected_issue=0, issues=0, bad_prs=0)
+    miss = FixScore(expected_verified=1, verified=0, expected_issue=0, issues=0, bad_prs=0)
+
+    total = hit + miss
+
+    assert total.verified_rate == 0.8 >= FIX_TARGET
+    assert total.passes

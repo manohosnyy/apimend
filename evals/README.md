@@ -30,3 +30,31 @@ Exit code: 0 when every model meets both targets, 1 otherwise, 2 for a setup err
 3. `uv run pytest tests/evals` checks that every expected line is where a call starts and that static analysis reports nothing outside the expected set.
 
 Never loosen the expected sites or the scoring to make a model pass; fix the prompt or the tools instead.
+
+## Fix (S5)
+
+Each case in `fix_cases/*.yaml` names a consumer repo, a manifest, both specs (`spec` is the `from_version` one, `to_spec` the new one), an optional `python` for the repo's tests (default: the sample repo's `.venv`) and the outcome each change should get: `verified` or `issue`. The runner fixes each case on a temporary git copy of its repo with every LLM role on the model (Analyst, Planner, Fixer, Critic, plus the repair loop), routes the result with autonomy `pr`, and scores it:
+
+- **verified**: routed to a (draft) PR, every check passed, and the Critic accepted.
+- **issue**: routed to an issue.
+- **bad PR**: any change routed to a PR whose verification did not pass. This must stay 0.
+
+Target: **≥ 80% of the expected fixes verified, no bad PRs**, and every expected issue an issue.
+
+| Case | Change | What makes it hard |
+|---|---|---|
+| `refund-desk` | `refunds-reason-required` | The tests assert the exact body, so they need updating too (usually one repair round) |
+| `refund-wrapper` | `refunds-reason-required` | An httpx wrapper; the body comes from a helper. Only the LLM Analyst finds the site |
+| `charge-lookup` | `charges-retrieve-moved` | The URL is built by a helper in another module, which the Fixer may not edit |
+| `charge-lookup-async` | `charges-retrieve-moved` | `httpx.AsyncClient(base_url=...)` with a relative f-string path |
+| `charge-export` | `list-charges-paginated` | `limit=100` is over the new cap of 50; the fix pages with `starting_after` |
+
+```bash
+uv run python -m evals.run --suite fix --model groq:openai/gpt-oss-120b --out evals/RESULTS.md
+uv run python -m evals.run --suite fix --model test     # offline harness check (verifies nothing)
+uv run python -m evals.run --suite fix --model <m> --case refund-desk
+```
+
+`--max-cost` is shared by all the cases of one model. Needs `uv sync --directory examples/sample-repo` (the repos' tests run on that interpreter).
+
+`uv run pytest tests/evals` checks that every fix case's repo passes its own tests on the old API shape and fails the new spec's contract until it is fixed.

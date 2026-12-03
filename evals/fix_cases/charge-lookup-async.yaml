@@ -1,0 +1,7 @@
+# httpx.AsyncClient with base_url from settings and a relative f-string path.
+repo: evals/repos/charge-lookup-async
+manifest: src/apimend/registry/providers/acmepay/acmepay-2027-03-01.yaml
+spec: tests/fixtures/acmepay/openapi-2026-11-01.json
+to_spec: tests/fixtures/acmepay/openapi-2027-03-01.json
+expect:
+  acmepay/2027-03-01/charges-retrieve-moved: verified

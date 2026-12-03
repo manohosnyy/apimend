@@ -29,7 +29,7 @@ from apimend.agents.base import (
 from apimend.agents.repo_tools import READ_TOOLS, repo_data, sanitize
 from apimend.errors import AgentError, BudgetExceededError
 from apimend.log import get_logger
-from apimend.models import CallSite, ChangeEvent, ImpactReport, RunState
+from apimend.models import CallSite, ChangeEvent, ImpactReport, OperationRef, RunState
 from apimend.tools.code_search import (
     HttpCall,
     SdkCall,
@@ -291,7 +291,8 @@ class LLMAnalyst:
 
     def _leads(self, files: RepoFiles, event: ChangeEvent) -> tuple[list[Mention], list[Mention]]:
         needles: list[str] = []
-        prefix = _path_prefix(event.operation.path)
+        operation = event.operation
+        prefix = _path_prefix(operation.path) if isinstance(operation, OperationRef) else None
         if prefix:
             needles.append(prefix)
         needles += [h for s in self._spec.servers if (h := urlsplit(s).hostname)]

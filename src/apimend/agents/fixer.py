@@ -129,13 +129,18 @@ class StaticFixer:
         positions = [(s.line, s.column) for s in sites]
         apply: Callable[[], list[SiteEdit]]
         if isinstance(transform, RenameFieldSpec):
+            location = plan.location
+            if location == "payload" or location == "header":
+                # A webhook location is not an operation location; webhooks use codemods only.
+                reason = f"`rename_field` does not apply to webhook location {location}"
+                return [((file, s.line, s.column), "unresolved", reason) for s in sites]
 
             def apply() -> list[SiteEdit]:
                 return apply_rename_field(
                     state.source_dir,
                     file,
                     sites=positions,
-                    location=plan.location,
+                    location=location,
                     from_pointer=transform.from_pointer,
                     to_pointer=transform.to_pointer,
                 )

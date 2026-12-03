@@ -8,7 +8,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from apimend.models.change import OperationRef
 
-CheckName = Literal["secret_guard", "tests", "contract", "lint", "types", "critic"]
+CheckName = Literal["secret_guard", "tests", "contract", "lint", "types", "critic", "webhooks"]
 CheckStatus = Literal["passed", "failed", "skipped", "error"]
 
 

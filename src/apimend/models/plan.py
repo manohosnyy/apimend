@@ -6,7 +6,7 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from apimend.models.change import Location, OperationRef, TransformSpec
+from apimend.models.change import TargetLocation, TargetRef, TransformSpec
 from apimend.models.impact import CallSite
 
 # codemod: deterministic transforms; llm_edit: the LLM Fixer edits; escalate: a human
@@ -19,8 +19,8 @@ class MigrationPlan(BaseModel):
 
     change_id: str
     strategy: FixStrategy
-    operation: OperationRef
-    location: Location
+    operation: TargetRef
+    location: TargetLocation
     transforms: list[TransformSpec] = Field(default_factory=list[TransformSpec])
     sites: list[CallSite] = Field(default_factory=list[CallSite])  # to edit
     escalated: list[CallSite] = Field(default_factory=list[CallSite])  # left to a human

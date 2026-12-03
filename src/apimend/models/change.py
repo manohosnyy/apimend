@@ -42,6 +42,25 @@ class OperationRef(BaseModel):
         return hash((self.method, self.path))
 
 
+class WebhookRef(BaseModel):
+    """A provider webhook event, e.g. `charge.succeeded` (OpenAPI `webhooks.<event>.post`)."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    event: str = Field(min_length=1, pattern=r"^\S+$")
+
+    def __str__(self) -> str:
+        return f"webhook {self.event}"
+
+    def __hash__(self) -> int:
+        return hash(("webhook", self.event))
+
+
+TargetRef = OperationRef | WebhookRef
+WebhookLocation = Literal["payload", "header"]
+TargetLocation = Location | WebhookLocation
+
+
 class RenameFieldSpec(BaseModel):
     """`rename_field` (manifest spec §6): the payload key at `from_pointer` becomes `to_pointer`."""
 
@@ -86,6 +105,26 @@ class BumpVersionSpec(BaseModel):
     to_version: str
 
 
+class PayloadShapeChangeSpec(BaseModel):
+    """`payload_shape_change`: inside the webhook payload at `pointer`, the key at
+    `from_pointer` becomes `to_pointer`."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    transform: Literal["payload_shape_change"]
+    pointer: str
+    from_pointer: str
+    to_pointer: str
+
+    @property
+    def old_path(self) -> str:
+        return self.pointer + self.from_pointer
+
+    @property
+    def new_path(self) -> str:
+        return self.pointer + self.to_pointer
+
+
 class ManualSpec(BaseModel):
     """`manual`: no transform expresses the change; `guidance` says what to do."""
 
@@ -96,13 +135,20 @@ class ManualSpec(BaseModel):
 
 
 TransformSpec = Annotated[
-    RenameFieldSpec | AddRequiredFieldSpec | ReplaceOperationSpec | BumpVersionSpec | ManualSpec,
+    RenameFieldSpec
+    | AddRequiredFieldSpec
+    | ReplaceOperationSpec
+    | BumpVersionSpec
+    | PayloadShapeChangeSpec
+    | ManualSpec,
     Field(discriminator="transform"),
 ]
 # Transforms a codemod can apply without a model (manifest spec §6).
 DETERMINISTIC_TRANSFORMS: frozenset[str] = frozenset(
     {"rename_field", "replace_operation", "bump_version"}
 )
+# Transforms a codemod can apply to a webhook handler without a model.
+WEBHOOK_CODEMODS: frozenset[str] = frozenset({"payload_shape_change"})
 
 
 class ChangeEvent(BaseModel):
@@ -118,8 +164,8 @@ class ChangeEvent(BaseModel):
     kind: str
     category: Category
     severity: Severity
-    operation: OperationRef
-    location: Location
+    operation: TargetRef
+    location: TargetLocation
     pointer: str
     sdk_symbols: list[str] = Field(default_factory=list[str])  # Python SDK callables
     fixability: Fixability

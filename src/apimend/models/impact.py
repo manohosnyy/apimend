@@ -6,7 +6,7 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from apimend.models.change import OperationRef
+from apimend.models.change import TargetRef
 
 
 class CallSite(BaseModel):
@@ -18,7 +18,7 @@ class CallSite(BaseModel):
     line: int = Field(ge=1)
     column: int = Field(ge=1)
     client: str  # e.g. "requests", "httpx.AsyncClient", "acmepay.Charge.create" (SDK)
-    operation: OperationRef
+    operation: TargetRef
     url: str | None = None  # resolved URL template ("{}" per interpolation); None if unknown
     confidence: float = Field(default=1.0, ge=0.0, le=1.0)
     found_by: Literal["static", "llm"] = "static"

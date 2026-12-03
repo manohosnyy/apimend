@@ -34,6 +34,7 @@ from apimend.models import (
     ReplaceOperationSpec,
     RunState,
     VerificationReport,
+    WebhookRef,
 )
 from apimend.tools.checks import TEST_TIMEOUT, run_lint, run_typecheck
 from apimend.tools.contract_check import (
@@ -67,11 +68,14 @@ def required_operations(plans: Sequence[MigrationPlan], patch: Patch) -> set[Ope
     applied = {o.change_id for o in patch.outcomes if o.status == "applied"}
     required: set[OperationRef] = set()
     for plan in plans:
+        operation = plan.operation
+        if isinstance(operation, WebhookRef):
+            continue
         if plan.strategy == "codemod" or (
             plan.strategy == "llm_edit" and plan.change_id in applied
         ):
             moved = [t for t in plan.transforms if isinstance(t, ReplaceOperationSpec)]
-            required |= {t.to_operation for t in moved} or {plan.operation}
+            required |= {t.to_operation for t in moved} or {operation}
     return required
 
 
@@ -87,15 +91,19 @@ def transform_violations(
     the old version header still sent."""
     found: list[ContractViolation] = []
     for plan in plans:
-        if plan.strategy not in _EDITED:
+        operation = plan.operation
+        if plan.strategy not in _EDITED or not isinstance(operation, OperationRef):
+            continue
+        location = plan.location
+        if location == "payload" or location == "header":
             continue
         for t in plan.transforms:
             if isinstance(t, RenameFieldSpec):
                 found += find_stale_fields(
                     recordings,
                     to_spec,
-                    operation=plan.operation,
-                    location=plan.location,
+                    operation=operation,
+                    location=location,
                     pointer=t.from_pointer,
                     replacement=t.to_pointer,
                 )
@@ -103,8 +111,8 @@ def transform_violations(
                 found += find_missing_fields(
                     recordings,
                     to_spec,
-                    operation=plan.operation,
-                    location=plan.location,
+                    operation=operation,
+                    location=location,
                     pointer=t.pointer,
                 )
             elif isinstance(t, ReplaceOperationSpec) and from_spec is not None:
@@ -118,7 +126,7 @@ def transform_violations(
                 found += find_stale_header(
                     recordings,
                     to_spec,
-                    operation=plan.operation,
+                    operation=operation,
                     header=t.header,
                     from_value=t.from_version,
                 )

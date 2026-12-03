@@ -23,6 +23,7 @@ from apimend.models import (
     SiteOutcome,
     TransformSpec,
     VerificationReport,
+    WebhookRef,
 )
 from apimend.registry.loader import load_manifest
 from apimend.tools.contract_check import RecordedRequest
@@ -330,3 +331,26 @@ def test_moved_llm_site_is_checked_at_its_new_position(tmp_path: Path) -> None:
     patch = Patch(diff="d", files=["app.py"], outcomes=[outcome])
 
     assert StaticVerifier._unreached([sent], patch, tmp_path) == []  # pyright: ignore[reportPrivateUsage]
+
+
+def test_required_operations_ignore_webhook_plans() -> None:
+    plan = MigrationPlan.model_validate(
+        {
+            "change_id": "c/1/hook",
+            "strategy": "codemod",
+            "operation": WebhookRef(event="charge.succeeded").model_dump(),
+            "location": "payload",
+            "transforms": [
+                {
+                    "transform": "payload_shape_change",
+                    "pointer": "/data/object",
+                    "from_pointer": "/source",
+                    "to_pointer": "/payment_method",
+                }
+            ],
+            "reason": "t",
+        }
+    )
+    patch = Patch(diff="d", files=["a.py"], outcomes=[_applied("c/1/hook")])
+
+    assert required_operations([plan], patch) == set()

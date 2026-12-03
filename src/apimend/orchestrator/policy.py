@@ -41,8 +41,15 @@ def _trust_cap(event: ChangeEvent) -> tuple[Action, str]:
 
 
 def _llm_cap(event: ChangeEvent, patch: Patch | None, llm_found: bool) -> tuple[Action, str]:
+    """A release has one PR, so any LLM edit in the patch makes every change in it a
+    draft, even one whose own sites only a codemod touched."""
     outcomes = patch.outcomes if patch else []
-    if llm_found or any(o.by == "llm" and o.change_id == event.change_id for o in outcomes):
+    llm_edited = patch is not None and patch.llm_edits
+    if (
+        llm_found
+        or llm_edited
+        or any(o.by == "llm" and o.change_id == event.change_id for o in outcomes)
+    ):
         return "draft_pr", "LLM-assisted change: reviewed as a draft PR"
     return "pr", "no LLM involvement"
 

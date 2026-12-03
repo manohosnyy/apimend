@@ -249,3 +249,20 @@ def test_unclaimed_llm_edits_without_critic_are_an_issue() -> None:
     )
 
     assert decision.action == "issue"
+
+
+def test_unclaimed_llm_edits_cap_every_change_of_the_patch_at_draft_pr() -> None:
+    """Review I1: the patch is shared by the release's PR, so an LLM edit another
+    change's site claims nothing for still makes this codemod change a draft."""
+    patch = _patch("applied").model_copy(update={"llm_edits": True})
+
+    decision = route(
+        _event(),
+        call_sites=1,
+        patch=patch,
+        verification=_with_critic("passed"),
+        autonomy="pr",
+    )
+
+    assert decision.action == "draft_pr"
+    assert "LLM-assisted change: reviewed as a draft PR" in decision.reasons

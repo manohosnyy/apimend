@@ -219,6 +219,8 @@ def _body_fields(
     if not isinstance(properties, Mapping):
         return
     for name, child in cast(Mapping[Any, Any], properties).items():
+        if budget[0] <= 0:
+            return
         if not isinstance(name, str):
             continue
         pointer = f"{prefix}/{name.replace('~', '~0').replace('/', '~1')}"

@@ -1,22 +1,65 @@
-"""Cross-checks between a manifest and the OpenAPI spec it points into."""
+"""Registry CI (manifest spec §9): every check a manifest must pass beyond its schema.
+
+Checks return problem lines (`"<change id>: <problem>"`) and never stop at the first,
+so `apimend registry check` can report a whole manifest at once.
+"""
 
 from __future__ import annotations
 
-from collections.abc import Collection
+from collections.abc import Collection, Mapping
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
 
-from apimend.models import OperationRef
-from apimend.registry.schema import Manifest, ReplaceOperationTransform
+from apimend.models import Fixability, OperationRef
+from apimend.registry.kinds import KindRegistry
+from apimend.registry.schema import (
+    AddRequiredFieldTransform,
+    Change,
+    Manifest,
+    RenameFieldTransform,
+    ReplaceOperationTransform,
+)
+from apimend.tools.openapi_spec import SpecIndex, normalize_pointer, request_fields
+
+FIXABILITY_RANK: Mapping[Fixability, int] = {"report_only": 0, "assisted": 1, "auto": 2}
+
+
+@dataclass(frozen=True)
+class SpecPair:
+    """The parsed from_version and to_version specs a manifest's targets point into."""
+
+    from_document: Mapping[str, Any]
+    to_document: Mapping[str, Any]
+
+
+def _missing_from(change: Change, operations: Collection[OperationRef]) -> list[str]:
+    if change.target.ref in operations:
+        return []
+    return [f"{change.id}: {change.target.ref} not in spec"]
+
+
+def _missing_to(change: Change, operations: Collection[OperationRef]) -> list[str]:
+    replacements = [
+        t.replace_operation
+        for t in change.migration.transforms
+        if isinstance(t, ReplaceOperationTransform)
+    ]
+    moved = any(r.from_ref == change.target.ref for r in replacements)
+    missing: list[str] = []
+    if change.target.ref not in operations and not moved:
+        missing.append(f"{change.id}: {change.target.ref} not in spec")
+    missing += [
+        f"{change.id}: {r.to_ref} not in spec" for r in replacements if r.to_ref not in operations
+    ]
+    return missing
 
 
 def missing_operation_targets(
     manifest: Manifest, operations: Collection[OperationRef]
 ) -> list[str]:
     """One message per change whose target operation is not among `operations`."""
-    return [
-        f"{change.id}: {change.target.ref} not in spec"
-        for change in manifest.changes
-        if change.target.ref not in operations
-    ]
+    return [line for change in manifest.changes for line in _missing_from(change, operations)]
 
 
 def missing_to_version_targets(
@@ -25,19 +68,111 @@ def missing_to_version_targets(
     """Like `missing_operation_targets`, for the to_version spec's `operations`: a change
     whose `replace_operation` moves its target away may lose it, but every replacement
     operation must exist."""
-    missing: list[str] = []
+    return [line for change in manifest.changes for line in _missing_to(change, operations)]
+
+
+def _kind_problems(change: Change, kinds: KindRegistry) -> list[str]:
+    if not kinds.is_known(change.kind):
+        return [f"{change.id}: unknown kind {change.kind!r}"]
+    kind = kinds.registry_kind(change.kind)
+    if kind is None:
+        return []  # oasdiff kinds carry no fixability limit
+    if kind.max_fixability is None:
+        if change.category != "feature" or change.adoption is None:
+            return [
+                f"{change.id}: {change.kind} is adoption-only: "
+                "it needs category feature and an adoption block"
+            ]
+        return []
+    if FIXABILITY_RANK[change.fixability] > FIXABILITY_RANK[kind.max_fixability]:
+        return [
+            f"{change.id}: fixability {change.fixability} is above the maximum "
+            f"{kind.max_fixability} for kind {change.kind}"
+        ]
+    return []
+
+
+def _target_problems(change: Change, specs: SpecPair) -> list[str]:
+    """Operation targets (from- and to-spec) and field-level transform targets."""
+    problems = _missing_from(change, _operations(specs.from_document))
+    problems += _missing_to(change, _operations(specs.to_document))
+    location = change.target.location
+    if location.startswith("response."):
+        return problems
+    op = change.target.ref
+    from_fields = request_fields(specs.from_document, op, location)
+    to_fields = request_fields(specs.to_document, op, location)
+
+    def check(label: str, pointer: str, fields: frozenset[str] | None, which: str) -> None:
+        if fields is not None and normalize_pointer(pointer, location) not in fields:
+            problems.append(
+                f"{change.id}: {label} {pointer} is not a {location} field of {op} "
+                f"in the {which} spec"
+            )
+
+    for transform in change.migration.transforms:
+        if isinstance(transform, RenameFieldTransform):
+            check("rename_field.from", transform.rename_field.from_, from_fields, "from_version")
+            check("rename_field.to", transform.rename_field.to, to_fields, "to_version")
+        elif isinstance(transform, AddRequiredFieldTransform):
+            pointer = transform.add_required_field.pointer
+            check("add_required_field.pointer", pointer, to_fields, "to_version")
+    return problems
+
+
+def _operations(document: Mapping[str, Any]) -> frozenset[OperationRef]:
+    return SpecIndex.from_document(document).operations
+
+
+def change_problems(
+    change: Change,
+    manifest: Manifest,
+    *,
+    kinds: KindRegistry,
+    specs: SpecPair | None,
+    known_change_ids: Collection[str],
+) -> list[str]:
+    """Every problem with one change of `manifest`, each `"<change id>: <problem>"`.
+    Spec checks are skipped when `specs` is None."""
+    problems = _kind_problems(change, kinds)
+    replaces = change.adoption.replaces if change.adoption else None
+    own_ids = {c.id for c in manifest.changes}
+    if replaces and replaces not in own_ids and replaces not in known_change_ids:
+        problems.append(f"{change.id}: adoption.replaces {replaces!r} is not a known change id")
+    if manifest.release.provenance == "generated" and not change.evidence:
+        problems.append(f"{change.id}: generated changes need at least one evidence URL")
+    if change.target.location.startswith("response."):
+        for transform in change.migration.transforms:
+            if isinstance(transform, RenameFieldTransform | AddRequiredFieldTransform):
+                name = next(iter(type(transform).model_fields))
+                problems.append(f"{change.id}: {name} cannot apply to {change.target.location}")
+    if specs is not None:
+        problems += _target_problems(change, specs)
+    return problems
+
+
+def validate_manifest(
+    manifest: Manifest,
+    *,
+    kinds: KindRegistry,
+    specs: SpecPair | None,
+    known_change_ids: Collection[str],
+) -> list[str]:
+    """Every problem in `manifest` (spec checks skipped when `specs` is None; the caller
+    reports a missing spec)."""
+    problems: list[str] = []
     for change in manifest.changes:
-        replacements = [
-            t.replace_operation
-            for t in change.migration.transforms
-            if isinstance(t, ReplaceOperationTransform)
-        ]
-        moved = any(r.from_ref == change.target.ref for r in replacements)
-        if change.target.ref not in operations and not moved:
-            missing.append(f"{change.id}: {change.target.ref} not in spec")
-        missing += [
-            f"{change.id}: {r.to_ref} not in spec"
-            for r in replacements
-            if r.to_ref not in operations
-        ]
-    return missing
+        problems += change_problems(
+            change, manifest, kinds=kinds, specs=specs, known_change_ids=known_change_ids
+        )
+    return problems
+
+
+def layout_problems(path: Path, manifest: Manifest) -> list[str]:
+    """A manifest lives at `<provider id>/<release id>.yaml`."""
+    problems: list[str] = []
+    if path.stem != manifest.release.id:
+        problems.append(f"{path}: file name must be {manifest.release.id}{path.suffix}")
+    if path.parent.name != manifest.provider.id:
+        problems.append(f"{path}: must be in a directory named {manifest.provider.id}")
+    return problems

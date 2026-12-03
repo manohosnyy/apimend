@@ -282,3 +282,23 @@ def test_ref_cycle_terminates() -> None:
 )
 def test_normalize_pointer(pointer: str, location: Location, expected: str) -> None:
     assert normalize_pointer(pointer, location) == expected
+
+
+def test_field_walk_is_capped_by_the_node_budget() -> None:
+    wide = {f"f{i}": {"type": "string"} for i in range(6_000)}
+    doc: dict[str, Any] = {
+        "paths": {
+            "/w": {
+                "post": {
+                    "requestBody": {
+                        "content": {"application/json": {"schema": {"properties": wide}}}
+                    }
+                }
+            }
+        }
+    }
+
+    fields = request_fields(doc, _op("POST", "/w"), "request.body")
+
+    assert fields is not None
+    assert len(fields) <= 5_000

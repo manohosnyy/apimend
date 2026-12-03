@@ -322,13 +322,10 @@ def build_critic_prompt(
             excerpts.get(event.change_id) or "not available",
             "",
         ]
-    cut = (
-        diff if len(diff) <= MAX_CRITIC_DIFF_CHARS else diff[:MAX_CRITIC_DIFF_CHARS] + "\n... (cut)"
-    )
     lines += [
         "<repo-data>",
         "The diff to review:",
-        repo_data(cut),
+        repo_data(diff),
         "</repo-data>",
         "",
         "Review the diff against these changes. Accept only if nothing blocks it.",
@@ -354,6 +351,10 @@ class LLMCritic:
     async def review(
         self, diff: str, events: Sequence[ChangeEvent], root: Path
     ) -> tuple[CheckResult, list[CriticObjection]]:
+        if len(diff) > MAX_CRITIC_DIFF_CHARS:
+            # Never pass a diff the Critic saw only part of.
+            summary = "diff too large for review"
+            return CheckResult(name="critic", status="failed", summary=summary), []
         excerpts = {e.change_id: operation_excerpt(self._to_spec, e.operation) for e in events}
         prompt = build_critic_prompt(diff, events, excerpts)
         try:

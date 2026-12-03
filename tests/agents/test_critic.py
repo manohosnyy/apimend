@@ -288,3 +288,16 @@ def test_critic_never_receives_fixer_reasoning(refunds_repo: Path) -> None:
         "events",
         "excerpts",
     ]
+
+
+def test_critic_fails_closed_on_a_diff_too_large_to_review() -> None:
+    def never(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        raise AssertionError("an oversized diff must not be sent for review")
+
+    big = _llm_patch().model_copy(update={"diff": "+x\n" * 30_000})
+
+    report = _verify(_passed(), _critic(FunctionModel(never)), big)
+
+    critic = report.check("critic")
+    assert critic is not None
+    assert (critic.status, critic.summary) == ("failed", "diff too large for review")

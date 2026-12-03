@@ -8,7 +8,7 @@ import pytest
 from pydantic_ai.messages import (
     ModelMessage,
     ModelResponse,
-    RetryPromptPart,
+    RetryFeedbackPart,
     ToolCallPart,
     ToolReturnPart,
     UserPromptPart,
@@ -391,7 +391,7 @@ def test_llm_fixer_may_edit_only_site_files_and_tests(refunds_repo: Path) -> Non
             str(p.content)
             for m in messages[-1:]
             for p in m.parts
-            if isinstance(p, ToolReturnPart | RetryPromptPart)
+            if isinstance(p, ToolReturnPart | RetryFeedbackPart)
         )
         done = sum(isinstance(m, ModelResponse) for m in messages)
         if done < len(edits):

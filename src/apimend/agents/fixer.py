@@ -376,12 +376,19 @@ class LLMFixer:
         root = state.source_dir
         outcomes: dict[Key4, SiteOutcome] = {_key(o): o for o in codemod}
         full_diff = await sandbox.diff(root) if feedback is not None else ""
+        # A repair round often reports only what it changed: earlier claims stand
+        # unless the model revises them, and are checked again like new ones.
+        earlier = (
+            {_key(o): o for o in state.patch.outcomes if o.by == "llm"}
+            if feedback is not None and state.patch is not None
+            else {}
+        )
         for plan in plans:
             sites = self._llm_sites(plan, codemod)
             if not sites:
                 continue
             diff = _diff_for(full_diff, {s.file for s in sites}) if feedback else None
-            for outcome in await self._run(plan, sites, state, feedback, diff):
+            for outcome in await self._run(plan, sites, state, feedback, diff, earlier):
                 outcomes[_key(outcome)] = outcome
         ordered = sorted(outcomes.values(), key=lambda o: (o.change_id, o.file, o.line, o.column))
         workspace = self._workspaces.get(root)
@@ -419,6 +426,7 @@ class LLMFixer:
         state: RunState,
         feedback: RepairFeedback | None,
         diff: str | None,
+        earlier: Mapping[Key4, SiteOutcome],
     ) -> list[SiteOutcome]:
         root = state.source_dir
         workspace = self._workspace(root)
@@ -436,7 +444,7 @@ class LLMFixer:
             _log.warning("fixer.llm_failed", change_id=plan.change_id, error=str(exc))
             detail = sanitize(f"fixer model failed: {exc}", NOTE_CHARS)
             return [_outcome(plan, s, "unresolved", detail) for s in sites]
-        return await self._check(plan, sites, report, workspace, root)
+        return await self._check(plan, sites, report, workspace, root, earlier)
 
     @staticmethod
     async def _check(
@@ -445,14 +453,21 @@ class LLMFixer:
         report: FixerReport,
         workspace: Workspace,
         root: Path,
+        earlier: Mapping[Key4, SiteOutcome],
     ) -> list[SiteOutcome]:
         """The model's claims, checked: an `applied` site's file must have changed and
-        must still hold the call, whose new position is recorded."""
+        must still hold the call, whose new position is recorded. A site this round's
+        report leaves out keeps an earlier round's `applied` / `not_present` claim."""
         claims = {(c.file, c.line): c for c in report.sites}
         changed = set(await sandbox.changed_files(root))
         outcomes: list[SiteOutcome] = []
         for site in sites:
             claim = claims.get((site.file, site.line))
+            prior = earlier.get(_key((plan.change_id, site)))
+            if claim is None and prior is not None and prior.status != "unresolved":
+                claim = FixedSite(
+                    file=site.file, line=site.line, status=prior.status, note=prior.detail
+                )
             if claim is None:
                 outcomes.append(_outcome(plan, site, "unresolved", "not reported by the fixer"))
                 continue

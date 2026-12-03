@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import shutil
+from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
@@ -416,3 +417,73 @@ def test_llm_fixer_patch_records_that_the_model_edited(refunds_repo: Path) -> No
 
     assert patch.llm_edits
     assert {o.status for o in patch.outcomes} == {"unresolved"}
+
+
+def test_repair_keeps_an_earlier_applied_claim_the_model_did_not_repeat(
+    refunds_repo: Path,
+) -> None:
+    """A repair round often reports only what it changed this round: a site fixed in an
+    earlier round keeps its claim, checked again against the current files."""
+    edits = [
+        ("refunds.py", '{"charge": charge_id}', '{"charge": charge_id, "reason": "x"}'),
+        ("tests/test_refunds.py", '{"charge": "ch_1"}', '{"charge": "ch_1", "reason": "x"}'),
+    ]
+    silent: list[dict[str, object]] = []  # the repair round reports nothing
+    rounds = iter([([edits[0]], [_applied()]), ([edits[1]], silent)])
+    fixer = _fixer(_rounds(rounds))
+    state = RunState(repo=refunds_repo, workspace=refunds_repo)
+    feedback = RepairFeedback(round=1, failed_checks=["tests"])
+
+    async def scenario() -> Patch:
+        first = await fixer.fix([_llm_plan()], state)
+        return await fixer.repair(
+            [_llm_plan()], feedback, state.model_copy(update={"patch": first})
+        )
+
+    patch = asyncio.run(scenario())
+
+    [outcome] = patch.outcomes
+    assert (outcome.status, outcome.detail) == ("applied", "added reason")
+    assert outcome.after_line == 7
+
+
+def test_repair_drops_an_earlier_claim_whose_call_is_gone(refunds_repo: Path) -> None:
+    gone = CALL + '        json={"charge": charge_id},\n        timeout=10,\n    )\n'
+    edits = [
+        ("refunds.py", '{"charge": charge_id}', '{"charge": charge_id, "reason": "x"}'),
+        ("refunds.py", gone.replace("charge_id}", 'charge_id, "reason": "x"}'), "    pass\n"),
+    ]
+    silent: list[dict[str, object]] = []  # the repair round reports nothing
+    rounds = iter([([edits[0]], [_applied()]), ([edits[1]], silent)])
+    fixer = _fixer(_rounds(rounds))
+    state = RunState(repo=refunds_repo, workspace=refunds_repo)
+
+    async def scenario() -> Patch:
+        first = await fixer.fix([_llm_plan()], state)
+        feedback = RepairFeedback(round=1, failed_checks=["tests"])
+        return await fixer.repair(
+            [_llm_plan()], feedback, state.model_copy(update={"patch": first})
+        )
+
+    [outcome] = asyncio.run(scenario()).outcomes
+    assert (outcome.status, outcome.detail) == ("unresolved", "call no longer found after the edit")
+
+
+def _rounds(
+    rounds: Iterator[tuple[list[tuple[str, str, str]], list[dict[str, object]]]],
+) -> FunctionModel:
+    """One agent run per item: make its edits, then return its report."""
+    current: list[tuple[list[tuple[str, str, str]], list[dict[str, object]]]] = []
+
+    def script(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        done = sum(isinstance(m, ModelResponse) for m in messages)
+        if done == 0:
+            current[:] = [next(rounds)]
+        edits, report = current[0]
+        if done < len(edits):
+            path, old, new = edits[done]
+            args = {"path": path, "old_text": old, "new_text": new}
+            return ModelResponse(parts=[ToolCallPart("edit_file", args)])
+        return ModelResponse(parts=[ToolCallPart(info.output_tools[0].name, {"sites": report})])
+
+    return FunctionModel(script)

@@ -530,3 +530,42 @@ def test_ast_guard_dynamic_file_fails_closed_on_any_ast_change() -> None:
     after = before.replace("n=1)\n", "n=2)\n")
 
     assert len(find_python_violations("app.py", before, after)) == 1
+
+
+# --- review C1: stores, helpers and constants whose names don't look secret ------------
+
+
+@pytest.mark.parametrize(
+    ("before", "after"),
+    [
+        ('key = config("STRIPE_KEY")\n', 'key = config("STRIPE_LIVE_KEY")\n'),
+        ("key = settings.STRIPE_KEY\n", "key = settings.STRIPE_LIVE_KEY\n"),
+        ("key = settings.ACME_SK\n", "key = settings.ACME_LIVE_SK\n"),
+        ("auth = settings.ACME_AUTH\n", "auth = settings.ACME_AUTH_PROD\n"),
+        ('key = get_secret("ACME_TEST_KEY")\n', 'key = get_secret("ACME_LIVE_KEY")\n'),
+        (
+            'from acme.keys import ACME_KEY\nh = f"Bearer {ACME_KEY}"\n',
+            'from acme.keys import ACME_KEY, ACME_LIVE_KEY\nh = f"Bearer {ACME_LIVE_KEY}"\n',
+        ),
+    ],
+)
+def test_python_guard_blocks_swapped_keys_whose_names_do_not_look_secret(
+    before: str, after: str
+) -> None:
+    [violation] = find_python_violations("app.py", before, after)
+
+    assert violation.rule == "secret_reference_changed"
+
+
+def test_python_guard_allows_unrelated_edits_next_to_store_reads() -> None:
+    before = 'key = config("STRIPE_KEY")\nr = requests.request("GET", f"{API}/v1/charges")\n'
+    after = 'key = config("STRIPE_KEY")\nr = requests.request("GET", f"{API}/v2/charges")\n'
+
+    assert find_python_violations("app.py", before, after) == []
+
+
+def test_python_guard_allows_a_renamed_url_setting_read_by_name() -> None:
+    before = 'url = config("BASE_URL")\n'
+    after = 'url = config("API_URL")\n'
+
+    assert find_python_violations("app.py", before, after) == []

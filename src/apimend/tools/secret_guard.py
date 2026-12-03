@@ -353,6 +353,12 @@ def ensure_safe(diff: str) -> None:
 
 _SECRET_STORES = re.compile(r"(?i)^(settings|config|conf|secrets|vault|env)$")
 _SECRET_NAME = re.compile(r"(?i)(api_?key|secret|password|passwd|token|credential|private_?key)")
+# Names that don't look secret still often are: `config("STRIPE_KEY")`, `ACME_SK`.
+_UPPER_SNAKE = re.compile(r"[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+")
+_CREDENTIAL_PARTS = frozenset(
+    {"KEY", "KEYS", "SK", "PK", "SECRET", "SECRETS", "TOKEN", "TOKENS", "PASSWORD", "PASSWD",
+     "PWD", "AUTH", "CREDENTIAL", "CREDENTIALS", "APIKEY", "PAT", "BEARER"}
+)  # fmt: skip
 _ENV_OBJECTS = frozenset({"environ", "environb"})
 _ENV_GETTERS = frozenset({"getenv", "getenvb"})
 _ENV_OBJECT_METHODS = frozenset({"get", "setdefault", "pop"})
@@ -360,6 +366,13 @@ _NON_LITERAL_STORE = "<non-literal settings access>"
 _BULK_STORE_ACCESS = frozenset(
     {"items", "values", "keys", "copy", "dict", "model_dump", "to_dict", "as_dict", "get"}
 )
+
+
+def _credential_like(name: str) -> bool:
+    """Secret-named (`api_key`, `token`), or with a credential part (`STRIPE_KEY`,
+    `ACME_SK`, `ACME_AUTH`). `BASE_URL` is not: migrations change URLs."""
+    parts = set(re.split(r"[_\W]+", name.upper()))
+    return _SECRET_NAME.search(name) is not None or bool(_CREDENTIAL_PARTS & parts)
 
 
 def _last_name(node: ast.expr) -> str | None:
@@ -443,7 +456,9 @@ def _assignments(tree: ast.Module) -> list[tuple[str, ast.expr]]:
 
 class _SecretReferences:
     """Secret references in one module, in source order: environment accesses (by name,
-    or `_NON_LITERAL`) and secret-named keys read from a settings-like store."""
+    or `_NON_LITERAL`), credential-like keys read from a settings-like store, UPPER_SNAKE
+    credential-like string arguments of any call (`get_secret("ACME_KEY")`) and reads of
+    credential-like UPPER_SNAKE names (`ACME_SK`)."""
 
     def __init__(self, tree: ast.Module) -> None:
         self._found: list[tuple[int, int, str, str]] = []
@@ -577,7 +592,7 @@ class _SecretReferences:
             text = self._constants.get(key.id)
         if text is None and key is not None:
             self._add(node, _NON_LITERAL_STORE)
-        elif text is not None and _SECRET_NAME.search(text):
+        elif text is not None and _credential_like(text):
             self._add(node, form.format(store=_last_name(base) or "?", key=text))
 
     def _collect(self, tree: ast.Module) -> None:
@@ -595,8 +610,25 @@ class _SecretReferences:
                 self._store(node, node.value, node.slice, "{store}[{key}]")
             elif isinstance(node, ast.Attribute):
                 self._store(node, node.value, node.attr, "{store}.{key}")
+            if (
+                isinstance(node, ast.Name)
+                and isinstance(node.ctx, ast.Load)
+                and _UPPER_SNAKE.fullmatch(node.id)
+                and _credential_like(node.id)
+            ):
+                # `f"Bearer {ACME_KEY}"` -> `{ACME_LIVE_KEY}`: a swapped key constant.
+                self._add(node, f"constant {node.id}")
             if not isinstance(node, ast.Call):
                 continue
+            for value in [*node.args, *(k.value for k in node.keywords)]:
+                literal = _string(value)
+                if (
+                    literal is not None
+                    and _UPPER_SNAKE.fullmatch(literal)
+                    and _credential_like(literal)
+                ):
+                    # `get_secret("ACME_TEST_KEY")`: a helper reading a named secret.
+                    self._add(value, f"argument {literal}")
             if isinstance(node.func, ast.Name) and node.func.id == "getattr" and node.args:
                 key = node.args[1] if len(node.args) > 1 else None
                 self._store(node, node.args[0], key, "{store}.{key}")

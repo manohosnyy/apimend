@@ -263,7 +263,8 @@ def _noted(state: RunState, note: str) -> RunState:
 
 
 def _llm_edited(patch: Patch) -> bool:
-    return any(o.by == "llm" and o.status == "applied" for o in patch.outcomes)
+    """Whether the patch holds LLM work, claimed or not."""
+    return patch.llm_edits or any(o.by == "llm" and o.status == "applied" for o in patch.outcomes)
 
 
 async def _codemod_only(state: RunState, previous: Patch | None, reason: str) -> Patch:

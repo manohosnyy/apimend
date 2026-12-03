@@ -124,9 +124,10 @@ def _llm_outcome(change_id: str) -> SiteOutcome:
 class FakeFixer:
     """Codemods for real, then an 'LLM edit' (a comment) on the LLM plans."""
 
-    def __init__(self, *, fail_fix: bool = False) -> None:
+    def __init__(self, *, fail_fix: bool = False, claim: bool = True) -> None:
         self.repairs: list[RepairFeedback] = []
         self.fail_fix = fail_fix
+        self.claim = claim  # False: edits, but reports the site unresolved
 
     async def fix(self, plans: Sequence[MigrationPlan], state: RunState) -> Patch:
         if self.fail_fix:
@@ -148,9 +149,13 @@ class FakeFixer:
             if plan.strategy == "llm_edit":
                 path = root / "refunds.py"
                 path.write_text(path.read_text(encoding="utf-8") + "# llm\n", encoding="utf-8")
-                outcomes.append(_llm_outcome(plan.change_id))
+                outcome = _llm_outcome(plan.change_id)
+                if not self.claim:
+                    outcome = outcome.model_copy(update={"status": "unresolved"})
+                outcomes.append(outcome)
         files = await sandbox.changed_files(root)
-        return Patch(diff=await sandbox.diff(root), files=files, outcomes=outcomes)
+        llm = any(p.strategy == "llm_edit" for p in plans)
+        return Patch(diff=await sandbox.diff(root), files=files, outcomes=outcomes, llm_edits=llm)
 
 
 class ScriptedVerifier:
@@ -162,7 +167,7 @@ class ScriptedVerifier:
     async def verify(self, patch: Patch, state: RunState) -> VerificationReport:
         self.seen.append(patch)
         if self.llm_fails:
-            return _report(not any(o.by == "llm" and o.status == "applied" for o in patch.outcomes))
+            return _report(not patch.llm_edits)
         return _report(self.passes.pop(0))
 
 
@@ -308,3 +313,18 @@ def test_budget_exhaustion_during_planning_escalates_remaining_assisted_changes(
     assert planner.calls == 1
     assert [p.strategy for p in state.plans] == ["escalate", "escalate"]
     assert "LLM budget used up during planning; LLM work stopped" in state.notes
+
+
+def test_fallback_also_drops_llm_edits_the_fixer_did_not_claim(tmp_path: Path) -> None:
+    """Review I2: the model edited but reported its site unresolved; verification
+    fails, so the codemod-only fallback must still run."""
+    repo = _repo(tmp_path)
+
+    state = _run(repo, FakeFixer(claim=False), ScriptedVerifier(llm_fails=True), AUTO, ASSISTED)
+
+    assert state.verification is not None
+    assert state.verification.passed
+    assert state.patch is not None
+    assert not state.patch.llm_edits
+    assert "# llm" not in (repo / "refunds.py").read_text(encoding="utf-8")
+    assert "LLM edits dropped; codemod changes verified on their own" in state.notes

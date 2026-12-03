@@ -5,7 +5,7 @@ from decimal import Decimal
 
 import pytest
 from pydantic import BaseModel
-from pydantic_ai import Agent, ModelHTTPError, Tool
+from pydantic_ai import Agent, ModelHTTPError, ModelRetry, Tool
 from pydantic_ai.messages import ModelMessage, ModelResponse, TextPart, ToolCallPart
 from pydantic_ai.models.function import AgentInfo, FunctionModel
 from pydantic_ai.models.test import TestModel
@@ -14,6 +14,7 @@ from structlog.testing import capture_logs
 
 from apimend.agents.base import (
     OUTPUT_RETRIES,
+    TOOL_RETRIES,
     RunBudget,
     build_model,
     make_agent,
@@ -180,6 +181,32 @@ def test_request_limit_is_an_agent_error() -> None:
     )
     with pytest.raises(AgentError, match="request limit"):
         asyncio.run(run_structured(agent, "q", deps=None, budget=RunBudget(1), request_limit=3))
+
+
+def test_a_tool_that_keeps_failing_is_named_in_the_error() -> None:
+    """Found on the charge-lookup eval: an edit refused three times in a row was
+    reported as "no valid structured output", hiding the cause."""
+
+    def edit_file() -> str:
+        """Edit."""
+        raise ModelRetry("outside what this change may edit")
+
+    def call(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        return ModelResponse(parts=[ToolCallPart("edit_file", {})])
+
+    agent = make_agent(
+        role="fixer",
+        model=FunctionModel(call),
+        output_type=Answer,
+        deps_type=type(None),
+        instructions="answer",
+        tools=[Tool(edit_file, takes_ctx=False)],
+    )
+    with pytest.raises(AgentError) as info:
+        asyncio.run(run_structured(agent, "q", deps=None, budget=RunBudget(1)))
+    assert str(info.value) == (
+        f"apimend-fixer: tool edit_file failed {TOOL_RETRIES + 1} times in a row"
+    )
 
 
 def test_model_http_error_message_has_no_body() -> None:

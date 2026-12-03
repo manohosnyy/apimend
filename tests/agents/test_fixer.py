@@ -270,6 +270,28 @@ def test_llm_fixer_applies_edit_and_maps_outcome_line(refunds_repo: Path) -> Non
     assert patch.files == ["refunds.py"]
 
 
+def test_llm_fixer_follows_a_call_when_its_def_is_reflowed(refunds_repo: Path) -> None:
+    """The edit replaces the def and the call as one block; the call is still found."""
+    old = (
+        "def create_refund(charge_id: str) -> dict:\n"
+        + CALL
+        + ('        json={"charge": charge_id},\n        timeout=10,\n    )\n')
+    )
+    new = (
+        "def create_refund(\n"
+        "    charge_id: str,\n"
+        '    reason: str = "requested_by_customer",\n'
+        ") -> dict:\n"
+        '    response = requests.post(f"{API}/v1/refunds", json={"charge": charge_id}, '
+        "timeout=10)\n"
+    )
+    patch = _run_fix(refunds_repo, _scripted([("refunds.py", old, new)], [_applied()], []))
+
+    [outcome] = patch.outcomes
+    assert (outcome.status, outcome.detail) == ("applied", "added reason")
+    assert (outcome.after_line, outcome.after_column) == (10, 16)
+
+
 def test_llm_fixer_downgrades_claim_without_change(refunds_repo: Path) -> None:
     patch = _run_fix(refunds_repo, _scripted([], [_applied()], []))
 

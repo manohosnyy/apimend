@@ -41,12 +41,12 @@ from apimend.models import (
     SiteStatus,
 )
 from apimend.tools import sandbox
-from apimend.tools.code_search import HTTP_CLIENTS, locate_call
+from apimend.tools.code_search import HTTP_CLIENTS
 from apimend.tools.openapi_spec import operation_excerpt
 from apimend.tools.operation_transforms import apply_bump_version, apply_replace_operation
 from apimend.tools.repo_files import RepoFiles
 from apimend.tools.transforms import SiteEdit, apply_rename_field
-from apimend.tools.workspace import Workspace, map_line
+from apimend.tools.workspace import Workspace, relocate_call
 
 _log = get_logger("apimend.agents.fixer")
 
@@ -484,7 +484,7 @@ class LLMFixer:
             workspace.files.refresh(site.file)
             after = workspace.files.source(site.file)
             located = (
-                locate_call(after, map_line(before.replace("\r\n", "\n"), after, site.line))
+                relocate_call(before.replace("\r\n", "\n"), after, site.line, site.column)
                 if before is not None
                 else None
             )

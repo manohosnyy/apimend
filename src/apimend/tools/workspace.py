@@ -14,10 +14,12 @@ from difflib import SequenceMatcher
 from fnmatch import fnmatchcase
 from pathlib import Path, PurePosixPath
 
+from ast_grep_py import SgNode, SgRoot
 from pydantic import BaseModel, ConfigDict
 
 from apimend.errors import ToolError
 from apimend.log import get_logger
+from apimend.tools.code_search import locate_call
 from apimend.tools.repo_files import RepoFiles
 from apimend.tools.secret_guard import SECRET_CONFIG_PATTERNS
 
@@ -91,12 +93,55 @@ class Workspace:
         return EditResult(path=path, first_line=first, last_line=last)
 
 
+def map_block(before: str, after: str, line: int) -> tuple[int, int]:
+    """The 1-based, inclusive lines of `after` that hold `before`'s `line`: the line
+    itself when unchanged, the whole replacement when it sits in a replaced block, and
+    the next surviving line when it was deleted."""
+    a, b = before.splitlines(), after.splitlines()
+    index = line - 1
+    for tag, i1, i2, j1, j2 in SequenceMatcher(None, a, b, autojunk=False).get_opcodes():
+        if i1 <= index < i2:
+            if tag == "equal":
+                mapped = j1 + (index - i1) + 1
+                return mapped, mapped
+            return j1 + 1, max(j2, j1 + 1)
+    last = max(len(b), 1)
+    return last, last
+
+
 def map_line(before: str, after: str, line: int) -> int:
     """The 1-based line of `after` holding `before`'s `line`. A line inside a replaced
     block maps to the start of its replacement; a deleted line to the next survivor."""
-    a, b = before.splitlines(), after.splitlines()
-    index = line - 1
-    for tag, i1, i2, j1, _j2 in SequenceMatcher(None, a, b, autojunk=False).get_opcodes():
-        if i1 <= index < i2:
-            return j1 + (index - i1) + 1 if tag == "equal" else j1 + 1
-    return max(len(b), 1)
+    return map_block(before, after, line)[0]
+
+
+def _callee(call: SgNode) -> str | None:
+    function = call.field("function")
+    return "".join(function.text().split()) if function is not None else None
+
+
+def relocate_call(before: str, after: str, line: int, column: int) -> tuple[int, int] | None:
+    """The 1-based (line, column) in `after` of `before`'s call at (`line`, `column`).
+
+    The line is mapped through the edit (`map_block`). When it fell inside a replaced
+    block, the call to the same function that starts in the replacement is taken: an edit
+    that reflows the enclosing `def` together with the call puts the def, not the call,
+    on the block's first line. Otherwise this is `locate_call` on the mapped line.
+    """
+    first, last = map_block(before, after, line)
+    fallback = locate_call(after, first)
+    callee = next(
+        (
+            _callee(call)
+            for call in SgRoot(before, "python").root().find_all(kind="call")
+            if (call.range().start.line, call.range().start.column) == (line - 1, column - 1)
+        ),
+        None,
+    )
+    if callee is None:
+        return fallback
+    for call in SgRoot(after, "python").root().find_all(kind="call"):
+        start = call.range().start
+        if first - 1 <= start.line <= last - 1 and _callee(call) == callee:
+            return start.line + 1, start.column + 1
+    return fallback

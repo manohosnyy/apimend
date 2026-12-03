@@ -8,7 +8,7 @@ import pytest
 
 from apimend.errors import ToolError
 from apimend.tools import workspace
-from apimend.tools.workspace import Workspace, map_line
+from apimend.tools.workspace import Workspace, map_block, map_line, relocate_call
 
 SOURCE = "import httpx\n\n\ndef pay():\n    return httpx.post('u', json={'a': 1})\n"
 
@@ -109,3 +109,55 @@ def test_map_line_inside_replaced_block_maps_to_block_start() -> None:
 
 def test_map_line_deleted_line_maps_to_next_surviving_line() -> None:
     assert map_line("a\nb\nc\n", "a\nc\n", 2) == 2
+
+
+def test_map_block_spans_the_whole_replacement() -> None:
+    before = "a\nb\nc\nd\n"
+    after = "a\nB1\nB2\nB3\nd\n"
+
+    assert map_block(before, after, 3) == (2, 4)
+    assert map_block(before, after, 1) == (1, 1)
+    assert map_block(before, after, 4) == (5, 5)
+    assert map_block("a\nb\nc\n", "a\nc\n", 2) == (2, 2)
+
+
+RELOCATE_BEFORE = """\
+def refund(client, charge_id: str, amount_cents: int | None = None) -> dict:
+    return client.post("/v1/refunds", json=build_refund(charge_id, amount_cents))
+"""
+RELOCATE_AFTER = """\
+def refund(
+    client,
+    charge_id: str,
+    amount_cents: int | None = None,
+    reason: str = "requested_by_customer",
+) -> dict:
+    return client.post("/v1/refunds", json=build_refund(charge_id, amount_cents, reason))
+"""
+
+
+def test_relocate_call_finds_its_call_when_the_enclosing_def_is_reflowed() -> None:
+    """Found on the refund-wrapper eval: the edit replaced the def and the call lines
+    as one block, whose first line (the def) holds no call."""
+    assert relocate_call(RELOCATE_BEFORE, RELOCATE_AFTER, 2, 12) == (7, 12)
+
+
+def test_relocate_call_prefers_the_same_function_over_another_call_in_the_block() -> None:
+    before = "x = 1\nr = client.post(url)\n"
+    after = "log(1)\nr = client.post(url, json=b)\n"
+
+    assert relocate_call(before, after, 2, 5) == (2, 5)
+
+
+def test_relocate_call_is_none_when_the_call_is_gone() -> None:
+    before = "def f():\n    return client.post(url)\n"
+    after = "def f():\n    return None\n"
+
+    assert relocate_call(before, after, 2, 12) is None
+
+
+def test_relocate_call_follows_an_unchanged_line() -> None:
+    before = "r = client.post(url)\n"
+    after = "# note\nr = client.post(url)\n"
+
+    assert relocate_call(before, after, 1, 5) == (2, 5)

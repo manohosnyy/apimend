@@ -301,3 +301,18 @@ def test_critic_fails_closed_on_a_diff_too_large_to_review() -> None:
     critic = report.check("critic")
     assert critic is not None
     assert (critic.status, critic.summary) == ("failed", "diff too large for review")
+
+
+def test_critic_runs_when_the_fixer_edited_without_claiming_a_fix() -> None:
+    seen: list[str] = []
+    outcome = SiteOutcome(
+        change_id=CHANGE, file="refunds.py", line=7, column=16, status="unresolved", by="llm"
+    )
+    patch = Patch(diff="d", files=["refunds.py"], outcomes=[outcome], llm_edits=True)
+
+    report = _verify(_passed(), _critic(_review(True, [], seen)), patch)
+
+    assert seen
+    critic = report.check("critic")
+    assert critic is not None
+    assert critic.status == "passed"

@@ -3,7 +3,7 @@ GitHub-mode `run`."""
 
 from __future__ import annotations
 
-from apimend.models import CheckResult, MigrationPlan, SiteOutcome
+from apimend.models import CheckResult, MigrationPlan, RunState, SiteOutcome
 from apimend.orchestrator.github_run import RunResult
 from apimend.orchestrator.pipeline import FixResult
 
@@ -38,7 +38,9 @@ def _change_section(result: FixResult, plan: MigrationPlan) -> list[str]:
         lines += [event.summary, "", meta, ""]
         if event.guidance:
             lines += [f"> {event.guidance.strip()}", ""]
-    lines += [f"Strategy: `{plan.strategy}` ({plan.reason})", ""]
+    lines += [f"Strategy: `{plan.strategy}` ({_cell(plan.reason)})", ""]
+    if plan.instructions:
+        lines += ["Planner steps:", "", *(f"- {_cell(i)}" for i in plan.instructions), ""]
     lines += ["| Call site | Client | Status | Detail |", "|---|---|---|---|"]
     for site in plan.sites:
         outcome = outcomes.get((site.file, site.line, site.column))
@@ -47,6 +49,22 @@ def _change_section(result: FixResult, plan: MigrationPlan) -> list[str]:
         lines.append(
             f"| {site.file}:{site.line}:{site.column} | {site.client} | {status} | {detail} |"
         )
+    for site in plan.escalated:
+        lines.append(
+            f"| {site.file}:{site.line}:{site.column} | {site.client} | escalated | needs a human |"
+        )
+    return [*lines, ""]
+
+
+def _repair_section(state: RunState) -> list[str]:
+    if not state.repair_rounds:
+        return []
+    lines = ["## Repair rounds", "", "| Round | Failed checks | Verified |", "|---|---|---|"]
+    lines += [
+        f"| {r.round} | {_cell('; '.join(r.feedback.failed_checks))} "
+        f"| {'yes' if r.passed else 'no'} |"
+        for r in state.repair_rounds
+    ]
     return [*lines, ""]
 
 
@@ -82,6 +100,16 @@ def render_report(result: FixResult) -> str:
             lines += [f"## Contract violations ({result.to_version} spec)", ""]
             lines += [f"- `{v.method} {v.path}`: {v.message}" for v in report.contract_violations]
             lines.append("")
+        if report.objections:
+            lines += ["## Critic objections", ""]
+            lines += [
+                f"- {_cell(o.file or '?')}:{o.line or '?'}: {_cell(o.problem)}"
+                for o in report.objections
+            ]
+            lines.append("")
+    lines += _repair_section(state)
+    if state.notes:
+        lines += ["## Notes", "", *(f"- {_cell(n)}" for n in state.notes), ""]
     if state.patch is not None and state.patch.diff:
         guard = report.check("secret_guard") if report else None
         lines += ["## Diff", ""]

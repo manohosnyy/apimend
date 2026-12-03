@@ -404,3 +404,15 @@ def test_llm_fixer_may_edit_only_site_files_and_tests(refunds_repo: Path) -> Non
 
     assert patch.files == ["tests/test_refunds.py"]
     assert sum("outside what this change may edit" in r for r in tool_returns) == 2
+
+
+def test_llm_fixer_patch_records_that_the_model_edited(refunds_repo: Path) -> None:
+    edit = ("refunds.py", CALL, '    reason = "x"\n' + CALL)
+    report: list[dict[str, object]] = [
+        {"file": "refunds.py", "line": 7, "status": "unresolved", "note": "gave up"}
+    ]
+
+    patch = _run_fix(refunds_repo, _scripted([edit], report, []))
+
+    assert patch.llm_edits
+    assert {o.status for o in patch.outcomes} == {"unresolved"}

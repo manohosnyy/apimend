@@ -384,11 +384,15 @@ class LLMFixer:
             for outcome in await self._run(plan, sites, state, feedback, diff):
                 outcomes[_key(outcome)] = outcome
         ordered = sorted(outcomes.values(), key=lambda o: (o.change_id, o.file, o.line, o.column))
+        workspace = self._workspaces.get(root)
+        llm_edits = workspace is not None and workspace.edits > 0
         files = await sandbox.changed_files(root)
         if not files:
-            return Patch(diff="", files=[], outcomes=ordered)
+            return Patch(diff="", files=[], outcomes=ordered, llm_edits=llm_edits)
         _log.info("fixer.patched", files=len(files), sites=len(ordered))
-        return Patch(diff=await sandbox.diff(root), files=files, outcomes=ordered)
+        return Patch(
+            diff=await sandbox.diff(root), files=files, outcomes=ordered, llm_edits=llm_edits
+        )
 
     @staticmethod
     def _llm_sites(plan: MigrationPlan, codemod: list[SiteOutcome]) -> list[CallSite]:

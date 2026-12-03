@@ -32,6 +32,8 @@ class Patch(BaseModel):
     diff: str  # unified diff, paths relative to the repo root
     files: list[str] = Field(default_factory=list[str])
     outcomes: list[SiteOutcome] = Field(default_factory=list[SiteOutcome])
+    # The LLM Fixer edited files (whatever it claimed per site): the diff needs the Critic.
+    llm_edits: bool = False
 
     @property
     def applied(self) -> bool:

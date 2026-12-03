@@ -400,8 +400,11 @@ class CriticVerifier:
     async def verify(self, patch: Patch, state: RunState) -> VerificationReport:
         report = await self._static.verify(patch, state)
         llm_changes = {
-            o.change_id for o in patch.outcomes if o.by == "llm" and o.status == "applied"
+            o.change_id for o in patch.outcomes if o.by == "llm" and o.status != "unresolved"
         }
+        if patch.llm_edits:
+            # Edits the model didn't claim are reviewed too, against every change it had.
+            llm_changes |= {o.change_id for o in patch.outcomes if o.by == "llm"}
         if not llm_changes:
             return report
         objections: list[CriticObjection] = []

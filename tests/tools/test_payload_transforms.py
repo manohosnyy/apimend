@@ -466,3 +466,73 @@ def test_apply_refuses_symlink(tmp_path: Path) -> None:
             from_pointer="/source",
             to_pointer="/payment_method",
         )
+
+
+@pytest.mark.parametrize(
+    ("source", "site"),
+    [
+        (
+            "def handle_charge(event):\n"
+            '    return event["data"]["object"]["source"]\n'
+            "\n"
+            "HANDLERS = {\n"
+            '    "charge.succeeded": handle_charge,\n'
+            '    "charge.failed": handle_charge,\n'
+            "}\n",
+            (1, 1),
+        ),
+        (
+            '@hooks.on("charge.failed")\n'
+            '@hooks.on("charge.succeeded")\n'
+            "def handle_charge(event):\n"
+            '    return event["data"]["object"]["source"]\n',
+            (3, 1),
+        ),
+        (
+            "def handle_charge(event):\n"
+            "    kind = event['type']\n"
+            '    if kind == "charge.failed":\n'
+            '        return event["data"]["object"]["source"]\n'
+            '    return event["data"]["object"]["source"]\n'
+            "\n"
+            'HANDLERS = {"charge.succeeded": handle_charge}\n',
+            (1, 1),
+        ),
+    ],
+    ids=["table", "stacked-decorators", "branch-in-body"],
+)
+def test_function_shared_with_another_event_is_unresolved(
+    source: str, site: tuple[int, int]
+) -> None:
+    out, [edit] = payload_shape_change_in_source(
+        source,
+        file="app.py",
+        event=EVENT,
+        sites=[site],
+        pointer="/data/object",
+        from_pointer="/source",
+        to_pointer="/payment_method",
+    )
+
+    assert out == source
+    assert (edit.status, edit.detail) == (
+        "unresolved",
+        "`handle_charge` also handles charge.failed",
+    )
+
+
+def test_function_dispatching_only_on_its_own_event_is_rewritten() -> None:
+    out, edits = _shape(
+        """\
+        def handle_charge(event):
+            if event["type"] == "charge.succeeded":
+                return event["data"]["object"]["source"]
+            return None
+
+        HANDLERS = {"charge.succeeded": handle_charge}
+        """,
+        [(1, 1)],
+    )
+
+    assert '["object"]["payment_method"]' in out
+    assert _statuses(edits) == ["applied"]

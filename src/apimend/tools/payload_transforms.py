@@ -48,7 +48,11 @@ from apimend.tools.transforms import (
     safe_path,
     subscript_key,
 )
-from apimend.tools.webhook_resolver import WebhookHandler, handler_at
+from apimend.tools.webhook_resolver import (
+    WebhookHandler,
+    find_webhook_handlers_in_source,
+    handler_at,
+)
 
 _KeyPath = tuple[str, ...]
 _WRITES = (ExpressionContext.STORE, ExpressionContext.DEL)
@@ -119,8 +123,9 @@ class _PayloadAnalysis:
         self._old = old
         self._new = (*old[:-1], to_key)
         self._to_key = to_key
+        self._positions = wrapper.resolve(PositionProvider)
         self._starts: dict[tuple[int, int], list[cst.CSTNode]] = {}
-        for node, pos in wrapper.resolve(PositionProvider).items():
+        for node, pos in self._positions.items():
             if isinstance(node, cst.FunctionDef | cst.Comparison | cst.MatchValue):
                 self._starts.setdefault((pos.start.line, pos.start.column + 1), []).append(node)
 
@@ -153,6 +158,7 @@ class _PayloadAnalysis:
             parent = self._parents.get(node)
             if handler.style != "branch":
                 if isinstance(node, cst.FunctionDef):
+                    self._refuse_shared(node, handler)
                     return node.body, self._scope(node.body)
             elif (isinstance(parent, cst.If) and parent.test is node) or (
                 isinstance(parent, cst.MatchCase) and parent.pattern is node
@@ -161,6 +167,39 @@ class _PayloadAnalysis:
         raise _unresolved(
             f"cannot find the {self._event} handler at {handler.line}:{handler.column}"
         )
+
+    def _refuse_shared(self, function: cst.FunctionDef, handler: WebhookHandler) -> None:
+        """`unresolved` when the resolver also finds `function` handling another event:
+        registered for it (table entry, decorator) or dispatching on it in its body.
+        The fixture check runs only this event, so a shared rename would go unseen."""
+        name = function.name.value
+        candidates: set[str] = set()
+        for node in _in_source_order(self._module):
+            if (
+                isinstance(node, cst.DictElement)
+                and isinstance(node.value, cst.Name)
+                and node.value.value == name
+                and (key := _literal(node.key)) is not None
+            ):
+                candidates.add(str(key.evaluated_value))
+        for node in _in_source_order(function):  # decorators and body
+            if isinstance(node, cst.SimpleString) and isinstance(node.evaluated_value, str):
+                candidates.add(node.evaluated_value)
+        candidates.discard(self._event)
+        body = self._positions[function.body]
+        start = (body.start.line, body.start.column + 1)
+        end = (body.end.line, body.end.column + 1)
+        others = sorted(
+            other
+            for other in candidates
+            if any(
+                (found.line, found.column) == (handler.line, handler.column)
+                or (found.style == "branch" and start <= (found.line, found.column) <= end)
+                for found in find_webhook_handlers_in_source(self._source, self._file, other)[0]
+            )
+        )
+        if others:
+            raise _unresolved(f"`{name}` also handles {', '.join(others)}")
 
     def _scope(self, node: cst.CSTNode) -> Scope:
         scope = self._scopes.get(node)

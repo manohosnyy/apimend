@@ -15,6 +15,7 @@ from apimend.models import (
     ChangeEvent,
     Decision,
     Patch,
+    RunState,
     VerificationReport,
 )
 
@@ -75,3 +76,18 @@ def route(
     action = most_conservative(cap for cap, _reason in caps)
     reasons = [reason for cap, reason in caps if cap == action]
     return Decision(change_id=event.change_id, action=action, reasons=reasons)
+
+
+def route_all(state: RunState, autonomy: Autonomy) -> list[Decision]:
+    """`route` for every change of a run."""
+    sites = {r.change_id: len(r.call_sites) for r in state.impacts}
+    return [
+        route(
+            event,
+            call_sites=sites.get(event.change_id, 0),
+            patch=state.patch,
+            verification=state.verification,
+            autonomy=autonomy,
+        )
+        for event in state.events
+    ]

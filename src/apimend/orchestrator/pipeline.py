@@ -5,6 +5,12 @@ Steps return a new `RunState`; they never mutate the one they were given. A stag
 whose implementation isn't given has no transition, so the run stops before it.
 Watcher -> Analyst -> Planner -> Fixer -> Verifier -> (policy + Liaison). Changes in
 `handled` (already delivered on GitHub) are dropped after the Watcher with a `skip`.
+
+Verification includes the repair loop: while a fix fails verification for a reason a
+repair can address, a `RepairingFixer` gets the feedback, up to `max_repair_rounds`.
+An LLM fix that still fails is dropped: the workspace is reset and the codemods are
+verified on their own. Running out of LLM budget stops LLM work the same way, with a
+note; it never fails the run.
 """
 
 from __future__ import annotations
@@ -19,11 +25,30 @@ from apimend.agents.fixer import StaticFixer
 from apimend.agents.planner import StaticPlanner
 from apimend.agents.verifier import StaticVerifier
 from apimend.agents.watcher import StaticWatcher
-from apimend.errors import ManifestError, SandboxError, ToolError
+from apimend.errors import BudgetExceededError, ManifestError, SandboxError, ToolError
 from apimend.log import get_logger
-from apimend.models import Autonomy, Decision, Patch, RunState, Stage
+from apimend.models import (
+    Autonomy,
+    Decision,
+    MigrationPlan,
+    Patch,
+    RepairRound,
+    RunState,
+    SiteOutcome,
+    Stage,
+    VerificationReport,
+)
 from apimend.orchestrator import policy
-from apimend.orchestrator.interface import Analyst, Fixer, Liaison, Planner, Verifier, Watcher
+from apimend.orchestrator.interface import (
+    Analyst,
+    Fixer,
+    Liaison,
+    Planner,
+    RepairingFixer,
+    Verifier,
+    Watcher,
+)
+from apimend.orchestrator.repair import feedback_from
 from apimend.registry.schema import Manifest
 from apimend.registry.validation import missing_operation_targets, missing_to_version_targets
 from apimend.tools import sandbox
@@ -48,10 +73,13 @@ class Pipeline:
         liaison: Liaison | None = None,
         autonomy: Autonomy = "draft_pr",
         handled: Mapping[str, str] | None = None,
+        max_repair_rounds: int = 0,
     ) -> None:
         self._watcher = watcher
         self._analyst = analyst
         self._handled = dict(handled or {})
+        self._fixer = fixer
+        self._max_rounds = max_repair_rounds
         self._transitions: dict[Stage, Step] = {
             Stage.START: self._watch,
             Stage.WATCHED: self._analyze,
@@ -61,7 +89,7 @@ class Pipeline:
         if fixer is not None:
             self._transitions[Stage.PLANNED] = self._fixing(fixer)
         if verifier is not None:
-            self._transitions[Stage.FIXED] = self._verifying(verifier)
+            self._transitions[Stage.FIXED] = self._verifying(verifier, fixer)
         if liaison is not None:
             self._transitions[Stage.VERIFIED] = self._routing(liaison, autonomy)
 
@@ -109,54 +137,105 @@ class Pipeline:
     def _planning(planner: Planner) -> Step:
         async def step(state: RunState) -> RunState:
             impacts = {report.change_id: report for report in state.impacts}
-            plans = [
-                await planner.plan(event, impacts[event.change_id], state)
-                for event in state.events
-                if event.change_id in impacts and impacts[event.change_id].call_sites
-            ]
+            plans: list[MigrationPlan] = []
+            notes = list(state.notes)
+            current: Planner = planner
+            for event in state.events:
+                impact = impacts.get(event.change_id)
+                if impact is None or not impact.call_sites:
+                    continue
+                try:
+                    plans.append(await current.plan(event, impact, state))
+                except BudgetExceededError:
+                    notes.append(_budget_note("planning"))
+                    current = StaticPlanner()  # the routing table: no more model calls
+                    plans.append(await current.plan(event, impact, state))
             _log.info("pipeline.stage", stage=Stage.PLANNED.value, plans=len(plans))
-            return state.model_copy(update={"stage": Stage.PLANNED, "plans": plans})
+            return state.model_copy(update={"stage": Stage.PLANNED, "plans": plans, "notes": notes})
 
         return step
 
     @staticmethod
     def _fixing(fixer: Fixer) -> Step:
         async def step(state: RunState) -> RunState:
-            patch = await fixer.fix(state.plans, state)
+            try:
+                patch = await fixer.fix(state.plans, state)
+            except BudgetExceededError:
+                state = _noted(state, _budget_note("fixing"))
+                patch = await _codemod_only(state, None, "LLM work stopped: LLM budget used up")
             _log.info("pipeline.stage", stage=Stage.FIXED.value, files=len(patch.files))
             return state.model_copy(update={"stage": Stage.FIXED, "patch": patch})
 
         return step
 
-    @staticmethod
-    def _verifying(verifier: Verifier) -> Step:
+    def _verifying(self, verifier: Verifier, fixer: Fixer | None) -> Step:
+        max_rounds = self._max_rounds
+
         async def step(state: RunState) -> RunState:
-            report = None
-            if state.patch is not None and state.patch.diff:
-                report = await verifier.verify(state.patch, state)
+            patch = state.patch
+            report: VerificationReport | None = None
+            rounds: list[RepairRound] = []
+            budget_hit = False
+            if patch is not None and patch.diff:
+                phase = "verification"
+                try:
+                    report = await verifier.verify(patch, state)
+                    phase = "repair"
+                    while (
+                        not report.passed
+                        and len(rounds) < max_rounds
+                        and isinstance(fixer, RepairingFixer)
+                        and (feedback := feedback_from(report, len(rounds) + 1)) is not None
+                    ):
+                        patch = await fixer.repair(
+                            state.plans, feedback, state.model_copy(update={"patch": patch})
+                        )
+                        report = await verifier.verify(
+                            patch, state.model_copy(update={"patch": patch})
+                        )
+                        rounds.append(
+                            RepairRound(
+                                round=feedback.round, feedback=feedback, passed=report.passed
+                            )
+                        )
+                except BudgetExceededError:
+                    state = _noted(state, _budget_note(phase))
+                    budget_hit, report = True, None
+            state = state.model_copy(update={"repair_rounds": [*state.repair_rounds, *rounds]})
+            # With no codemods to fall back to, a failed LLM fix keeps its failed report
+            # and a budget stop leaves it unverified (report None): policy never ships it.
+            has_codemods = any(p.strategy == "codemod" for p in state.plans)
+            if (
+                has_codemods
+                and patch is not None
+                and _llm_edited(patch)
+                and (report is None or not report.passed)
+            ):
+                reason = (
+                    "LLM work stopped: LLM budget used up"
+                    if budget_hit
+                    else f"LLM fix not verified after {len(rounds)} repair rounds"
+                )
+                patch = await _codemod_only(state, patch, reason)
+                state = _noted(state, _DROPPED)
+                fresh = state.model_copy(update={"patch": patch})
+                report = await verifier.verify(patch, fresh) if patch.diff else None
             _log.info(
                 "pipeline.stage",
                 stage=Stage.VERIFIED.value,
                 passed=report.passed if report else None,
+                repair_rounds=len(rounds),
             )
-            return state.model_copy(update={"stage": Stage.VERIFIED, "verification": report})
+            return state.model_copy(
+                update={"stage": Stage.VERIFIED, "verification": report, "patch": patch}
+            )
 
         return step
 
     @staticmethod
     def _routing(liaison: Liaison, autonomy: Autonomy) -> Step:
         async def step(state: RunState) -> RunState:
-            sites = {r.change_id: len(r.call_sites) for r in state.impacts}
-            decisions = [
-                policy.route(
-                    event,
-                    call_sites=sites.get(event.change_id, 0),
-                    patch=state.patch,
-                    verification=state.verification,
-                    autonomy=autonomy,
-                )
-                for event in state.events
-            ]
+            decisions = policy.route_all(state, autonomy)
             routed = state.model_copy(update={"decisions": [*state.decisions, *decisions]})
             deliveries = await liaison.compose(routed)
             _log.info(
@@ -168,6 +247,56 @@ class Pipeline:
             return routed.model_copy(update={"stage": Stage.ROUTED, "deliveries": deliveries})
 
         return step
+
+
+_DROPPED = "LLM edits dropped; codemod changes verified on their own"
+
+
+def _budget_note(stage: str) -> str:
+    return f"LLM budget used up during {stage}; LLM work stopped"
+
+
+def _noted(state: RunState, note: str) -> RunState:
+    _log.warning("pipeline.note", note=note)
+    return state.model_copy(update={"notes": [*state.notes, note]})
+
+
+def _llm_edited(patch: Patch) -> bool:
+    return any(o.by == "llm" and o.status == "applied" for o in patch.outcomes)
+
+
+async def _codemod_only(state: RunState, previous: Patch | None, reason: str) -> Patch:
+    """Reset the workspace and re-apply only the codemods. Every site the LLM was to
+    fix becomes `unresolved` with `reason`."""
+    root = state.source_dir
+    await sandbox.reset(root)
+    codemods = [
+        p.model_copy(update={"llm_glue": False}) for p in state.plans if p.strategy == "codemod"
+    ]
+    static = await StaticFixer().fix(codemods, state)
+    outcomes = {(o.change_id, o.file, o.line, o.column): o for o in static.outcomes}
+    llm_sites = (
+        [(o.change_id, o.file, o.line, o.column) for o in previous.outcomes if o.by == "llm"]
+        if previous is not None
+        else [
+            (p.change_id, s.file, s.line, s.column)
+            for p in state.plans
+            if p.strategy == "llm_edit"
+            for s in p.sites
+        ]
+    )
+    for change_id, file, line, column in llm_sites:
+        outcomes[(change_id, file, line, column)] = SiteOutcome(
+            change_id=change_id,
+            file=file,
+            line=line,
+            column=column,
+            status="unresolved",
+            detail=reason,
+            by="llm",
+        )
+    ordered = sorted(outcomes.values(), key=lambda o: (o.change_id, o.file, o.line, o.column))
+    return static.model_copy(update={"outcomes": ordered})
 
 
 def _preflight(manifest: Manifest, spec: SpecIndex) -> None:

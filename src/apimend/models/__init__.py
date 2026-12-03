@@ -21,7 +21,7 @@ from apimend.models.fix import EditedBy, Patch, RepairFeedback, SiteOutcome, Sit
 from apimend.models.impact import CallSite, ImpactReport
 from apimend.models.memory import PRMeta, TrackedItem
 from apimend.models.plan import FixStrategy, MigrationPlan
-from apimend.models.run import RunState, Stage
+from apimend.models.run import RepairRound, RunState, Stage
 from apimend.models.verification import (
     CheckName,
     CheckResult,
@@ -60,6 +60,7 @@ __all__ = [
     "Provenance",
     "RenameFieldSpec",
     "RepairFeedback",
+    "RepairRound",
     "ReplaceOperationSpec",
     "RunState",
     "Severity",

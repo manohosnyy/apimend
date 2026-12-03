@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 
 from apimend.errors import SandboxError
+from apimend.tools import sandbox
 from apimend.tools.sandbox import (
     changed_files,
     commit_branch,
@@ -322,3 +323,13 @@ def test_file_at_head_returns_committed_text_and_none_for_new_file(git_repo: Pat
 
     assert asyncio.run(file_at_head(sub, "a.py")) == "x = 1\n"
     assert asyncio.run(file_at_head(sub, "new.py")) is None
+
+
+def test_reset_discards_tracked_edits(sample_git_repo: Path) -> None:
+    target = sample_git_repo / "acme_shop" / "billing.py"
+    original = target.read_text(encoding="utf-8")
+    target.write_text(original + "# edited\n", encoding="utf-8")
+
+    asyncio.run(sandbox.reset(sample_git_repo))
+
+    assert target.read_text(encoding="utf-8") == original

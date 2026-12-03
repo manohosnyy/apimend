@@ -149,7 +149,7 @@ def test_write_manifest_round_trips_and_refuses_overwrite(tmp_path: Path) -> Non
 
     assert path == tmp_path / "out" / "acmepay" / "acmepay-2026-11-01.yaml"
     assert load_manifest(path) == manifest
-    assert "from_" not in path.read_text()
+    assert "from_:" not in path.read_text()  # aliases, not field names
     with pytest.raises(ManifestError, match="exists"):
         write_manifest(manifest, tmp_path / "out")
 

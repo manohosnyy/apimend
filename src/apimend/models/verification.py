@@ -8,7 +8,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from apimend.models.change import OperationRef
 
-CheckName = Literal["secret_guard", "tests", "contract", "lint", "types"]
+CheckName = Literal["secret_guard", "tests", "contract", "lint", "types", "critic"]
 CheckStatus = Literal["passed", "failed", "skipped", "error"]
 
 
@@ -32,6 +32,17 @@ class ContractViolation(BaseModel):
     message: str
 
 
+class CriticObjection(BaseModel):
+    """One blocking problem the Critic found in an LLM diff."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    change_id: str
+    file: str | None = None
+    line: int | None = Field(default=None, ge=1)
+    problem: str
+
+
 class VerificationReport(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
@@ -40,6 +51,7 @@ class VerificationReport(BaseModel):
     checks: list[CheckResult]
     contract_violations: list[ContractViolation] = Field(default_factory=list[ContractViolation])
     requests_checked: int = 0
+    objections: list[CriticObjection] = Field(default_factory=list[CriticObjection])
 
     def check(self, name: CheckName) -> CheckResult | None:
         return next((c for c in self.checks if c.name == name), None)

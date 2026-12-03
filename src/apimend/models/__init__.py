@@ -27,6 +27,7 @@ from apimend.models.verification import (
     CheckResult,
     CheckStatus,
     ContractViolation,
+    CriticObjection,
     VerificationReport,
 )
 
@@ -43,6 +44,7 @@ __all__ = [
     "CheckResult",
     "CheckStatus",
     "ContractViolation",
+    "CriticObjection",
     "Decision",
     "Delivery",
     "EditedBy",

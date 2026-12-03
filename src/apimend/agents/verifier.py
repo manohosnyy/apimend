@@ -9,16 +9,24 @@ repo's linter and type checker on the changed files. It sees only the `Patch`.
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, cast
+from typing import Any, Protocol, cast
 
+from pydantic import BaseModel, ConfigDict, Field
+
+from apimend.agents.base import ModelSpec, RunBudget, load_prompt, make_agent, run_structured
+from apimend.agents.repo_tools import READ_TOOLS, repo_data, sanitize
+from apimend.errors import AgentError
 from apimend.log import get_logger
 from apimend.models import (
     AddRequiredFieldSpec,
     BumpVersionSpec,
+    ChangeEvent,
     CheckName,
     CheckResult,
     ContractViolation,
+    CriticObjection,
     MigrationPlan,
     OperationRef,
     Patch,
@@ -39,6 +47,8 @@ from apimend.tools.contract_check import (
     site_reached,
     validate_requests,
 )
+from apimend.tools.openapi_spec import operation_excerpt
+from apimend.tools.repo_files import RepoFiles
 from apimend.tools.secret_guard import (
     SecretViolation,
     find_python_violations,
@@ -267,4 +277,140 @@ class StaticVerifier:
                 CheckResult(name=name, status="skipped", summary="blocked by secret guard")
                 for name in skipped
             ]
+        )
+
+
+# --- Critic ---------------------------------------------------------------------------
+
+PROBLEM_CHARS = 300
+MAX_OBJECTIONS = 20
+MAX_CRITIC_DIFF_CHARS = 40_000
+
+
+class CriticReview(BaseModel):
+    """Whether the diff does what the changes require."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    accept: bool = Field(description="true only when there is no blocking problem")
+    objections: list[CriticObjection] = Field(
+        default_factory=list[CriticObjection], description="Each blocking problem"
+    )
+
+
+@dataclass(frozen=True)
+class CriticDeps:
+    files: RepoFiles
+
+
+def build_critic_prompt(
+    diff: str, events: Sequence[ChangeEvent], excerpts: Mapping[str, str]
+) -> str:
+    """The Critic's whole input: the diff, the changes and the new contract. It is
+    built from nothing else, so the Fixer's reasoning can't reach the Critic."""
+    lines: list[str] = []
+    for event in events:
+        lines += [
+            f"Change: {event.change_id}",
+            f"Operation: {event.operation}",
+            f"Changed part: {event.location} {event.pointer}",
+            f"Summary: {event.summary}",
+            "Transforms:",
+            *(f"- {t.model_dump_json()}" for t in event.transforms),
+            f"Manifest guidance: {event.guidance or 'none'}",
+            "New API contract for this operation (JSON):",
+            excerpts.get(event.change_id) or "not available",
+            "",
+        ]
+    cut = (
+        diff if len(diff) <= MAX_CRITIC_DIFF_CHARS else diff[:MAX_CRITIC_DIFF_CHARS] + "\n... (cut)"
+    )
+    lines += [
+        "<repo-data>",
+        "The diff to review:",
+        repo_data(cut),
+        "</repo-data>",
+        "",
+        "Review the diff against these changes. Accept only if nothing blocks it.",
+    ]
+    return "\n".join(lines)
+
+
+class LLMCritic:
+    """An independent model review of an LLM diff."""
+
+    def __init__(self, *, model: ModelSpec, budget: RunBudget, to_spec: Mapping[str, Any]) -> None:
+        self._budget = budget
+        self._to_spec = to_spec
+        self._agent = make_agent(
+            role="critic",
+            model=model,
+            output_type=CriticReview,
+            deps_type=CriticDeps,
+            instructions=load_prompt("critic"),
+            tools=READ_TOOLS,
+        )
+
+    async def review(
+        self, diff: str, events: Sequence[ChangeEvent], root: Path
+    ) -> tuple[CheckResult, list[CriticObjection]]:
+        excerpts = {e.change_id: operation_excerpt(self._to_spec, e.operation) for e in events}
+        prompt = build_critic_prompt(diff, events, excerpts)
+        try:
+            review = await run_structured(
+                self._agent, prompt, deps=CriticDeps(RepoFiles(root)), budget=self._budget
+            )
+        except AgentError as exc:
+            _log.warning("critic.llm_failed", error=str(exc))
+            return CheckResult(name="critic", status="error", summary=str(exc)), []
+        known = {e.change_id for e in events}
+        fallback = events[0].change_id if events else ""
+        objections = [
+            CriticObjection(
+                change_id=o.change_id if o.change_id in known else fallback,
+                file=sanitize(o.file, PROBLEM_CHARS) if o.file else None,
+                line=o.line,
+                problem=sanitize(o.problem, PROBLEM_CHARS) or "no reason given",
+            )
+            for o in review.objections[:MAX_OBJECTIONS]
+        ]
+        if not review.accept and not objections:
+            objections = [CriticObjection(change_id=fallback, problem="rejected without a reason")]
+        if review.accept and not objections:
+            return CheckResult(name="critic", status="passed", summary="critic accepted"), []
+        details = [f"{o.file or '?'}:{o.line or '?'}: {o.problem}" for o in objections]
+        summary = f"critic objected ({len(objections)})"
+        return CheckResult(name="critic", status="failed", summary=summary, details=details), (
+            objections
+        )
+
+
+class _Verifies(Protocol):
+    async def verify(self, patch: Patch, state: RunState) -> VerificationReport: ...
+
+
+class CriticVerifier:
+    """The static checks, then the Critic on any LLM-edited diff. Satisfies `Verifier`."""
+
+    def __init__(self, static: _Verifies, critic: LLMCritic | None) -> None:
+        self._static = static
+        self._critic = critic
+
+    async def verify(self, patch: Patch, state: RunState) -> VerificationReport:
+        report = await self._static.verify(patch, state)
+        llm_changes = {o.change_id for o in patch.outcomes if o.by == "llm"}
+        if not llm_changes:
+            return report
+        objections: list[CriticObjection] = []
+        if self._critic is None:
+            check = CheckResult(
+                name="critic", status="failed", summary="no critic model configured"
+            )
+        elif not report.passed:
+            check = CheckResult(name="critic", status="skipped", summary="static checks failed")
+        else:
+            events = [e for e in state.events if e.change_id in llm_changes]
+            check, objections = await self._critic.review(patch.diff, events, state.source_dir)
+        return report.model_copy(
+            update={"checks": [*report.checks, check], "objections": objections}
         )

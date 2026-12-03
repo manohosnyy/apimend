@@ -10,10 +10,22 @@ from typing import Any
 from apimend.agents.analyst import StaticAnalyst
 from apimend.agents.fixer import StaticFixer
 from apimend.agents.planner import StaticPlanner
-from apimend.agents.verifier import StaticVerifier
+from apimend.agents.verifier import StaticVerifier, required_operations, transform_violations
 from apimend.agents.watcher import StaticWatcher
-from apimend.models import Patch, RenameFieldSpec, RunState, VerificationReport
+from apimend.models import (
+    AddRequiredFieldSpec,
+    MigrationPlan,
+    OperationRef,
+    Patch,
+    RenameFieldSpec,
+    ReplaceOperationSpec,
+    RunState,
+    SiteOutcome,
+    TransformSpec,
+    VerificationReport,
+)
 from apimend.registry.loader import load_manifest
+from apimend.tools.contract_check import RecordedRequest
 from apimend.tools.openapi_spec import load_spec, load_spec_document
 from apimend.tools.sandbox import changed_files, diff, run_git
 
@@ -215,3 +227,78 @@ def test_verifier_blocks_multiline_env_rename_via_ast(tmp_path: Path) -> None:
     guard = report.check("secret_guard")
     assert guard is not None
     assert any("ACME_KEY_V2" in d for d in guard.details)
+
+
+V1 = OperationRef(method="GET", path="/v1/charges/{charge_id}")
+V2 = OperationRef(method="GET", path="/v2/charges/{charge_id}")
+REFUNDS = OperationRef(method="POST", path="/v1/refunds")
+SPEC_2027 = ROOT / "tests/fixtures/acmepay/openapi-2027-03-01.json"
+
+
+def _plan(
+    change_id: str, operation: OperationRef, transform: TransformSpec, strategy: str = "llm_edit"
+) -> MigrationPlan:
+    return MigrationPlan.model_validate(
+        {
+            "change_id": change_id,
+            "strategy": strategy,
+            "operation": operation.model_dump(),
+            "location": "request.body",
+            "transforms": [transform.model_dump()],
+            "reason": "t",
+        }
+    )
+
+
+def _applied(change_id: str) -> SiteOutcome:
+    return SiteOutcome(change_id=change_id, file="a.py", line=1, column=1, status="applied")
+
+
+def test_verifier_requires_the_replacement_operation_to_be_reached() -> None:
+    moved = _plan("c/1/moved", V1, ReplaceOperationSpec(from_operation=V1, to_operation=V2))
+    untouched = _plan(
+        "c/1/reason",
+        REFUNDS,
+        AddRequiredFieldSpec(pointer="/reason", type="string", value_hint="h"),
+    )
+    patch = Patch(diff="d", files=["a.py"], outcomes=[_applied("c/1/moved")])
+
+    assert required_operations([moved, untouched], patch) == {V2}
+
+
+def test_transform_violations_cover_every_new_transform() -> None:
+    plans = [
+        _plan("c/1/moved", V1, ReplaceOperationSpec(from_operation=V1, to_operation=V2)),
+        _plan(
+            "c/1/reason",
+            REFUNDS,
+            AddRequiredFieldSpec(pointer="/reason", type="string", value_hint="h"),
+        ),
+    ]
+    sent = [
+        RecordedRequest(
+            client="requests",
+            method="GET",
+            url="https://api.acmepay.example/v1/charges/ch_1",
+            headers={},
+            body=None,
+            body_captured=True,
+        ),
+        RecordedRequest(
+            client="requests",
+            method="POST",
+            url="https://api.acmepay.example/v1/refunds",
+            headers={"Content-Type": "application/json"},
+            body=b'{"charge": "ch_1"}',
+            body_captured=True,
+        ),
+    ]
+
+    found = transform_violations(
+        sent, plans, to_spec=load_spec_document(SPEC_2027), from_spec=_new_spec()
+    )
+
+    assert sorted(v.message.split(",")[0] for v in found) == [
+        "does not send /reason",
+        "still calls GET /v1/charges/{charge_id}",
+    ]

@@ -26,7 +26,7 @@ from apimend.orchestrator.pipeline import fix as run_fix
 from apimend.orchestrator.pipeline import scan as run_scan
 from apimend.registry.loader import load_manifest
 from apimend.report import render_report, render_summary
-from apimend.tools.openapi_spec import load_spec, load_spec_document
+from apimend.tools.openapi_spec import SpecIndex, load_spec, load_spec_document
 
 app = typer.Typer(
     name="apimend",
@@ -311,15 +311,17 @@ def fix(
         if not local:
             raise ConfigError("GitHub mode is `apimend run`; use `fix --local` for a local branch")
         test_env = _passed_env(pass_env)
+        from_document = load_spec_document(spec)
         result = asyncio.run(
             run_fix(
                 repo,
                 load_manifest(manifest),
-                load_spec(spec),
+                SpecIndex.from_document(from_document),
                 load_spec_document(to_spec),
                 python=python,
                 branch=branch,
                 test_env=test_env,
+                from_document=from_document,
             )
         )
         try:
@@ -436,16 +438,18 @@ def run(
             or "https://github.com",
             transport=_github_transport(),
         )
+        from_document = load_spec_document(spec)
         result = asyncio.run(
             run_github(
                 repo,
                 load_manifest(manifest),
-                load_spec(spec),
+                SpecIndex.from_document(from_document),
                 load_spec_document(to_spec),
                 config=find_config(repo, config),
                 target=target,
                 python=python,
                 test_env=test_env,
+                from_document=from_document,
             )
         )
         summary_path = summary or (

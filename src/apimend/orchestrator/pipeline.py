@@ -227,6 +227,7 @@ async def fix(
     python: Path | None = None,
     branch: str | None = None,
     test_env: Mapping[str, str] | None = None,
+    from_document: Mapping[str, Any] | None = None,
 ) -> FixResult:
     """Fix, verify and (if verified) commit a local branch, in an isolated worktree.
 
@@ -243,7 +244,7 @@ async def fix(
         analyst=StaticAnalyst(from_spec),
         planner=StaticPlanner(),
         fixer=StaticFixer(),
-        verifier=StaticVerifier(to_spec, python=interpreter, env=test_env),
+        verifier=StaticVerifier(to_spec, python=interpreter, env=test_env, from_spec=from_document),
     )
     commit: str | None = None
     commit_error: str | None = None

@@ -8,18 +8,22 @@ repo's linter and type checker on the changed files. It sees only the `Patch`.
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any, cast
 
 from apimend.log import get_logger
 from apimend.models import (
+    AddRequiredFieldSpec,
+    BumpVersionSpec,
     CheckName,
     CheckResult,
     ContractViolation,
+    MigrationPlan,
     OperationRef,
     Patch,
     RenameFieldSpec,
+    ReplaceOperationSpec,
     RunState,
     VerificationReport,
 )
@@ -27,7 +31,10 @@ from apimend.tools import sandbox
 from apimend.tools.checks import TEST_TIMEOUT, run_lint, run_typecheck
 from apimend.tools.contract_check import (
     RecordedRequest,
+    find_missing_fields,
     find_stale_fields,
+    find_stale_header,
+    find_stale_operations,
     record_test_run,
     site_reached,
     validate_requests,
@@ -64,6 +71,73 @@ async def _python_violations(root: Path, files: list[str]) -> list[SecretViolati
     return violations
 
 
+_EDITED = ("codemod", "llm_edit")
+
+
+def required_operations(plans: Sequence[MigrationPlan], patch: Patch) -> set[OperationRef]:
+    """Operations some test request must reach: those of codemod plans, and of LLM plans
+    with an applied site; a `replace_operation` plan requires its new operation."""
+    applied = {o.change_id for o in patch.outcomes if o.status == "applied"}
+    required: set[OperationRef] = set()
+    for plan in plans:
+        if plan.strategy == "codemod" or (
+            plan.strategy == "llm_edit" and plan.change_id in applied
+        ):
+            moved = [t for t in plan.transforms if isinstance(t, ReplaceOperationSpec)]
+            required |= {t.to_operation for t in moved} or {plan.operation}
+    return required
+
+
+def transform_violations(
+    recordings: Sequence[RecordedRequest],
+    plans: Sequence[MigrationPlan],
+    *,
+    to_spec: Mapping[str, Any],
+    from_spec: Mapping[str, Any] | None,
+) -> list[ContractViolation]:
+    """What the spec alone can't catch, per transform of every edited plan: a renamed
+    field still sent, a required field missing, the replaced operation still called,
+    the old version header still sent."""
+    found: list[ContractViolation] = []
+    for plan in plans:
+        if plan.strategy not in _EDITED:
+            continue
+        for t in plan.transforms:
+            if isinstance(t, RenameFieldSpec):
+                found += find_stale_fields(
+                    recordings,
+                    to_spec,
+                    operation=plan.operation,
+                    location=plan.location,
+                    pointer=t.from_pointer,
+                    replacement=t.to_pointer,
+                )
+            elif isinstance(t, AddRequiredFieldSpec):
+                found += find_missing_fields(
+                    recordings,
+                    to_spec,
+                    operation=plan.operation,
+                    location=plan.location,
+                    pointer=t.pointer,
+                )
+            elif isinstance(t, ReplaceOperationSpec) and from_spec is not None:
+                found += find_stale_operations(
+                    recordings,
+                    from_spec,
+                    from_operation=t.from_operation,
+                    to_operation=t.to_operation,
+                )
+            elif isinstance(t, BumpVersionSpec) and t.header is not None:
+                found += find_stale_header(
+                    recordings,
+                    to_spec,
+                    operation=plan.operation,
+                    header=t.header,
+                    from_value=t.from_version,
+                )
+    return found
+
+
 class StaticVerifier:
     def __init__(
         self,
@@ -72,8 +146,10 @@ class StaticVerifier:
         python: Path,
         test_timeout: float = TEST_TIMEOUT,
         env: Mapping[str, str] | None = None,
+        from_spec: Mapping[str, Any] | None = None,
     ) -> None:
         self._spec = to_spec
+        self._from_spec = from_spec
         self._env = dict(env or {})
         self._python = python
         self._timeout = test_timeout
@@ -94,8 +170,13 @@ class StaticVerifier:
             self._python, root, timeout=self._timeout, env=self._env
         )
         result = validate_requests(recordings, self._spec)
-        violations = [*result.violations, *self._stale(recordings, state)]
-        required = {p.operation for p in state.plans if p.strategy == "codemod"}
+        violations = [
+            *result.violations,
+            *transform_violations(
+                recordings, state.plans, to_spec=self._spec, from_spec=self._from_spec
+            ),
+        ]
+        required = required_operations(state.plans, patch)
         unreached = self._unreached(recordings, patch, root)
         contract = self._contract(
             tests,
@@ -132,25 +213,6 @@ class StaticVerifier:
             if not site_reached(recordings, outcome.file, first, last):
                 unreached.append(f"{outcome.file}:{outcome.line}:{outcome.column}")
         return unreached
-
-    def _stale(self, recordings: list[RecordedRequest], state: RunState) -> list[ContractViolation]:
-        """Requests that still send a field one of the codemod plans renamed."""
-        stale: list[ContractViolation] = []
-        for plan in state.plans:
-            if plan.strategy != "codemod":
-                continue
-            for transform in plan.transforms:
-                if not isinstance(transform, RenameFieldSpec):
-                    continue
-                stale += find_stale_fields(
-                    recordings,
-                    self._spec,
-                    operation=plan.operation,
-                    location=plan.location,
-                    pointer=transform.from_pointer,
-                    replacement=transform.to_pointer,
-                )
-        return stale
 
     def _contract(
         self,

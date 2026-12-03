@@ -70,6 +70,7 @@ async def run_github(
     target: GitHubTarget,
     python: Path | None = None,
     test_env: Mapping[str, str] | None = None,
+    from_document: Mapping[str, Any] | None = None,
 ) -> RunResult:
     check_fix_inputs(manifest, from_spec, to_spec)
     check_repo_name(target.repo)
@@ -108,7 +109,9 @@ async def run_github(
             analyst=StaticAnalyst(from_spec),
             planner=StaticPlanner(),
             fixer=StaticFixer(),
-            verifier=StaticVerifier(to_spec, python=interpreter, env=test_env),
+            verifier=StaticVerifier(
+                to_spec, python=interpreter, env=test_env, from_spec=from_document
+            ),
             liaison=StaticLiaison(),
             autonomy=config.autonomy,
             handled=duplicates,

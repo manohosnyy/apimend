@@ -53,6 +53,7 @@ build-backend = "uv_build"
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+pythonpath = ["."]  # the top-level `evals` package
 addopts = ["-ra", "--strict-markers", "-m", "not integration"]
 markers = [
     "integration: needs external binaries (oasdiff) and/or network; run with `pytest -m integration`",
@@ -62,7 +63,7 @@ markers = [
 line-length = 100
 target-version = "py311"
 src = ["src", "examples/sample-repo", "examples/sample-repo-wrapped"]
-extend-exclude = [".superpowers"]
+extend-exclude = [".superpowers", "evals/repos"]
 
 [tool.ruff.lint]
 select = ["E", "F", "W", "I", "B", "UP", "SIM", "RUF", "S", "PT", "TID"]
@@ -76,8 +77,8 @@ ignore = []
 known-first-party = ["apimend"]
 
 [tool.pyright]
-include = ["src", "tests"]
-exclude = ["examples", ".superpowers", "**/__pycache__", ".venv"]
+include = ["src", "tests", "evals"]
+exclude = ["examples", "evals/repos", ".superpowers", "**/__pycache__", ".venv"]
 pythonVersion = "3.11"
 typeCheckingMode = "strict"
 venvPath = "."

@@ -115,6 +115,8 @@ def main(
     log_json: Annotated[bool, typer.Option(help="Write logs to stderr as JSON lines.")] = False,
 ) -> None:
     """Dependabot for APIs: turn API changes into verified pull requests."""
+    # pydantic-ai prints a promotional banner on a terminal; keep stderr for apimend.
+    os.environ.setdefault("PYDANTIC_AI_NO_BANNER", "1")
     with _user_errors():
         configure_logging(log_level, json_output=log_json)
 

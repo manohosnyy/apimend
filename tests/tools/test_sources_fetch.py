@@ -8,7 +8,7 @@ from pathlib import Path
 import httpx
 import pytest
 
-from apimend.errors import ToolError
+from apimend.errors import ApimendError, ToolError
 from apimend.tools.sources import (
     Fetcher,
     NotFoundError,
@@ -217,3 +217,17 @@ def test_upstream_mismatch_is_an_error() -> None:
     with pytest.raises(ToolError, match="does not match its pinned sha256"):
         _pinned(server, sha256_hex(BODY))
     assert not spec_cache_path("p", "v1", sha256_hex(BODY), RAW).exists()
+
+
+@pytest.mark.parametrize(
+    ("provider", "version", "sha"),
+    [
+        ("p", "../../etc", "a" * 64),
+        ("p", "..", "a" * 64),
+        ("../p", "v1", "a" * 64),
+        ("p", "v1", "../" + "a" * 61),
+    ],
+)
+def test_spec_cache_path_rejects_traversal(provider: str, version: str, sha: str) -> None:
+    with pytest.raises(ApimendError):
+        spec_cache_path(provider, version, sha, RAW)

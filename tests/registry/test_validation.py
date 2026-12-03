@@ -231,7 +231,7 @@ def test_change_is_reachable_through_change_problems(manifest: Manifest) -> None
 
 
 def test_removed_target_need_not_exist_in_to_spec(manifest: Manifest, specs: SpecPair) -> None:
-    to_without_charges = {**specs.to_document, "paths": {}}
+    to_without_charges: dict[str, Any] = {**specs.to_document, "paths": {}}
     pair = SpecPair(from_document=specs.from_document, to_document=to_without_charges)
     changed = _with_change(
         manifest, kind="api-path-removed-without-deprecation", migration=_manual()

@@ -1,15 +1,20 @@
 from __future__ import annotations
 
+import json
 import re
 import sys
 from importlib.metadata import version
 from pathlib import Path
 
+import httpx
 import pytest
+import yaml
 from typer.testing import CliRunner
 
+from apimend import cli
 from apimend.cli import app
 from apimend.config import ApimendConfig
+from apimend.errors import ConfigError
 from apimend.log import get_logger
 
 runner = CliRunner()
@@ -59,10 +64,10 @@ def test_fix_without_local_points_to_run(tmp_path: Path) -> None:
 
 
 def test_fix_requires_the_to_spec(tmp_path: Path) -> None:
-    result = runner.invoke(app, ["fix", str(tmp_path), "--local", *SCAN_OPTIONS])
+    result = runner.invoke(app, ["fix", str(tmp_path), "--local", "--static", *SCAN_OPTIONS])
 
-    assert result.exit_code == 2
-    assert "--to-spec" in _plain(result.stderr)
+    assert result.exit_code == 1
+    assert "--to-spec is required: the manifest does not pin its to_version spec" in result.stderr
 
 
 def test_scan_requires_manifest_and_spec(tmp_path: Path) -> None:
@@ -367,3 +372,82 @@ def test_fix_cli_static_and_model_conflict(tmp_path: Path) -> None:
 
 def _this_python(repo: Path, python: Path | None) -> Path:
     return Path(sys.executable)
+
+
+# --- pinned specs (S6) ---------------------------------------------------------------
+
+
+@pytest.fixture
+def pinned(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    from watcher_fakes import github_routes, pinned_acmepay_manifest
+
+    monkeypatch.setenv("APIMEND_CACHE_DIR", str(tmp_path / "cache"))
+    handler, _ = github_routes()
+    monkeypatch.setattr(cli, "_sources_transport", lambda: httpx.MockTransport(handler))
+    return pinned_acmepay_manifest(tmp_path / "registry")
+
+
+def test_scan_uses_pinned_spec(pinned: Path) -> None:
+    repo = ROOT / "examples" / "sample-repo"
+    with_spec = runner.invoke(app, ["scan", str(repo), *SCAN_OPTIONS, "--static"])
+
+    without = runner.invoke(app, ["scan", str(repo), "--manifest", str(pinned), "--static"])
+
+    assert with_spec.exit_code == 0, with_spec.stderr
+    assert without.exit_code == 0, without.stderr
+    assert without.stdout == with_spec.stdout
+    assert "POST /v1/charges" in without.stdout or "charges" in without.stdout
+
+
+def test_scan_without_spec_or_pin_errors(tmp_path: Path) -> None:
+    manifest = SCAN_OPTIONS[1]
+
+    result = runner.invoke(app, ["scan", str(tmp_path), "--manifest", manifest, "--static"])
+
+    assert result.exit_code == 1
+    assert "--spec is required: the manifest does not pin its from_version spec" in result.stderr
+
+
+def test_fix_accepts_pinned_specs(
+    pinned: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    seen: dict[str, object] = {}
+
+    async def fake_fix(
+        repo: Path, manifest: object, from_index: object, to_document: object, **kwargs: object
+    ) -> object:
+        seen["to"] = to_document
+        raise ConfigError("reached the pipeline")
+
+    monkeypatch.setattr(cli, "run_fix", fake_fix)
+    repo = tmp_path / "repo"
+    repo.mkdir()
+
+    result = runner.invoke(
+        app,
+        [
+            "fix",
+            str(repo),
+            "--local",
+            "--static",
+            "--manifest",
+            str(pinned),
+            "--python",
+            sys.executable,
+        ],
+    )
+
+    assert "reached the pipeline" in result.stderr, result.stderr
+    to_doc = json.loads((ROOT / "tests/fixtures/acmepay/openapi-2026-11-01.json").read_text())
+    assert seen["to"] == to_doc
+
+
+def test_tampered_pin_is_refused(pinned: Path, tmp_path: Path) -> None:
+    data = yaml.safe_load(pinned.read_text())
+    data["release"]["from_spec"]["sha256"] = "0" * 64
+    pinned.write_text(yaml.safe_dump(data, sort_keys=False))
+
+    result = runner.invoke(app, ["scan", str(tmp_path), "--manifest", str(pinned), "--static"])
+
+    assert result.exit_code == 1
+    assert "pinned sha256" in result.stderr

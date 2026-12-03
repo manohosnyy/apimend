@@ -224,3 +224,37 @@ async def _no_check(repo: Path, branch: str) -> None:
 
 def _this_python(repo: Path, python: Path | None) -> Path:
     return Path(sys.executable)
+
+
+def test_run_accepts_pinned_specs(
+    sample_git_repo: Path,
+    sample_python: Path,
+    remote: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import httpx
+    from watcher_fakes import github_routes, pinned_acmepay_manifest
+
+    fake = FakeGitHub()
+    monkeypatch.setattr(cli, "_github_transport", lambda: fake.transport)
+    handler, _ = github_routes()
+    monkeypatch.setattr(cli, "_sources_transport", lambda: httpx.MockTransport(handler))
+    monkeypatch.setenv("APIMEND_CACHE_DIR", str(tmp_path / "cache"))
+    manifest = pinned_acmepay_manifest(tmp_path / "registry")
+    env: dict[str, str | None] = {
+        "GITHUB_TOKEN": TOKEN,
+        "GITHUB_REPOSITORY": "acme/shop",
+        "APIMEND_GITHUB_API_URL": API_URL,
+        "APIMEND_GITHUB_SERVER_URL": remote.as_uri(),
+        "APIMEND_CACHE_DIR": str(tmp_path / "cache"),
+    }
+
+    result = runner.invoke(
+        app,
+        ["run", str(sample_git_repo), "--manifest", str(manifest), "--python", str(sample_python)],
+        env=env,
+    )
+
+    assert result.exit_code == 0, result.stderr + result.stdout
+    assert result.stdout.strip() == "Opened draft PR https://github.test/acme/shop/pull/1"

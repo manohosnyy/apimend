@@ -29,8 +29,10 @@ def test_action_is_composite_with_required_inputs() -> None:
 
     assert action["runs"]["using"] == "composite"
     inputs = action["inputs"]
-    for name in ("manifest", "spec", "to-spec"):
-        assert inputs[name]["required"] is True
+    assert inputs["manifest"]["required"] is True
+    for name in ("spec", "to-spec"):  # optional when the manifest pins its specs
+        assert inputs[name]["required"] is False
+        assert inputs[name]["default"] == ""
     assert inputs["github-token"]["default"] == "${{ github.token }}"
     assert {"config", "python", "working-directory", "pass-env"} <= set(inputs)
 
@@ -132,6 +134,21 @@ def test_entrypoint_builds_the_expected_argv(tmp_path: Path) -> None:
         "--to-spec",
         "new.json",
     ]
+
+
+def test_action_omits_empty_spec_inputs(tmp_path: Path) -> None:
+    argv = _run_entrypoint(tmp_path, INPUT_SPEC="", INPUT_TO_SPEC="")
+
+    assert argv[-4:] == ["run", ".", "--manifest", "m.yaml"]
+    assert "--spec" not in argv
+    assert "--to-spec" not in argv
+
+
+def test_action_passes_one_spec_input(tmp_path: Path) -> None:
+    argv = _run_entrypoint(tmp_path, INPUT_SPEC="", INPUT_TO_SPEC="new.json")
+
+    assert argv[-2:] == ["--to-spec", "new.json"]
+    assert "--spec" not in argv
 
 
 def test_entrypoint_passes_optional_inputs_as_separate_arguments(tmp_path: Path) -> None:

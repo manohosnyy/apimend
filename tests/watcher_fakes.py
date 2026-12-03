@@ -86,3 +86,25 @@ def github_routes(changelog_html: str = "<p>`source` is replaced by `payment_met
         return httpx.Response(404)
 
     return handle, seen
+
+
+def pinned_acmepay_manifest(directory: Path) -> Path:
+    """A copy of the AcmePay 2026-11-01 manifest pinned to its fixture specs, served by
+    `github_routes()` at raw.githubusercontent.com."""
+    import yaml
+
+    source = (
+        FIXTURES.parent.parent / "src/apimend/registry/providers/acmepay/acmepay-2026-11-01.yaml"
+    )
+    data = yaml.safe_load(source.read_text(encoding="utf-8"))
+    base = f"https://raw.githubusercontent.com/acmepay/openapi/{BRANCH_SHA}"
+    for key, version in (("from_spec", "2026-05-01"), ("to_spec", "2026-11-01")):
+        spec = FIXTURES / "acmepay" / f"openapi-{version}.json"
+        data["release"][key] = {
+            "url": f"{base}/openapi-{version}.json",
+            "sha256": sha256_hex(spec.read_bytes()),
+        }
+    path = directory / "acmepay" / "acmepay-2026-11-01.yaml"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(yaml.safe_dump(data, sort_keys=False), encoding="utf-8")
+    return path

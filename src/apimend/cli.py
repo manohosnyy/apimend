@@ -8,7 +8,7 @@ from collections.abc import Generator
 from contextlib import contextmanager
 from datetime import date
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, Any, Literal
 
 import httpx
 import typer
@@ -32,10 +32,11 @@ from apimend.orchestrator.stages import build_stages
 from apimend.registry.ci import check_registry, registry_manifests
 from apimend.registry.kinds import load_kinds
 from apimend.registry.loader import load_manifest
+from apimend.registry.schema import Manifest
 from apimend.report import render_report, render_summary
 from apimend.tools.checks import find_python
-from apimend.tools.openapi_spec import SpecIndex, load_spec, load_spec_document
-from apimend.tools.sources import Fetcher, provider_source
+from apimend.tools.openapi_spec import SpecIndex, load_spec_document
+from apimend.tools.sources import Fetcher, fetch_pinned_spec, provider_source
 
 app = typer.Typer(
     name="apimend",
@@ -71,27 +72,54 @@ ManifestOpt = Annotated[
     ),
 ]
 SpecOpt = Annotated[
-    Path,
+    Path | None,
     typer.Option(
         "--spec",
         exists=True,
         file_okay=True,
         dir_okay=False,
         resolve_path=True,
-        help="OpenAPI spec (JSON or YAML) of the manifest's from_version.",
+        help="OpenAPI spec (JSON or YAML) of the manifest's from_version "
+        "(default: the spec the manifest pins).",
     ),
 ]
 ToSpecOpt = Annotated[
-    Path,
+    Path | None,
     typer.Option(
         "--to-spec",
         exists=True,
         file_okay=True,
         dir_okay=False,
         resolve_path=True,
-        help="OpenAPI spec (JSON or YAML) of the manifest's to_version.",
+        help="OpenAPI spec (JSON or YAML) of the manifest's to_version "
+        "(default: the spec the manifest pins).",
     ),
 ]
+
+
+def _spec_document(
+    manifest: Manifest, given: Path | None, which: Literal["from", "to"]
+) -> dict[str, Any]:
+    """The spec file if given; else the spec the manifest pins, fetched (cached and
+    sha256-checked); else a `ConfigError` naming the flag to pass."""
+    if given is not None:
+        return load_spec_document(given)
+    release = manifest.release
+    pin, version = (
+        (release.from_spec, release.from_version)
+        if which == "from"
+        else (release.to_spec, release.to_version)
+    )
+    if pin is None:
+        flag = "--spec" if which == "from" else "--to-spec"
+        raise ConfigError(f"{flag} is required: the manifest does not pin its {which}_version spec")
+    fetcher = Fetcher(transport=_sources_transport())
+    path = asyncio.run(
+        fetch_pinned_spec(
+            fetcher, pin.url, pin.sha256, provider=manifest.provider.id, version=version
+        )
+    )
+    return load_spec_document(path)
 
 
 @contextmanager
@@ -186,7 +214,7 @@ def _cost_line(budget: RunBudget) -> str:
 def scan(
     repo: RepoArg,
     manifest: ManifestOpt,
-    spec: SpecOpt,
+    spec: SpecOpt = None,
     json_output: Annotated[
         bool, typer.Option("--json", help="Print the run state as JSON instead of a table.")
     ] = False,
@@ -220,7 +248,8 @@ def scan(
     with _user_errors():
         if model is not None and static:
             raise ConfigError("--model and --static cannot be used together")
-        spec_index = load_spec(spec)
+        manifest_doc = load_manifest(manifest)
+        spec_index = SpecIndex.from_document(_spec_document(manifest_doc, spec, "from"))
         analyst: Analyst | None = None
         budget: RunBudget | None = None
         if not static:
@@ -232,7 +261,7 @@ def scan(
                 limit = settings.budget.max_llm_cost_per_run if max_cost is None else max_cost
                 budget = RunBudget(limit)
                 analyst = LLMAnalyst(spec_index, model=build_model(chosen), budget=budget)
-        state = asyncio.run(run_scan(repo, load_manifest(manifest), spec_index, analyst=analyst))
+        state = asyncio.run(run_scan(repo, manifest_doc, spec_index, analyst=analyst))
         if json_output:
             typer.echo(state.model_dump_json(indent=2))
             return
@@ -299,8 +328,8 @@ def _fix_summary(result: FixResult, report: Path) -> tuple[str, int]:
 def fix(
     repo: RepoArg,
     manifest: ManifestOpt,
-    spec: SpecOpt,
-    to_spec: ToSpecOpt,
+    spec: SpecOpt = None,
+    to_spec: ToSpecOpt = None,
     local: Annotated[
         bool, typer.Option("--local", help="Commit a local branch instead of opening a PR.")
     ] = False,
@@ -358,9 +387,10 @@ def fix(
         settings = find_config(repo, config) if config is not None else ApimendConfig()
         if not static and resolve_model("fixer", settings, override=model) is None:
             typer.echo(_llm_off_note(repo, "fix"), err=True)
-        from_document = load_spec_document(spec)
+        manifest_doc = load_manifest(manifest)
+        from_document = _spec_document(manifest_doc, spec, "from")
         from_index = SpecIndex.from_document(from_document)
-        to_document = load_spec_document(to_spec)
+        to_document = _spec_document(manifest_doc, to_spec, "to")
         interpreter = find_python(repo, python)
         stages = build_stages(
             settings,
@@ -376,7 +406,7 @@ def fix(
         result = asyncio.run(
             run_fix(
                 repo,
-                load_manifest(manifest),
+                manifest_doc,
                 from_index,
                 to_document,
                 python=interpreter,
@@ -447,8 +477,8 @@ def _run_summary(result: RunResult) -> str:
 def run(
     repo: RepoArg,
     manifest: ManifestOpt,
-    spec: SpecOpt,
-    to_spec: ToSpecOpt,
+    spec: SpecOpt = None,
+    to_spec: ToSpecOpt = None,
     config: Annotated[
         Path | None,
         typer.Option(help="Config file (default: <repo>/.apimend.yml if present)."),
@@ -502,13 +532,15 @@ def run(
             or "https://github.com",
             transport=_github_transport(),
         )
-        from_document = load_spec_document(spec)
+        manifest_doc = load_manifest(manifest)
+        from_document = _spec_document(manifest_doc, spec, "from")
+        to_document = _spec_document(manifest_doc, to_spec, "to")
         result = asyncio.run(
             run_github(
                 repo,
-                load_manifest(manifest),
+                manifest_doc,
                 SpecIndex.from_document(from_document),
-                load_spec_document(to_spec),
+                to_document,
                 config=find_config(repo, config),
                 target=target,
                 python=python,

@@ -395,7 +395,7 @@ class CriticVerifier:
 
     def __init__(self, static: _Verifies, critic: LLMCritic | None) -> None:
         self._static = static
-        self._critic = critic
+        self.critic = critic
 
     async def verify(self, patch: Patch, state: RunState) -> VerificationReport:
         report = await self._static.verify(patch, state)
@@ -408,7 +408,7 @@ class CriticVerifier:
         if not llm_changes:
             return report
         objections: list[CriticObjection] = []
-        if self._critic is None:
+        if self.critic is None:
             check = CheckResult(
                 name="critic", status="failed", summary="no critic model configured"
             )
@@ -416,7 +416,7 @@ class CriticVerifier:
             check = CheckResult(name="critic", status="skipped", summary="static checks failed")
         else:
             events = [e for e in state.events if e.change_id in llm_changes]
-            check, objections = await self._critic.review(patch.diff, events, state.source_dir)
+            check, objections = await self.critic.review(patch.diff, events, state.source_dir)
         return report.model_copy(
             update={"checks": [*report.checks, check], "objections": objections}
         )

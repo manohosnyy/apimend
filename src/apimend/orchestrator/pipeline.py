@@ -23,8 +23,8 @@ from typing import Any
 from apimend.agents.analyst import StaticAnalyst
 from apimend.agents.fixer import StaticFixer
 from apimend.agents.planner import StaticPlanner
-from apimend.agents.verifier import StaticVerifier
 from apimend.agents.watcher import StaticWatcher
+from apimend.config import ApimendConfig
 from apimend.errors import BudgetExceededError, ManifestError, SandboxError, ToolError
 from apimend.log import get_logger
 from apimend.models import (
@@ -49,6 +49,7 @@ from apimend.orchestrator.interface import (
     Watcher,
 )
 from apimend.orchestrator.repair import feedback_from
+from apimend.orchestrator.stages import Stages, build_stages
 from apimend.registry.schema import Manifest
 from apimend.registry.validation import missing_operation_targets, missing_to_version_targets
 from apimend.tools import sandbox
@@ -357,23 +358,35 @@ async def fix(
     branch: str | None = None,
     test_env: Mapping[str, str] | None = None,
     from_document: Mapping[str, Any] | None = None,
+    stages: Stages | None = None,
 ) -> FixResult:
     """Fix, verify and (if verified) commit a local branch, in an isolated worktree.
 
     The user's working tree is never touched: the run starts from `HEAD` in a temp
     worktree, which is removed afterwards. Only the Fixer's files are committed.
-    The repo's tests get an allowlisted environment plus `test_env`.
+    The repo's tests get an allowlisted environment plus `test_env`. Without `stages`
+    the run is fully deterministic.
     """
     check_fix_inputs(manifest, from_spec, to_spec)
     interpreter = find_python(repo, python)
     branch_name = branch or f"apimend/{manifest.release.id}"
     await sandbox.check_new_branch(repo, branch_name)
+    stages = stages or build_stages(
+        ApimendConfig(),
+        from_spec=from_spec,
+        to_spec=to_spec,
+        python=interpreter,
+        test_env=test_env,
+        from_document=from_document,
+        use_llm=False,
+    )
     pipeline = Pipeline(
         watcher=StaticWatcher(manifest),
-        analyst=StaticAnalyst(from_spec),
-        planner=StaticPlanner(),
-        fixer=StaticFixer(),
-        verifier=StaticVerifier(to_spec, python=interpreter, env=test_env, from_spec=from_document),
+        analyst=stages.analyst,
+        planner=stages.planner,
+        fixer=stages.fixer,
+        verifier=stages.verifier,
+        max_repair_rounds=stages.max_repair_rounds,
     )
     commit: str | None = None
     commit_error: str | None = None

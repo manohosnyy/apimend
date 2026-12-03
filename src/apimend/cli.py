@@ -24,8 +24,10 @@ from apimend.orchestrator.interface import Analyst
 from apimend.orchestrator.pipeline import FixResult
 from apimend.orchestrator.pipeline import fix as run_fix
 from apimend.orchestrator.pipeline import scan as run_scan
+from apimend.orchestrator.stages import build_stages
 from apimend.registry.loader import load_manifest
 from apimend.report import render_report, render_summary
+from apimend.tools.checks import find_python
 from apimend.tools.openapi_spec import SpecIndex, load_spec, load_spec_document
 
 app = typer.Typer(
@@ -153,13 +155,21 @@ def _render_table(state: RunState) -> str:
     return "\n".join(lines)
 
 
-def _llm_off_note(repo: Path) -> str:
+def _llm_off_note(repo: Path, command: str = "scan") -> str:
+    what, whose = ("analysis", "scanned") if command == "scan" else ("fixes", "fixed")
     if (repo / CONFIG_FILE).is_file():
         return (
-            f"note: LLM analysis off: scan never takes a model or budget from the scanned "
+            f"note: LLM {what} off: {command} never takes a model or budget from the {whose} "
             f"repo's {CONFIG_FILE}; pass --model or --config"
         )
-    return "note: LLM analysis off: no model chosen; pass --model or --config"
+    return f"note: LLM {what} off: no model chosen; pass --model or --config"
+
+
+def _cost_line(budget: RunBudget) -> str:
+    cost = f"LLM cost: ${budget.spent:.4f}"
+    if budget.unpriced_runs:
+        cost += f" ({_plural(budget.unpriced_runs, 'unpriced run')})"
+    return cost
 
 
 @app.command()
@@ -218,10 +228,7 @@ def scan(
             return
         typer.echo(_render_table(state))
         if budget is not None:
-            cost = f"LLM cost: ${budget.spent:.4f}"
-            if budget.unpriced_runs:
-                cost += f" ({_plural(budget.unpriced_runs, 'unpriced run')})"
-            typer.echo(cost)
+            typer.echo(_cost_line(budget))
 
 
 _OWN_CREDENTIALS = frozenset({"GITHUB_TOKEN", "GH_TOKEN"})
@@ -305,23 +312,68 @@ def fix(
             help="Pass this environment variable to the repo's tests (repeatable).",
         ),
     ] = None,
+    model: Annotated[
+        str | None,
+        typer.Option(
+            "--model",
+            metavar="PROVIDER:MODEL",
+            help="Model for every LLM role (default: models.<role> or models.default).",
+        ),
+    ] = None,
+    static: Annotated[
+        bool, typer.Option("--static", help="Use only the deterministic pipeline, no model.")
+    ] = False,
+    config: Annotated[
+        Path | None,
+        typer.Option(help="Your config file for models, budget and conventions."),
+    ] = None,
+    max_cost: Annotated[
+        float | None,
+        typer.Option(
+            "--max-cost", min=0, help="LLM budget in USD (default: the config's, else 2.00)."
+        ),
+    ] = None,
 ) -> None:
-    """Fix affected call sites, verify them against the new spec, commit a branch."""
+    """Fix affected call sites, verify them against the new spec, commit a branch.
+
+    LLM fixes run only with --model or --config: the fixed repo's own .apimend.yml
+    never chooses a model or a budget, so it can't spend your credits.
+    """
     with _user_errors():
         if not local:
             raise ConfigError("GitHub mode is `apimend run`; use `fix --local` for a local branch")
+        if model is not None and static:
+            raise ConfigError("--model and --static cannot be used together")
         test_env = _passed_env(pass_env)
+        settings = find_config(repo, config) if config is not None else ApimendConfig()
+        if not static and resolve_model("fixer", settings, override=model) is None:
+            typer.echo(_llm_off_note(repo, "fix"), err=True)
         from_document = load_spec_document(spec)
+        from_index = SpecIndex.from_document(from_document)
+        to_document = load_spec_document(to_spec)
+        interpreter = find_python(repo, python)
+        stages = build_stages(
+            settings,
+            from_spec=from_index,
+            to_spec=to_document,
+            python=interpreter,
+            test_env=test_env,
+            from_document=from_document,
+            model_override=model,
+            max_cost=max_cost,
+            use_llm=not static,
+        )
         result = asyncio.run(
             run_fix(
                 repo,
                 load_manifest(manifest),
-                SpecIndex.from_document(from_document),
-                load_spec_document(to_spec),
-                python=python,
+                from_index,
+                to_document,
+                python=interpreter,
                 branch=branch,
                 test_env=test_env,
                 from_document=from_document,
+                stages=stages,
             )
         )
         try:
@@ -330,6 +382,8 @@ def fix(
             raise ConfigError(f"cannot write report {report}: {exc}") from exc
         line, code = _fix_summary(result, report)
         typer.echo(line)
+        if stages.budget is not None:
+            typer.echo(_cost_line(stages.budget))
         if code:
             raise typer.Exit(code=code)
 
@@ -450,6 +504,9 @@ def run(
                 python=python,
                 test_env=test_env,
                 from_document=from_document,
+                # In GitHub mode the repository's own config is the user's: it may
+                # choose models.
+                use_llm=True,
             )
         )
         summary_path = summary or (
@@ -464,3 +521,5 @@ def run(
             except OSError as exc:
                 raise ConfigError(f"cannot write summary {summary_path}: {exc}") from exc
         typer.echo(_run_summary(result))
+        if result.budget is not None:
+            typer.echo(_cost_line(result.budget))

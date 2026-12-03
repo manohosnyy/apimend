@@ -140,3 +140,56 @@ def test_watcher_maps_every_transform_kind(tmp_path: Path) -> None:
         header="Acme-Version", from_version="2026-05-01", to_version="2026-11-01"
     )
     assert {e.fixability for e in events.values()} == {"assisted", "auto"}
+
+
+def test_static_watcher_maps_a_webhook_change(tmp_path: Path) -> None:
+    import yaml
+
+    from apimend.models import PayloadShapeChangeSpec, WebhookRef
+    from apimend.registry.schema import Manifest
+
+    data = yaml.safe_load(MANIFEST.read_text())
+    data["changes"].append(
+        {
+            "id": "acmepay/2026-11-01/webhook-charge-source-renamed",
+            "kind": "webhook-payload-changed",
+            "category": "breaking",
+            "severity": "error",
+            "target": {
+                "type": "webhook",
+                "event": "charge.succeeded",
+                "location": "payload",
+                "pointer": "/data/object/source",
+            },
+            "fixability": "auto",
+            "summary": "`charge.succeeded` payloads carry `payment_method` instead of `source`.",
+            "migration": {
+                "transforms": [
+                    {
+                        "payload_shape_change": {
+                            "pointer": "/data/object",
+                            "from": "/source",
+                            "to": "/payment_method",
+                        }
+                    }
+                ]
+            },
+            "evidence": ["https://docs.acmepay.example/changelog#2026-11-01"],
+        }
+    )
+    events = asyncio.run(
+        StaticWatcher(Manifest.model_validate(data)).watch(RunState(repo=tmp_path))
+    )
+
+    event = events[-1]
+    assert event.operation == WebhookRef(event="charge.succeeded")
+    assert event.location == "payload"
+    assert event.pointer == "/data/object/source"
+    assert event.transforms == [
+        PayloadShapeChangeSpec(
+            transform="payload_shape_change",
+            pointer="/data/object",
+            from_pointer="/source",
+            to_pointer="/payment_method",
+        )
+    ]

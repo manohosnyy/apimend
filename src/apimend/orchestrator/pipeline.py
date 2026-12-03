@@ -340,7 +340,7 @@ def check_fix_inputs(
 
 def _removal(change: Change, to_version: str) -> Change:
     guidance = (
-        f"{change.target.operation} is not in the {to_version} spec: the operation was "
+        f"{change.target.ref} is not in the {to_version} spec: the operation was "
         "removed. Move these calls to its replacement by hand; apimend does not edit them."
     )
     data = change.model_dump(mode="json", by_alias=True, exclude_none=True)

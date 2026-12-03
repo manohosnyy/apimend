@@ -33,6 +33,7 @@ from apimend.models import (
     Location,
     ManualSpec,
     OperationRef,
+    PayloadShapeChangeSpec,
     RenameFieldSpec,
     ReplaceOperationSpec,
     RunState,
@@ -49,6 +50,7 @@ from apimend.registry.schema import (
     ManualTransform,
     Migration,
     OperationTarget,
+    PayloadShapeChangeTransform,
     Provider,
     Release,
     RenameFieldTransform,
@@ -115,6 +117,14 @@ def _spec(transform: Transform) -> TransformSpec:
     if isinstance(transform, BumpVersionTransform):
         b = transform.bump_version
         return BumpVersionSpec(header=b.header, path=b.path, from_version=b.from_, to_version=b.to)
+    if isinstance(transform, PayloadShapeChangeTransform):
+        p = transform.payload_shape_change
+        return PayloadShapeChangeSpec(
+            transform="payload_shape_change",
+            pointer=p.pointer,
+            from_pointer=p.from_,
+            to_pointer=p.to,
+        )
     return ManualSpec(guidance=transform.manual.guidance)
 
 
@@ -405,7 +415,10 @@ def _fact_problems(change: Change, manifest: Manifest) -> list[str]:
                 )
         elif isinstance(transform, ReplaceOperationTransform):
             move = transform.replace_operation
-            if move.from_ != change.target.operation:
+            if (
+                not isinstance(change.target, OperationTarget)
+                or move.from_ != change.target.operation
+            ):
                 problems.append("replace_operation must start at the change's own operation")
                 continue
             old = set(_PATH_PARAM.findall(move.from_ref.path))
@@ -556,6 +569,7 @@ def build_prompt(
         f"  location: {c.target.location}\n  pointer: {c.target.pointer or '(whole operation)'}\n"
         f"  diff: {c.summary}"
         for c in batch
+        if isinstance(c.target, OperationTarget)
     )
     registry = "\n".join(
         f"- {k.kind} (max fixability: {k.max_fixability or 'adoption only'}): {k.description}"

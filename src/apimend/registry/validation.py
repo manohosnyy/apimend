@@ -17,6 +17,7 @@ from apimend.registry.schema import (
     AddRequiredFieldTransform,
     Change,
     Manifest,
+    OperationTarget,
     RenameFieldTransform,
     ReplaceOperation,
     ReplaceOperationTransform,
@@ -35,7 +36,7 @@ class SpecPair:
 
 
 def _missing_from(change: Change, operations: Collection[OperationRef]) -> list[str]:
-    if change.target.ref in operations:
+    if not isinstance(change.target, OperationTarget) or change.target.ref in operations:
         return []
     return [f"{change.id}: {change.target.ref} not in spec"]
 
@@ -62,7 +63,8 @@ def removed_targets(manifest: Manifest, operations: Collection[OperationRef]) ->
     return {
         change.id
         for change in manifest.changes
-        if change.target.ref not in operations
+        if isinstance(change.target, OperationTarget)
+        and change.target.ref not in operations
         and not any(r.from_ref == change.target.ref for r in _replacements(change))
     }
 
@@ -107,6 +109,9 @@ def _target_problems(change: Change, specs: SpecPair) -> list[str]:
     """Operation targets (from- and to-spec) and field-level transform targets."""
     # Manifest spec §9: the target exists in from_version; only replacement operations
     # must exist in to_version (a removed operation is a valid, unfixable change).
+    target = change.target
+    if not isinstance(target, OperationTarget):
+        return []  # webhook targets are checked by the webhook checks
     problems = _missing_from(change, _operations(specs.from_document))
     to_operations = _operations(specs.to_document)
     problems += [
@@ -115,10 +120,10 @@ def _target_problems(change: Change, specs: SpecPair) -> list[str]:
         if isinstance(t, ReplaceOperationTransform)
         and t.replace_operation.to_ref not in to_operations
     ]
-    location = change.target.location
+    location = target.location
     if location.startswith("response."):
         return problems
-    op = change.target.ref
+    op = target.ref
     from_fields = request_fields(specs.from_document, op, location)
     to_fields = request_fields(specs.to_document, op, location)
 

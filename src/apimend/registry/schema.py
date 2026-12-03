@@ -1,9 +1,9 @@
 """Migration-manifest schema (docs/manifest-spec.md), the source of truth for the format.
 
-Supported so far: `operation` targets; the transforms `rename_field`,
-`add_required_field`, `replace_operation`, `bump_version` and `manual`; spec pins
-(`release.from_spec` / `to_spec`) and `adoption` on feature changes. Later slices
-widen `Target` (webhooks in S7) and `Transform`. Unknown keys are rejected, so a
+Supported so far: `operation` and `webhook` targets; the transforms `rename_field`,
+`add_required_field`, `replace_operation`, `bump_version`, `payload_shape_change` and
+`manual`; spec pins (`release.from_spec` / `to_spec`) and `adoption` on feature changes.
+Later slices widen `Transform`. Unknown keys are rejected, so a
 manifest using a feature this version doesn't support fails loudly instead of being
 half-understood.
 
@@ -14,11 +14,20 @@ from __future__ import annotations
 
 import json
 from datetime import date
-from typing import Any, Literal, Self
+from typing import Annotated, Any, Literal, Self
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
-from apimend.models import Category, Fixability, Location, OperationRef, Provenance, Severity
+from apimend.models import (
+    Category,
+    Fixability,
+    Location,
+    OperationRef,
+    Provenance,
+    Severity,
+    WebhookLocation,
+    WebhookRef,
+)
 
 _JSON_POINTER = r"^(/[^/]+)+$"
 _CHANGE_ID = r"^[a-z0-9][a-z0-9-]*/[A-Za-z0-9._-]+/[a-z0-9][a-z0-9-]*$"
@@ -92,7 +101,21 @@ class OperationTarget(_Strict):
         return _operation_ref(self.operation)
 
 
-Target = OperationTarget
+class WebhookTarget(_Strict):
+    """The consumer *receives* this webhook event (manifest spec §4.2)."""
+
+    type: Literal["webhook"]
+    event: str = Field(pattern=r"^\S+$")
+    location: WebhookLocation
+    pointer: str
+    sdk_symbols: dict[str, list[str]] = Field(default_factory=dict[str, list[str]])
+
+    @property
+    def ref(self) -> WebhookRef:
+        return WebhookRef(event=self.event)
+
+
+Target = Annotated[OperationTarget | WebhookTarget, Field(discriminator="type")]
 
 
 class Lifecycle(_Strict):
@@ -173,6 +196,18 @@ class BumpVersionTransform(_Strict):
     bump_version: BumpVersion
 
 
+class PayloadShapeChange(_Strict):
+    model_config = ConfigDict(frozen=True, extra="forbid", populate_by_name=True)
+
+    pointer: str = Field(pattern=_JSON_POINTER)
+    from_: str = Field(alias="from", pattern=_JSON_POINTER)
+    to: str = Field(pattern=_JSON_POINTER)
+
+
+class PayloadShapeChangeTransform(_Strict):
+    payload_shape_change: PayloadShapeChange
+
+
 class Manual(_Strict):
     guidance: str = Field(min_length=1)
 
@@ -186,6 +221,7 @@ Transform = (
     | AddRequiredFieldTransform
     | ReplaceOperationTransform
     | BumpVersionTransform
+    | PayloadShapeChangeTransform
     | ManualTransform
 )
 
@@ -227,6 +263,24 @@ class Change(_Strict):
     def _adoption_only_on_features(self) -> Self:
         if self.adoption is not None and self.category != "feature":
             raise ValueError("adoption is allowed only on category: feature")
+        return self
+
+    @model_validator(mode="after")
+    def _transforms_fit_the_target(self) -> Self:
+        transforms = self.migration.transforms
+        has_shape = any(isinstance(t, PayloadShapeChangeTransform) for t in transforms)
+        target = self.target
+        if isinstance(target, WebhookTarget) and not all(
+            isinstance(t, PayloadShapeChangeTransform | ManualTransform) for t in transforms
+        ):
+            raise ValueError("webhook targets take only payload_shape_change and manual transforms")
+        body = target.location == (
+            "payload" if isinstance(target, WebhookTarget) else "response.body"
+        )
+        if has_shape and not body:
+            raise ValueError(
+                "payload_shape_change applies only to webhook payloads and response bodies"
+            )
         return self
 
     @model_validator(mode="after")

@@ -386,7 +386,7 @@ def test_ast_guard_ignores_non_secret_settings() -> None:
 
 def test_ast_guard_counts_dynamic_access_separately() -> None:
     before = "import os\nk = os.environ['A']\n"
-    after = "import os\nname = 'A'\nk = os.environ[name]\n"
+    after = "import os\ndef k(name):\n    return os.environ[name]\n"
 
     [violation] = find_python_violations("app.py", before, after)
 
@@ -403,3 +403,45 @@ def test_ast_guard_new_file_with_env_access() -> None:
     [violation] = find_python_violations("new.py", None, "import os\nk = os.getenv('K')\n")
 
     assert violation.rule == "secret_reference_changed"
+
+
+def test_ast_guard_resolves_constant_fed_env_key() -> None:
+    before = "import os\nNAME = 'ACME_KEY'\nk = os.environ[NAME]\n"
+    after = "import os\nNAME = 'OTHER_KEY'\nk = os.environ[NAME]\n"
+
+    [violation] = find_python_violations("app.py", before, after)
+
+    assert "ACME_KEY" in violation.detail
+    assert "OTHER_KEY" in violation.detail
+
+
+def test_ast_guard_fails_closed_on_env_name_change_with_dynamic_access() -> None:
+    before = "import os\ndef k(p):\n    return os.environ[p + 'KEY']\nk('ACME_')\n"
+    after = "import os\ndef k(p):\n    return os.environ[p + 'KEY']\nk('OTHER_')\n"
+
+    [violation] = find_python_violations("app.py", before, after)
+
+    assert violation.rule == "secret_reference_changed"
+
+
+def test_ast_guard_catches_getattr_on_settings() -> None:
+    before = "key = getattr(settings, 'ACME_API_KEY')\n"
+    after = "key = getattr(settings, 'OTHER_API_KEY')\n"
+
+    assert len(find_python_violations("app.py", before, after)) == 1
+
+
+def test_ast_guard_follows_settings_alias() -> None:
+    before = "from app.config import settings as s\nkey = s.ACME_API_KEY\n"
+    after = "from app.config import settings as s\nkey = s.OTHER_API_KEY\n"
+
+    assert len(find_python_violations("app.py", before, after)) == 1
+
+
+def test_ast_guard_catches_swapped_references() -> None:
+    before = "import os\nlive = os.environ['LIVE_KEY']\ntest = os.environ['TEST_KEY']\n"
+    after = "import os\nlive = os.environ['TEST_KEY']\ntest = os.environ['LIVE_KEY']\n"
+
+    [violation] = find_python_violations("app.py", before, after)
+
+    assert "order" in violation.detail

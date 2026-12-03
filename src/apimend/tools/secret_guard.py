@@ -353,9 +353,12 @@ def ensure_safe(diff: str) -> None:
 
 _SECRET_STORES = re.compile(r"(?i)^(settings|config|conf|secrets|vault|env)$")
 _SECRET_NAME = re.compile(r"(?i)(api_?key|secret|password|passwd|token|credential|private_?key)")
+# Strings that could be (part of) an environment variable name.
+_ENV_NAME_PART = re.compile(r"^[A-Z][A-Z0-9_]+$")
 _ENV_OBJECTS = frozenset({"environ", "environb"})
 _ENV_GETTERS = frozenset({"getenv", "getenvb"})
 _ENV_OBJECT_METHODS = frozenset({"get", "setdefault", "pop"})
+_NON_LITERAL_STORE = "<non-literal settings access>"
 
 
 def _last_name(node: ast.expr) -> str | None:
@@ -372,55 +375,83 @@ def _string(node: ast.expr | None) -> str | None:
     return None
 
 
+def _assignments(tree: ast.Module) -> list[tuple[str, ast.expr]]:
+    pairs: list[tuple[str, ast.expr]] = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Assign):
+            pairs += [(t.id, node.value) for t in node.targets if isinstance(t, ast.Name)]
+        elif (
+            isinstance(node, ast.AnnAssign)
+            and node.value is not None
+            and isinstance(node.target, ast.Name)
+        ):
+            pairs.append((node.target.id, node.value))
+    return pairs
+
+
 class _SecretReferences:
-    """Secret references in one module: environment accesses (by name, or
-    `_NON_LITERAL`) and secret-named keys read from a settings-like store."""
+    """Secret references in one module, in source order: environment accesses (by name,
+    or `_NON_LITERAL`) and secret-named keys read from a settings-like store."""
 
     def __init__(self, tree: ast.Module) -> None:
-        self.names: Counter[str] = Counter()
+        self._found: list[tuple[int, int, str]] = []
         self._os = {"os"}
         self._env_objects = set(_ENV_OBJECTS)
         self._env_getters = set(_ENV_GETTERS)
+        self._stores: set[str] = set()
         self._consumed: set[int] = set()
-        self._aliases(tree)
+        assigned = _assignments(tree)
+        counts = Counter(name for name, _ in assigned)
+        # Names bound exactly once to a string: `NAME = "ACME_KEY"; os.environ[NAME]`.
+        self._constants = {
+            name: text
+            for name, value in assigned
+            if counts[name] == 1 and (text := _string(value)) is not None
+        }
+        self._aliases(tree, assigned)
         self._collect(tree)
+        self._found.sort()
+        self.sequence = [name for _, _, name in self._found]
+        self.names = Counter(self.sequence)
+        # Only meaningful when an access can't be named: then any env-like string counts.
+        parts: list[str] = [
+            node.value
+            for node in ast.walk(tree)
+            if isinstance(node, ast.Constant)
+            and isinstance(node.value, str)
+            and _ENV_NAME_PART.match(node.value)
+        ]
+        self.name_parts = Counter(parts)
 
-    def _aliases(self, tree: ast.Module) -> None:
+    def _aliases(self, tree: ast.Module, assigned: list[tuple[str, ast.expr]]) -> None:
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                self._os |= {a.asname for a in node.names if a.name == "os" and a.asname}
+            elif isinstance(node, ast.ImportFrom):
+                for alias in node.names:
+                    bound = alias.asname or alias.name
+                    if node.module == "os" and alias.name in _ENV_OBJECTS:
+                        self._env_objects.add(bound)
+                    elif node.module == "os" and alias.name in _ENV_GETTERS:
+                        self._env_getters.add(bound)
+                    elif _SECRET_STORES.match(alias.name):
+                        self._stores.add(bound)
         # Repeat until stable, so `E = os.environ; get = E.get` resolves in any order.
         changed = True
         while changed:
             changed = False
-            for node in ast.walk(tree):
-                if isinstance(node, ast.Import):
-                    for alias in node.names:
-                        if alias.name == "os" and alias.asname and alias.asname not in self._os:
-                            self._os.add(alias.asname)
-                            changed = True
-                elif isinstance(node, ast.ImportFrom) and node.module == "os":
-                    for alias in node.names:
-                        bound = alias.asname or alias.name
-                        if alias.name in _ENV_OBJECTS and bound not in self._env_objects:
-                            self._env_objects.add(bound)
-                            changed = True
-                        elif alias.name in _ENV_GETTERS and bound not in self._env_getters:
-                            self._env_getters.add(bound)
-                            changed = True
-                elif isinstance(node, ast.Assign | ast.AnnAssign):
-                    targets = node.targets if isinstance(node, ast.Assign) else [node.target]
-                    if node.value is None:
-                        continue
-                    for target in targets:
-                        if not isinstance(target, ast.Name):
-                            continue
-                        if self._is_env_object(node.value):
-                            pool = self._env_objects
-                        elif self._is_env_getter(node.value):
-                            pool = self._env_getters
-                        else:
-                            continue
-                        if target.id not in pool:
-                            pool.add(target.id)
-                            changed = True
+            for name, value in assigned:
+                if self._is_env_object(value):
+                    pool = self._env_objects
+                elif self._is_env_getter(value):
+                    pool = self._env_getters
+                elif self._is_store(value):
+                    pool = self._stores
+                else:
+                    continue
+                if name not in pool:
+                    pool.add(name)
+                    changed = True
 
     def _is_env_object(self, node: ast.expr) -> bool:
         if isinstance(node, ast.Name):
@@ -441,35 +472,56 @@ class _SecretReferences:
             return node.value.id in self._os
         return node.attr in _ENV_OBJECT_METHODS and self._is_env_object(node.value)
 
-    def _env(self, key: ast.expr | None) -> None:
-        literal = _string(key)
-        self.names[literal if literal is not None else _NON_LITERAL] += 1
+    def _is_store(self, node: ast.expr) -> bool:
+        if isinstance(node, ast.Name) and node.id in self._stores:
+            return True
+        name = _last_name(node)
+        return name is not None and _SECRET_STORES.match(name) is not None
 
-    def _store(self, base: ast.expr, key: str | None, form: str) -> None:
-        store = _last_name(base)
-        if store and key and _SECRET_STORES.match(store) and _SECRET_NAME.search(key):
-            self.names[form.format(store=store, key=key)] += 1
+    def _add(self, node: ast.AST, name: str) -> None:
+        self._found.append((getattr(node, "lineno", 0), getattr(node, "col_offset", 0), name))
+
+    def _env(self, node: ast.AST, key: ast.expr | None) -> None:
+        literal = _string(key)
+        if literal is None and isinstance(key, ast.Name):
+            literal = self._constants.get(key.id)
+        self._add(node, literal if literal is not None else _NON_LITERAL)
+
+    def _store(self, node: ast.AST, base: ast.expr, key: ast.expr | str | None, form: str) -> None:
+        if not self._is_store(base):
+            return
+        text = key if isinstance(key, str) else _string(key)
+        if text is None and isinstance(key, ast.Name):
+            text = self._constants.get(key.id)
+        if text is None and key is not None:
+            self._add(node, _NON_LITERAL_STORE)
+        elif text is not None and _SECRET_NAME.search(text):
+            self._add(node, form.format(store=_last_name(base) or "?", key=text))
 
     def _collect(self, tree: ast.Module) -> None:
         nodes = list(ast.walk(tree))
         for node in nodes:
             if isinstance(node, ast.Subscript) and self._is_env_object(node.value):
                 self._consumed.add(id(node.value))
-                self._env(node.slice)
+                self._env(node, node.slice)
             elif isinstance(node, ast.Call) and self._is_env_getter(node.func):
                 self._consumed.add(id(node.func))
                 if isinstance(node.func, ast.Attribute):
                     self._consumed.add(id(node.func.value))
-                self._env(node.args[0] if node.args else None)
+                self._env(node, node.args[0] if node.args else None)
             elif isinstance(node, ast.Subscript):
-                self._store(node.value, _string(node.slice), "{store}[{key}]")
+                self._store(node, node.value, node.slice, "{store}[{key}]")
             elif isinstance(node, ast.Attribute):
-                self._store(node.value, node.attr, "{store}.{key}")
-            if isinstance(node, ast.Call) and node.args:
-                key = _string(node.args[0])
+                self._store(node, node.value, node.attr, "{store}.{key}")
+            if not isinstance(node, ast.Call):
+                continue
+            if isinstance(node.func, ast.Name) and node.func.id == "getattr" and node.args:
+                key = node.args[1] if len(node.args) > 1 else None
+                self._store(node, node.args[0], key, "{store}.{key}")
+            elif node.args:
                 if isinstance(node.func, ast.Attribute):
-                    self._store(node.func.value, key, "{store}(" + "{key})")
-                self._store(node.func, key, "{store}(" + "{key})")
+                    self._store(node, node.func.value, node.args[0], "{store}(" + "{key})")
+                self._store(node, node.func, node.args[0], "{store}(" + "{key})")
         # Any other use of the environment object (`dict(os.environ)`, `E = os.environ`)
         # is an access whose names can't be known.
         for node in nodes:
@@ -478,21 +530,21 @@ class _SecretReferences:
                 and id(node) not in self._consumed
                 and self._is_env_object(node)
             ):
-                self.names[_NON_LITERAL] += 1
-
-
-def _python_references(source: str) -> Counter[str]:
-    return _SecretReferences(ast.parse(source)).names
+                self._add(node, _NON_LITERAL)
 
 
 def find_python_violations(
     file: str, before: str | None, after: str | None
 ) -> list[SecretViolation]:
     """Compare the secret references of a whole Python file before and after a change.
-    `None` stands for a file that doesn't exist on that side."""
+    `None` stands for a file that doesn't exist on that side.
+
+    Fails closed: references that swap places count as a change, and when either side
+    has an access whose name can't be resolved, any change to an env-name-like string
+    in the file counts too."""
     try:
-        old = _python_references(before) if before is not None else Counter[str]()
-        new = _python_references(after) if after is not None else Counter[str]()
+        old = _SecretReferences(ast.parse(before)) if before is not None else None
+        new = _SecretReferences(ast.parse(after)) if after is not None else None
     except (SyntaxError, ValueError) as exc:
         detail = cast(str, getattr(exc, "msg", None) or "cannot parse the file")
         return [
@@ -500,14 +552,26 @@ def find_python_violations(
                 file=file, rule="uninspectable_change", detail=f"not valid Python: {detail}"
             )
         ]
-    if old == new:
-        return []
-    gone = ", ".join(sorted((old - new).elements())) or "none"
-    added = ", ".join(sorted((new - old).elements())) or "none"
-    return [
-        SecretViolation(
-            file=file,
-            rule="secret_reference_changed",
-            detail=f"secret references removed: {gone}; added: {added}",
+    old_names = old.names if old else Counter[str]()
+    new_names = new.names if new else Counter[str]()
+
+    def violation(detail: str) -> list[SecretViolation]:
+        return [SecretViolation(file=file, rule="secret_reference_changed", detail=detail)]
+
+    if old_names != new_names:
+        gone = ", ".join(sorted((old_names - new_names).elements())) or "none"
+        added = ", ".join(sorted((new_names - old_names).elements())) or "none"
+        return violation(f"secret references removed: {gone}; added: {added}")
+    if old and new and old.sequence != new.sequence:
+        return violation("secret references changed order: " + ", ".join(new.sequence))
+    dynamic = {_NON_LITERAL, _NON_LITERAL_STORE} & (old_names.keys() | new_names.keys())
+    old_parts = old.name_parts if old else Counter[str]()
+    new_parts = new.name_parts if new else Counter[str]()
+    if dynamic and old_parts != new_parts:
+        gone = ", ".join(sorted((old_parts - new_parts).elements())) or "none"
+        added = ", ".join(sorted((new_parts - old_parts).elements())) or "none"
+        return violation(
+            "the file reads secrets by computed names, and env-like strings changed: "
+            f"removed {gone}; added {added}"
         )
-    ]
+    return []

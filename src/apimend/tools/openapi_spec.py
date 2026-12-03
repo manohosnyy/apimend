@@ -23,6 +23,7 @@ class SpecIndex(BaseModel):
 
     servers: tuple[str, ...]
     operations: frozenset[OperationRef]
+    webhooks: frozenset[str] | None = None
 
     @property
     def paths(self) -> frozenset[str]:
@@ -48,7 +49,13 @@ class SpecIndex(BaseModel):
                 for key in cast(Mapping[Any, Any], item):
                     if isinstance(key, str) and key.lower() in HTTP_METHODS:
                         operations.add(OperationRef(method=key, path=path))
-        return cls(servers=tuple(servers), operations=frozenset(operations))
+        raw_hooks = doc.get("webhooks")
+        webhooks = (
+            frozenset(k for k in cast(Mapping[Any, Any], raw_hooks) if isinstance(k, str))
+            if isinstance(raw_hooks, Mapping)
+            else None
+        )
+        return cls(servers=tuple(servers), operations=frozenset(operations), webhooks=webhooks)
 
 
 def _as_list(value: object) -> list[Any]:
@@ -121,7 +128,12 @@ def operation_excerpt(
     """The operation's parameters and request body, in-document `$ref`s inlined (depth
     at most 4), as compact JSON cut to `limit` characters. "" if the spec lacks it."""
     if isinstance(operation, WebhookRef):
-        return ""  # webhook excerpts arrive with the webhook verifier
+        hook = webhook_operation(document, operation.event)
+        if hook is None or hook.get("requestBody") is None:
+            return ""
+        return _compact(
+            _inline({"requestBody": hook["requestBody"]}, document, 0, [_MAX_NODES]), limit
+        )
     paths = document.get("paths")
     item = (
         cast(Mapping[str, Any], paths).get(operation.path) if isinstance(paths, Mapping) else None
@@ -138,8 +150,11 @@ def operation_excerpt(
     }
     if body.get("requestBody") is not None:
         excerpt["requestBody"] = body["requestBody"]
-    inlined = _inline(excerpt, document, 0, [_MAX_NODES])
-    text = json.dumps(inlined, separators=(",", ":"), ensure_ascii=False)
+    return _compact(_inline(excerpt, document, 0, [_MAX_NODES]), limit)
+
+
+def _compact(node: object, limit: int) -> str:
+    text = json.dumps(node, separators=(",", ":"), ensure_ascii=False)
     return text if len(text) <= limit else text[: limit - 1] + "…"
 
 
@@ -270,3 +285,41 @@ def request_fields(
         if mapping.get("in") == where and isinstance(name, str):
             names.add(normalize_pointer(name, location))
     return frozenset(names)
+
+
+def webhook_operation(document: Mapping[str, Any], event: str) -> Mapping[str, Any] | None:
+    """`webhooks[event]`'s `post` operation, else its first HTTP-method operation."""
+    hooks = document.get("webhooks")
+    if not isinstance(hooks, Mapping):
+        return None
+    item = _resolve(cast(Mapping[str, Any], hooks).get(event), document, frozenset())
+    if not isinstance(item, Mapping):
+        return None
+    path_item = cast(Mapping[str, Any], item)
+    keys = ["post", *(k for k in path_item if k.lower() in HTTP_METHODS)]
+    for key in keys:
+        op = path_item.get(key)
+        if isinstance(op, Mapping):
+            return cast(Mapping[str, Any], op)
+    return None
+
+
+def webhook_payload_fields(document: Mapping[str, Any], event: str) -> frozenset[str] | None:
+    """Pointers of the properties of the webhook's JSON request body, walked like
+    `request_fields`' body branch. None if the event or its body is missing."""
+    op = webhook_operation(document, event)
+    if op is None:
+        return None
+    body = _resolve(op.get("requestBody"), document, frozenset())
+    content = cast(Mapping[str, Any], body).get("content") if isinstance(body, Mapping) else None
+    if not isinstance(content, Mapping):
+        return None
+    out: set[str] = set()
+    budget = [_MAX_NODES]
+    found = False
+    for media_type, media in cast(Mapping[str, Any], content).items():
+        if "json" in str(media_type).lower() and isinstance(media, Mapping):
+            found = True
+            schema = cast(Mapping[str, Any], media).get("schema")
+            _body_fields(schema, document, "", 0, frozenset(), budget, out)
+    return frozenset(out) if found else None

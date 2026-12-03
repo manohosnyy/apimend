@@ -9,7 +9,7 @@ import pytest
 import yaml
 
 from apimend.errors import ToolError
-from apimend.models import Location, OperationRef
+from apimend.models import Location, OperationRef, WebhookRef
 from apimend.tools.openapi_spec import (
     SpecIndex,
     load_spec,
@@ -17,6 +17,7 @@ from apimend.tools.openapi_spec import (
     normalize_pointer,
     operation_excerpt,
     request_fields,
+    webhook_payload_fields,
 )
 
 DOC: dict[str, Any] = {
@@ -302,3 +303,29 @@ def test_field_walk_is_capped_by_the_node_budget() -> None:
 
     assert fields is not None
     assert len(fields) <= 5_000
+
+
+def test_spec_index_lists_webhooks(fixtures_dir: Path) -> None:
+    doc = json.loads((fixtures_dir / "acmepay" / "openapi-2026-11-01.json").read_text())
+    assert SpecIndex.from_document(doc).webhooks == frozenset({"charge.succeeded"})
+    assert SpecIndex.from_document({"paths": {}}).webhooks is None
+
+
+def test_webhook_payload_fields(fixtures_dir: Path) -> None:
+    old = json.loads((fixtures_dir / "acmepay" / "openapi-2026-05-01.json").read_text())
+    new = json.loads((fixtures_dir / "acmepay" / "openapi-2026-11-01.json").read_text())
+    old_fields = webhook_payload_fields(old, "charge.succeeded")
+    new_fields = webhook_payload_fields(new, "charge.succeeded")
+    assert old_fields is not None
+    assert new_fields is not None
+    assert "/data/object/source" in old_fields
+    assert "/data/object/payment_method" not in old_fields
+    assert "/data/object/payment_method" in new_fields
+    assert "/data/object/source" not in new_fields
+    assert webhook_payload_fields(new, "nope.never") is None
+
+
+def test_operation_excerpt_for_a_webhook(fixtures_dir: Path) -> None:
+    new = json.loads((fixtures_dir / "acmepay" / "openapi-2026-11-01.json").read_text())
+    assert "payment_method" in operation_excerpt(new, WebhookRef(event="charge.succeeded"))
+    assert operation_excerpt(new, WebhookRef(event="nope")) == ""

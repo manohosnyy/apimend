@@ -19,6 +19,7 @@ from apimend.models import (
     ContractViolation,
     OperationRef,
     Patch,
+    RenameFieldSpec,
     RunState,
     VerificationReport,
 )
@@ -138,7 +139,9 @@ class StaticVerifier:
         for plan in state.plans:
             if plan.strategy != "codemod":
                 continue
-            for transform in plan.transforms:  # TransformSpec: only rename_field so far
+            for transform in plan.transforms:
+                if not isinstance(transform, RenameFieldSpec):
+                    continue
                 stale += find_stale_fields(
                     recordings,
                     self._spec,

@@ -25,7 +25,7 @@ from apimend.models import Autonomy, Decision, Patch, RunState, Stage
 from apimend.orchestrator import policy
 from apimend.orchestrator.interface import Analyst, Fixer, Liaison, Planner, Verifier, Watcher
 from apimend.registry.schema import Manifest
-from apimend.registry.validation import missing_operation_targets
+from apimend.registry.validation import missing_operation_targets, missing_to_version_targets
 from apimend.tools import sandbox
 from apimend.tools.checks import find_python
 from apimend.tools.contract_check import check_spec
@@ -182,7 +182,7 @@ def _preflight(manifest: Manifest, spec: SpecIndex) -> None:
 def check_fix_inputs(manifest: Manifest, from_spec: SpecIndex, to_spec: Mapping[str, Any]) -> None:
     """Everything a fix run can check up front, so it never fails after the tests ran."""
     _preflight(manifest, from_spec)
-    missing = missing_operation_targets(manifest, SpecIndex.from_document(to_spec).operations)
+    missing = missing_to_version_targets(manifest, SpecIndex.from_document(to_spec).operations)
     if missing:
         raise ManifestError(
             "manifest targets are missing from the to_version spec: " + "; ".join(missing)

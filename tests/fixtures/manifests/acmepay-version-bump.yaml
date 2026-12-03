@@ -1,0 +1,31 @@
+# Test-only manifest: an `auto` version-header bump for the 2026-05-01 sample repo.
+# Kept out of the registry: AcmePay's real 2026-11-01 release has one change.
+manifest: 0.3.0
+provider:
+  id: acmepay
+  name: AcmePay
+  spec: https://api.acmepay.example/openapi.json
+  versioning:
+    scheme: header
+    header: Acme-Version
+release:
+  id: acmepay-2026-11-01
+  from_version: "2026-05-01"
+  to_version: "2026-11-01"
+  published: 2026-10-15
+  provenance: community
+changes:
+  - id: acmepay/2026-11-01/version-header
+    kind: api-version-released
+    category: feature
+    severity: info
+    target:
+      type: operation
+      operation: POST /v1/charges
+      location: request.header
+      pointer: Acme-Version
+    fixability: auto
+    summary: "API version 2026-11-01 is available; send it in `Acme-Version`."
+    migration:
+      transforms:
+        - bump_version: { header: Acme-Version, from: "2026-05-01", to: "2026-11-01" }

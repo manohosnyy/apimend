@@ -7,8 +7,25 @@ from `apimend.orchestrator.interface` structurally (agents never import the orch
 
 from __future__ import annotations
 
-from apimend.models import ChangeEvent, RenameFieldSpec, RunState
-from apimend.registry.schema import Change, Manifest
+from apimend.models import (
+    AddRequiredFieldSpec,
+    BumpVersionSpec,
+    ChangeEvent,
+    ManualSpec,
+    RenameFieldSpec,
+    ReplaceOperationSpec,
+    RunState,
+    TransformSpec,
+)
+from apimend.registry.schema import (
+    AddRequiredFieldTransform,
+    BumpVersionTransform,
+    Change,
+    Manifest,
+    RenameFieldTransform,
+    ReplaceOperationTransform,
+    Transform,
+)
 
 
 class StaticWatcher:
@@ -40,9 +57,25 @@ class StaticWatcher:
             deprecated_at=lifecycle.deprecated_at if lifecycle else None,
             sunset_at=lifecycle.sunset_at if lifecycle else None,
             evidence=list(change.evidence),
-            transforms=[
-                RenameFieldSpec(from_pointer=t.rename_field.from_, to_pointer=t.rename_field.to)
-                for t in change.migration.transforms
-            ],
+            transforms=[_spec(t) for t in change.migration.transforms],
             guidance=change.migration.guidance,
         )
+
+
+def _spec(transform: Transform) -> TransformSpec:
+    """The pipeline's form of one manifest transform."""
+    if isinstance(transform, RenameFieldTransform):
+        t = transform.rename_field
+        return RenameFieldSpec(from_pointer=t.from_, to_pointer=t.to)
+    if isinstance(transform, AddRequiredFieldTransform):
+        a = transform.add_required_field
+        return AddRequiredFieldSpec(pointer=a.pointer, type=a.type, value_hint=a.value_hint)
+    if isinstance(transform, ReplaceOperationTransform):
+        r = transform.replace_operation
+        return ReplaceOperationSpec(
+            from_operation=r.from_ref, to_operation=r.to_ref, param_mapping=dict(r.param_mapping)
+        )
+    if isinstance(transform, BumpVersionTransform):
+        b = transform.bump_version
+        return BumpVersionSpec(header=b.header, path=b.path, from_version=b.from_, to_version=b.to)
+    return ManualSpec(guidance=transform.manual.guidance)

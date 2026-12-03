@@ -12,7 +12,14 @@ from collections.abc import Sequence
 
 from apimend.errors import ToolError
 from apimend.log import get_logger
-from apimend.models import CallSite, MigrationPlan, Patch, RunState, SiteOutcome
+from apimend.models import (
+    CallSite,
+    MigrationPlan,
+    Patch,
+    RenameFieldSpec,
+    RunState,
+    SiteOutcome,
+)
 from apimend.tools import sandbox
 from apimend.tools.code_search import HTTP_CLIENTS
 from apimend.tools.transforms import apply_rename_field
@@ -54,6 +61,8 @@ class StaticFixer:
                 )
         for file, sites in sorted(by_file.items()):
             for transform in plan.transforms:
+                if not isinstance(transform, RenameFieldSpec):
+                    continue
                 try:
                     edits = apply_rename_field(
                         state.source_dir,

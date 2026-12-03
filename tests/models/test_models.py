@@ -7,18 +7,24 @@ import pytest
 from pydantic import ValidationError
 
 from apimend.models import (
+    DETERMINISTIC_TRANSFORMS,
+    AddRequiredFieldSpec,
+    BumpVersionSpec,
     CallSite,
     ChangeEvent,
     CheckResult,
     ContractViolation,
     ImpactReport,
+    ManualSpec,
     MigrationPlan,
     OperationRef,
     Patch,
     RenameFieldSpec,
+    ReplaceOperationSpec,
     RunState,
     SiteOutcome,
     Stage,
+    TransformSpec,
     VerificationReport,
 )
 
@@ -209,3 +215,24 @@ def test_call_site_url_optional() -> None:
     assert site.url is None
     assert site.reasoning is None
     assert _site(found_by="llm", reasoning="calls the wrapper").reasoning == "calls the wrapper"
+
+
+def test_transform_spec_round_trips_by_discriminator() -> None:
+    transforms: list[TransformSpec] = [
+        RenameFieldSpec(from_pointer="/source", to_pointer="/payment_method"),
+        AddRequiredFieldSpec(pointer="/reason", type="string", value_hint="why"),
+        ReplaceOperationSpec(
+            from_operation=OperationRef(method="GET", path="/v1/charges/{charge_id}"),
+            to_operation=OperationRef(method="GET", path="/v2/charges/{charge_id}"),
+            param_mapping={},
+        ),
+        BumpVersionSpec(header="Acme-Version", from_version="2026-05-01", to_version="2026-11-01"),
+        ManualSpec(guidance="Paginate."),
+    ]
+    event = _event().model_copy(update={"transforms": transforms})
+
+    restored = ChangeEvent.model_validate_json(event.model_dump_json())
+
+    assert restored.transforms == transforms
+    assert [type(t) for t in restored.transforms] == [type(t) for t in transforms]
+    assert {t.transform for t in transforms} >= DETERMINISTIC_TRANSFORMS

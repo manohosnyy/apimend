@@ -1,13 +1,18 @@
 """Shared typed state passed between pipeline stages. Imports nothing from apimend."""
 
 from apimend.models.change import (
+    DETERMINISTIC_TRANSFORMS,
+    AddRequiredFieldSpec,
+    BumpVersionSpec,
     Category,
     ChangeEvent,
     Fixability,
     Location,
+    ManualSpec,
     OperationRef,
     Provenance,
     RenameFieldSpec,
+    ReplaceOperationSpec,
     Severity,
     TransformSpec,
 )
@@ -26,8 +31,11 @@ from apimend.models.verification import (
 )
 
 __all__ = [
+    "DETERMINISTIC_TRANSFORMS",
     "Action",
+    "AddRequiredFieldSpec",
     "Autonomy",
+    "BumpVersionSpec",
     "CallSite",
     "Category",
     "ChangeEvent",
@@ -41,12 +49,14 @@ __all__ = [
     "Fixability",
     "ImpactReport",
     "Location",
+    "ManualSpec",
     "MigrationPlan",
     "OperationRef",
     "PRMeta",
     "Patch",
     "Provenance",
     "RenameFieldSpec",
+    "ReplaceOperationSpec",
     "RunState",
     "Severity",
     "SiteOutcome",

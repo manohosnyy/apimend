@@ -113,6 +113,39 @@ MAPPED = [
         ),
         ("request.body", "/reason", "breaking", "error"),
     ),
+    # Ids that match no plain prefix (final review): body properties and response headers.
+    (
+        _entry(
+            "request-required-property-became-read-only",
+            2,
+            "the request required property `amount` became read-only",
+        ),
+        ("request.body", "/amount", "breaking", "warn"),
+    ),
+    (
+        _entry(
+            "request-optional-property-became-read-only",
+            2,
+            "the request optional property `meta/note` became read-only",
+        ),
+        ("request.body", "/meta/note", "breaking", "warn"),
+    ),
+    (
+        _entry(
+            "request-required-property-became-not-read-only",
+            3,
+            "the request required property `id` became not read-only",
+        ),
+        ("request.body", "/id", "breaking", "error"),
+    ),
+    (
+        _entry(
+            "required-response-header-removed",
+            3,
+            "the mandatory response header `X-Request-Id` removed for the status `200`",
+        ),
+        ("response.header", "/x-request-id", "breaking", "error"),
+    ),
     # Real Stripe texts (2026-08-26.dahlia → 2026-09-30.endive): the name before
     # "request property" is the property; a backticked word after it is an attribute.
     (

@@ -22,7 +22,12 @@ from apimend.config import CONFIG_FILE, ApimendConfig, find_config, load_config
 from apimend.errors import ApimendError, ConfigError
 from apimend.log import configure_logging
 from apimend.models import RunState
-from apimend.orchestrator.drafting import draft_release, write_manifest
+from apimend.orchestrator.drafting import (
+    draft_path,
+    draft_release,
+    refuse_existing,
+    write_manifest,
+)
 from apimend.orchestrator.github_run import GitHubTarget, RunResult, run_github
 from apimend.orchestrator.interface import Analyst
 from apimend.orchestrator.pipeline import FixResult
@@ -36,7 +41,12 @@ from apimend.registry.schema import Manifest
 from apimend.report import render_report, render_summary
 from apimend.tools.checks import find_python
 from apimend.tools.openapi_spec import SpecIndex, load_spec_document
-from apimend.tools.sources import Fetcher, fetch_pinned_spec, provider_source
+from apimend.tools.sources import (
+    Fetcher,
+    fetch_pinned_spec,
+    parse_version_arg,
+    provider_source,
+)
 
 app = typer.Typer(
     name="apimend",
@@ -630,6 +640,8 @@ def registry_draft(
     """
     with _user_errors():
         source = provider_source(provider)
+        to_plain, _ = parse_version_arg(to_version)
+        refuse_existing(draft_path(out, source.id, to_plain))
         extra = list(changelog or [])
         for url in extra:
             if not url.startswith("https://") or not httpx.URL(url).host:

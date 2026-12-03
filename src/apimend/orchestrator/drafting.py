@@ -105,11 +105,21 @@ async def draft_release(
     return DraftResult(manifest=manifest, notes=notes)
 
 
+def draft_path(out_dir: Path, provider_id: str, to_version: str) -> Path:
+    """Where `write_manifest` puts the draft of `<provider>-<to_version>`."""
+    return out_dir / provider_id / f"{provider_id}-{to_version}.yaml"
+
+
+def refuse_existing(path: Path) -> None:
+    """Checked before drafting too, so a model run is never paid for and then discarded."""
+    if path.exists():
+        raise ManifestError(f"{path} exists; remove it or pass another --out")
+
+
 def write_manifest(manifest: Manifest, out_dir: Path) -> Path:
     """Write `<out>/<provider>/<release id>.yaml` (never overwriting) and load it back."""
     path = out_dir / manifest.provider.id / f"{manifest.release.id}.yaml"
-    if path.exists():
-        raise ManifestError(f"{path} exists; remove it or pass another --out")
+    refuse_existing(path)
     data = manifest.model_dump(mode="json", by_alias=True, exclude_none=True)
     text = yaml.safe_dump(data, sort_keys=False, allow_unicode=True, width=100)
     path.parent.mkdir(parents=True, exist_ok=True)

@@ -52,6 +52,29 @@ def test_registry_draft_writes_file(tmp_path: Path) -> None:
     assert str(data["release"]["published"]) == "2026-10-15"
 
 
+def test_registry_draft_refuses_existing_output_before_drafting(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    out = tmp_path / "drafts"
+    existing = out / "acmepay" / "acmepay-2026-11-01.yaml"
+    existing.parent.mkdir(parents=True)
+    existing.write_text("kept: true\n")
+    calls: list[str] = []
+
+    async def diff(base: Path, revision: Path) -> Any:
+        calls.append("diff")
+        return oasdiff_entries()
+
+    monkeypatch.setattr(drafting, "diff_specs", diff)
+
+    result = runner.invoke(app, [*DRAFT, "--out", str(out)])
+
+    assert result.exit_code == 1
+    assert "exists" in result.stderr
+    assert calls == []
+    assert existing.read_text() == "kept: true\n"
+
+
 def test_registry_draft_too_large_writes_nothing(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

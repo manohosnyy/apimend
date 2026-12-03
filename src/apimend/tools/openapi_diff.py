@@ -142,6 +142,7 @@ async def list_checks() -> list[dict[str, str]]:
 
 _NAME_AFTER = re.compile(r"(?:request |response )?property `([^`]+)`")
 _NAME_BEFORE = re.compile(r"`([^`]+)` (?:request |response )?property")
+_RESPONSE_HEADER = re.compile(r"response header `([^`]+)`")
 _PARAMETER = re.compile(r"`([a-z]+)` request parameter `([^`]+)`")
 _SEGMENT = re.compile(r"^[A-Za-z0-9_.-]+$")
 _SEVERITY: dict[int, Severity] = {3: "error", 2: "warn", 1: "info"}
@@ -195,13 +196,24 @@ def map_change(change: OasdiffChange) -> MappedChange | Skipped:
             pointer = pointer.lower()
     elif "request-header" in check:
         location = "request.header"  # a header parameter's property: no plain pointer
-    elif "request-property" in check or "request-body" in check:
+    elif "response-header" in check:  # also required-/optional-response-header-removed
+        if "removed" not in check and "became-optional" not in check:
+            return Skipped(kind=check, reason="response-side widening")
+        location = "response.header"
+        match = _RESPONSE_HEADER.search(change.text)
+        pointer = _as_pointer(match.group(1)).lower() if match else ""
+    elif (
+        "request-property" in check
+        or "request-body" in check
+        or (check.startswith("request-") and "property" in check)
+    ):
+        # *request-property-*, request-required-property-*, request-optional-property-*
         location = "request.body"
         pointer = _property_pointer(change.text)
     elif check.startswith("response-"):
         if "removed" not in check and "became-optional" not in check:
             return Skipped(kind=check, reason="response-side widening")
-        location = "response.header" if check.startswith("response-header") else "response.body"
+        location = "response.body"
         pointer = _property_pointer(change.text)
     else:
         location = "request.path"  # path- and operation-level checks (AcmePay precedent)

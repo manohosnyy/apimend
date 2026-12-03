@@ -333,3 +333,53 @@ def test_notes_never_carry_control_characters(specs: SpecPair) -> None:
     assert manifest == _skeleton()
     assert notes
     assert all("\x1b" not in n for n in notes)
+
+
+# Final review: transform facts the model writes are checked, not trusted.
+_BUMP = {"header": "Acme-Version", "from": "2026-05-01", "to": "2026-11-01"}
+
+
+@pytest.mark.parametrize(
+    "bump",
+    [
+        {**_BUMP, "header": "Authorization"},
+        {**_BUMP, "to": "Bearer \x1b[31mattacker"},
+        {**_BUMP, "from": "2020-01-01"},
+    ],
+)
+def test_bump_version_must_match_the_release(specs: SpecPair, bump: dict[str, str]) -> None:
+    enrichment = _rename(transforms=[{"bump_version": bump}])
+
+    manifest, notes = _enrich(_answer([enrichment]), specs)
+
+    assert _change(manifest, RENAMED) == _change(_skeleton(), RENAMED)
+    assert any("bump_version" in n for n in notes)
+    assert all("\x1b" not in n for n in notes)
+
+
+def test_bump_version_of_the_release_is_auto(specs: SpecPair) -> None:
+    enrichment = _rename(transforms=[{"bump_version": {**_BUMP, "header": "acme-version"}}])
+
+    manifest, notes = _enrich(_answer([enrichment]), specs)
+
+    assert _change(manifest, RENAMED).fixability == "auto"
+    assert notes == []
+
+
+@pytest.mark.parametrize(
+    "replace",
+    [
+        {"from": "DELETE /nope", "to": "GET /v1/charges/{charge_id}"},
+        {"from": "POST /v1/charges", "to": "POST /v1/charges", "param_mapping": {"a": "\x1b[2J"}},
+    ],
+)
+def test_replace_operation_must_start_at_the_change(
+    specs: SpecPair, replace: dict[str, Any]
+) -> None:
+    enrichment = _rename(transforms=[{"replace_operation": replace}])
+
+    manifest, notes = _enrich(_answer([enrichment]), specs)
+
+    assert _change(manifest, RENAMED) == _change(_skeleton(), RENAMED)
+    assert any("replace_operation" in n for n in notes)
+    assert all("\x1b" not in n for n in notes)

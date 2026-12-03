@@ -379,6 +379,43 @@ def _label(text: str) -> str:
     return sanitize(text, _NOTE_ID_CHARS)
 
 
+_PATH_PARAM = re.compile(r"\{([^{}]+)\}")
+
+
+def _fact_problems(change: Change, manifest: Manifest) -> list[str]:
+    """Facts a model may write into deterministic transforms, checked against the
+    manifest: a version bump is this release's, an operation move starts at this change's
+    operation and maps only path parameters. Anything else is a guess (spec anti-goal)."""
+    problems: list[str] = []
+    versioning, release = manifest.provider.versioning, manifest.release
+    for transform in change.migration.transforms:
+        if isinstance(transform, BumpVersionTransform):
+            bump = transform.bump_version
+            header = versioning.header
+            if (
+                bump.header is None
+                or header is None
+                or bump.header.lower() != header.lower()
+                or bump.from_ != release.from_version
+                or bump.to != release.to_version
+            ):
+                problems.append(
+                    f"bump_version must set {header or 'the version header'} "
+                    f"from {release.from_version} to {release.to_version}"
+                )
+        elif isinstance(transform, ReplaceOperationTransform):
+            move = transform.replace_operation
+            if move.from_ != change.target.operation:
+                problems.append("replace_operation must start at the change's own operation")
+                continue
+            old = set(_PATH_PARAM.findall(move.from_ref.path))
+            new = set(_PATH_PARAM.findall(move.to_ref.path))
+            mapping = move.param_mapping
+            if not set(mapping) <= old or not set(mapping.values()) <= new:
+                problems.append("replace_operation.param_mapping must map path parameters")
+    return problems
+
+
 def _validated(
     data: dict[str, Any],
     manifest: Manifest,
@@ -393,7 +430,9 @@ def _validated(
     except ValidationError as exc:
         notes.append(f"{label}: dropped, invalid change ({exc.errors()[0]['msg']})")
         return None
-    problems = change_problems(change, manifest, kinds=kinds, specs=specs, known_change_ids=())
+    problems = _fact_problems(change, manifest) + change_problems(
+        change, manifest, kinds=kinds, specs=specs, known_change_ids=()
+    )
     if problems:
         shown = "; ".join(p.split(": ", 1)[-1] for p in problems[:2])
         notes.append(f"{label}: dropped ({shown})")

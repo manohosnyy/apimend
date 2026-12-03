@@ -16,21 +16,42 @@ Notes:
 
 # Fix eval results (S5)
 
-Run on 2026-12-03 with `uv run python -m evals.run --suite fix --model <m> [--case <c>]` on free tiers. Five cases, each expecting a verified fix. **The 80% target is not demonstrated yet:** every free-tier quota ran out before the suite could finish on any model.
+## 2026-12-03, Mistral Large 4 (NVIDIA free endpoint): 5/5 verified, 0 bad PRs
+
+Commit `8061ee3`, model `openai-chat:mistralai/mistral-large-4-1t-a52b` through NVIDIA's OpenAI-compatible endpoint (`OPENAI_BASE_URL=https://integrate.api.nvidia.com/v1`). Each case ran as its own `uv run python -m evals.run --suite fix --model <m> --case <c> --reports <dir>`, the five in parallel. Cost is not priced for this endpoint (free tier).
+
+| case | outcome | repair rounds | checks |
+|---|---|---:|---|
+| refund-desk | **verified** (draft PR) | 1 | round 1 left one call without `reason` (`contract: 2 requests violate the 2027-03-01 spec`); round 2 fixed it. tests, contract, Critic passed |
+| refund-wrapper | **verified** (draft PR) | 0 | `reason` threaded through `build_refund` and `refund` with a `requested_by_customer` default, tests extended. tests, contract, Critic passed |
+| charge-lookup | **verified** (draft PR) | 0 | the call now builds the `/v2/charges/{id}` URL itself; `charge_url` in `urls.py` (which the Fixer may not edit) still returns the `/v1` URL. tests, contract, Critic passed |
+| charge-lookup-async | **verified** (draft PR) | 0 | relative path moved to `/v2/charges/{id}`. tests, contract, Critic passed |
+| charge-export | **verified** (draft PR) | 0 | `export_all()` now pages with `limit=50` and `starting_after` while `has_more`. tests, contract (3 requests), Critic passed |
+
+**Verified: 5/5 (100%). Bad PRs: 0.** One run per case, so this is a single sample of a non-deterministic pipeline.
+
+Two pipeline bugs were found on the way and fixed before this run:
+- `bfedd8a`: when an edit replaced the enclosing `def` (refund-wrapper) or wrapped the call in a loop (charge-export) together with the call line, the Fixer looked for the call on the replaced block's first line, found none and dropped a verified fix as `call no longer found after the edit`. It now finds the call to the same function inside the replacement.
+- `8061ee3`: an agent run that ended because one tool kept failing (charge-lookup: `edit_file` refused `urls.py` three times) was reported as `no valid structured output after retries`. The error now names the tool.
+
+In an earlier, pre-fix run of charge-lookup Mistral insisted on editing `urls.py` and the change ended as an issue; in the clean run it fixed the call site instead. Both outcomes are safe; the first is a miss.
+
+## Earlier attempts on free tiers (Groq, Gemini)
+
+These runs did not finish the suite. Groq's free tier allows 200K tokens per model per day (a rolling window); one fix case uses about 75–80K tokens, so the daily limit, not the per-minute one, ended them (Groq's 429 message: `tokens per day (TPD): Limit 200000, Used 198628`).
 
 | model | case | outcome | repair rounds | cost |
 |---|---|---|---:|---:|
-| groq:qwen/qwen3.8-27b | refund-desk | **verified** (draft PR, Critic accepted) | 1 | $0.0686 |
+| groq:qwen/qwen3.8-27b | refund-desk | **verified** (draft PR, Critic accepted), twice | 1 | $0.0686 |
 | groq:openai/gpt-oss-20b | refund-desk | **verified** (draft PR, Critic accepted) | 0 | $0.0099 |
-| groq:openai/gpt-oss-20b | refund-wrapper | issue: the Critic's request got HTTP 429 | 0 | $0.0095 |
-| groq:qwen/qwen3.8-27b | charge-export | issue: the Fixer's and the Critic's requests got HTTP 429 | 0 | $0.0520 |
-| groq:openai/gpt-oss-120b | all five | not verified: HTTP 429 from about the second case on (daily token limit) | 0 | $0.0350 |
-| all three Groq models, google:gemini-3.7-flash | charge-lookup, charge-lookup-async (and the rest on Gemini) | skip: the LLM Analyst's requests got HTTP 429 / 503, and static analysis finds no site in these repos | 0 | — |
+| groq:qwen/qwen3.8-27b | refund-wrapper | issue: the fix passed every check, but the Fixer's run ended on its retries (cause not captured) | 0 | $0.0748 |
+| groq:qwen/qwen3.8-27b | charge-export | skip: the Analyst found no site (another run found it, then hit HTTP 429) | 0 | $0.0275 |
+| groq (all three models), google:gemini-3.7-flash | the rest | HTTP 429 (daily token limit) / 503 before the case finished | 0 | — |
+| nvidia: moonshotai/kimi-k3.1-pro | refund-wrapper | stopped: most requests got HTTP 503 (`queue max_wait_ms limit reached`) | — | — |
 
-Bad PRs: **0** in every run. Every rate-limited LLM step ended as an issue or a skip, never as a PR.
+Bad PRs: **0** in every run. Every failed or rate-limited LLM step ended as an issue or a skip, never as a PR.
 
 Notes:
-- The S5 demo shape happened with a real model: on `refund-desk`, qwen's first edit added `reason` to both calls but not to the tests' exact-JSON expectations (`tests: 1 failed, 1 passed`); the repair round updated the tests, the Critic accepted, and the branch was committed. The scripted end-to-end test (`tests/test_fix_assisted.py`) is the guaranteed proof.
-- That run also showed a bug, now fixed: the repair round's report listed only the site it touched, so a site fixed in round 1 was shown as `unresolved: not reported by the fixer`. An earlier round's checked claim now stands unless the model revises it.
-- Four of the five repos need the LLM Analyst to find their sites, and the Analyst explores every change of the release (3 per case), which is where most of the free-tier tokens go.
-- To finish the measurement, re-run when the daily quotas reset, one case at a time, or with a paid key: `uv run python -m evals.run --suite fix --model <m> --reports <dir> --out evals/RESULTS.md`.
+- The S5 demo shape happened with real models: on `refund-desk` the first edit left the tests' exact-JSON expectations (qwen) or one call (Mistral) unfixed, the repair round fixed it, the Critic accepted, and the branch was committed. The scripted end-to-end test (`tests/test_fix_assisted.py`) is the guaranteed proof.
+- A qwen run also showed a bug, fixed in `22a441a`: a repair round's report that left a site out marked a site fixed in round 1 as `unresolved: not reported by the fixer`.
+- Four of the five repos need the LLM Analyst to find their sites, and the Analyst explores every change of the release (3 per case), which is where most of the tokens go.

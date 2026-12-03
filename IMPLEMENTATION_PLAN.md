@@ -171,7 +171,7 @@ S0 → S1 → S2 → S3 ─────────────→ S8
 - [x] Evals v2: fix cases with expected outcomes; score = contract-valid + tests pass + Critic accept. *(`python -m evals.run --suite fix`, 5 cases.)*
 
 **Done when**
-- [ ] ≥ 80% of `assisted` eval cases end with a verified fix; the rest end as issues, never as bad PRs. *(Not yet demonstrated, 2026-12-03: the free-tier quotas (three Groq models, Gemini) ran out before any model finished the 5 cases. `refund-desk` was verified by qwen3.8-27b (with one repair round) and gpt-oss-20b; no run produced a bad PR. See `evals/RESULTS.md`. Re-run when quotas reset or with a paid key.)*
+- [x] ≥ 80% of `assisted` eval cases end with a verified fix; the rest end as issues, never as bad PRs. *(2026-12-03: 5/5 verified, 0 bad PRs, with Mistral Large 4 on NVIDIA's free endpoint at `8061ee3`; one run per case. Groq and Gemini free tiers could not finish the suite. See `evals/RESULTS.md`.)*
 - [x] A test proves the Critic never receives the Fixer's reasoning. *(`tests/agents/test_critic.py::test_critic_never_receives_fixer_reasoning`.)*
 
 **Demo:** an `add_required_field` change fixed end-to-end with one visible repair round in the report. *(Scripted: `tests/test_fix_assisted.py`. Real model: qwen3.8-27b on `evals/repos/refund-desk`, see `evals/RESULTS.md`.)*

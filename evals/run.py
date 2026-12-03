@@ -1,6 +1,11 @@
-"""Run the Analyst eval for one or more models and print a results table.
+"""Run an eval suite for one or more models and print a results table.
 
     uv run python -m evals.run --model openai:<model> --model anthropic:<model>
+    uv run python -m evals.run --suite fix --model openai:<model>
+
+`analyst` (the default) scores the call sites the LLM Analyst finds. `fix` runs the
+whole fix pipeline (Analyst, Planner, Fixer, Critic, repair loop) on a git copy of each
+fix case's repo and scores the routed outcome.
 
 Needs the providers' API keys (`OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, ...). The model
 `test` runs offline (pydantic-ai's TestModel) to check the harness itself.
@@ -11,21 +16,41 @@ from __future__ import annotations
 import argparse
 import asyncio
 import os
+import shutil
 import sys
+import tempfile
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from decimal import Decimal
 from pathlib import Path
+from typing import TypeVar
 
 from apimend.agents.analyst import LLMAnalyst
 from apimend.agents.base import ModelSpec, RunBudget, build_model
+from apimend.config import ApimendConfig
 from apimend.errors import ApimendError
 from apimend.log import configure_logging
-from apimend.orchestrator.pipeline import scan
+from apimend.models import Decision, RunState
+from apimend.orchestrator.pipeline import fix, scan
+from apimend.orchestrator.policy import route_all
+from apimend.orchestrator.stages import build_stages
 from apimend.registry.loader import load_manifest
-from apimend.tools.openapi_spec import load_spec
+from apimend.report import render_report
+from apimend.tools.openapi_spec import SpecIndex, load_spec, load_spec_document
+from apimend.tools.sandbox import run_git
 from evals.cases import EvalCase, load_cases
-from evals.scoring import PRECISION_TARGET, RECALL_TARGET, Score, score_case
+from evals.fix_cases import FixCase, load_fix_cases
+from evals.scoring import (
+    FIX_TARGET,
+    PRECISION_TARGET,
+    RECALL_TARGET,
+    FixScore,
+    Score,
+    score_case,
+    score_fix_case,
+)
+
+_Case = TypeVar("_Case", EvalCase, FixCase)
 
 
 @dataclass(frozen=True)
@@ -74,22 +99,173 @@ def render_table(results: Sequence[ModelResult]) -> str:
     return "\n".join(lines)
 
 
+@dataclass(frozen=True)
+class FixModelResult:
+    model: str
+    cases: int
+    score: FixScore
+    repair_rounds: int
+    cost: Decimal
+    unpriced_runs: int
+    notes: list[str] = field(default_factory=list[str])
+
+
+async def _git_copy(source: Path, target: Path) -> Path:
+    shutil.copytree(source, target, ignore=shutil.ignore_patterns(".pytest_cache", "__pycache__"))
+    await run_git(["init", "-q", "-b", "main"], cwd=target)
+    await run_git(["add", "-A"], cwd=target)
+    await run_git(
+        ["-c", "user.name=evals", "-c", "user.email=evals@example.com", "commit", "-q", "-m", "i"],
+        cwd=target,
+    )
+    return target
+
+
+def _outcome_notes(case: FixCase, state: RunState, decisions: Sequence[Decision]) -> list[str]:
+    """What happened to each expected change, and why, for reading a failed run."""
+    notes = [
+        f"{case.name}: {d.change_id} -> {d.action} ({'; '.join(d.reasons)})"
+        for d in decisions
+        if d.change_id in case.expect
+    ]
+    report = state.verification
+    if report is not None and not report.passed:
+        failed = [
+            f"{c.name}: {c.summary}" for c in report.checks if c.status in ("failed", "error")
+        ]
+        notes.append(f"{case.name}: checks failed: {'; '.join(failed)}")
+    notes += [f"{case.name}: {n}" for r in state.impacts for n in r.notes]
+    return notes + [f"{case.name}: {note}" for note in state.notes]
+
+
+async def evaluate_fix(
+    model: ModelSpec,
+    label: str,
+    cases: Sequence[FixCase],
+    *,
+    max_cost_usd: float,
+    reports: Path | None = None,
+) -> FixModelResult:
+    """Fix every case with every LLM role on `model`; the cases share `max_cost_usd`.
+    With `reports`, each case's `apimend-report.md` is written there as `<case>.md`."""
+    total = FixScore(expected_verified=0, verified=0, expected_issue=0, issues=0, bad_prs=0)
+    spent, unpriced, rounds = Decimal(0), 0, 0
+    notes: list[str] = []
+    with tempfile.TemporaryDirectory(prefix="apimend-evals-") as scratch:
+        for case in cases:
+            repo = await _git_copy(case.repo, Path(scratch) / case.name)
+            from_document = load_spec_document(case.spec)
+            from_spec = SpecIndex.from_document(from_document)
+            to_spec = load_spec_document(case.to_spec)
+            stages = build_stages(
+                ApimendConfig(),
+                from_spec=from_spec,
+                to_spec=to_spec,
+                python=case.python,
+                test_env=None,
+                from_document=from_document,
+                max_cost=max(max_cost_usd - float(spent), 0.0),
+                models={"default": model},
+            )
+            try:
+                result = await fix(
+                    repo,
+                    load_manifest(case.manifest),
+                    from_spec,
+                    to_spec,
+                    python=case.python,
+                    from_document=from_document,
+                    stages=stages,
+                )
+            except ApimendError as exc:
+                notes.append(f"{case.name}: run failed: {exc}")
+                total += score_fix_case(case, [], None)
+                continue
+            finally:
+                if stages.budget is not None:
+                    spent += stages.budget.spent
+                    unpriced += stages.budget.unpriced_runs
+            state = result.state
+            decisions = route_all(state, "pr")
+            total += score_fix_case(case, decisions, state.verification)
+            rounds += len(state.repair_rounds)
+            notes += _outcome_notes(case, state, decisions)
+            if reports is not None:
+                reports.mkdir(parents=True, exist_ok=True)
+                (reports / f"{case.name}.md").write_text(render_report(result), encoding="utf-8")
+    return FixModelResult(
+        model=label,
+        cases=len(cases),
+        score=total,
+        repair_rounds=rounds,
+        cost=spent,
+        unpriced_runs=unpriced,
+        notes=notes,
+    )
+
+
+def render_fix_table(results: Sequence[FixModelResult]) -> str:
+    lines = [
+        "| model | cases | verified | issues | bad PRs | repair rounds | cost | pass |",
+        "|---|---:|---:|---:|---:|---:|---:|---|",
+    ]
+    for r in results:
+        cost = f"${r.cost:.4f}" + (f" ({r.unpriced_runs} unpriced)" if r.unpriced_runs else "")
+        s = r.score
+        lines.append(
+            f"| {r.model} | {r.cases} | {s.verified}/{s.expected_verified} "
+            f"| {s.issues}/{s.expected_issue} | {s.bad_prs} | {r.repair_rounds} | {cost} "
+            f"| {'yes' if s.passes else 'no'} |"
+        )
+    return "\n".join(lines)
+
+
+def _pick(cases: list[_Case], names: list[str] | None) -> list[_Case]:
+    if not names:
+        return cases
+    unknown = sorted(set(names) - {c.name for c in cases})
+    if unknown:
+        raise ApimendError(f"unknown case: {', '.join(unknown)}")
+    return [c for c in cases if c.name in names]
+
+
+def _run_fix(args: argparse.Namespace) -> int:
+    cases = _pick(load_fix_cases(), args.case)
+    results = [
+        asyncio.run(
+            evaluate_fix(build_model(n), n, cases, max_cost_usd=args.max_cost, reports=args.reports)
+        )
+        for n in args.model
+    ]
+    table = render_fix_table(results)
+    print(table)
+    for r in results:
+        for note in r.notes:
+            print(f"note: {r.model}: {note}")
+    print(f"target: >= {FIX_TARGET:.0%} of expected fixes verified, no bad PRs")
+    if args.out is not None:
+        with args.out.open("a", encoding="utf-8") as fh:
+            fh.write(table + "\n\n")
+    return 0 if all(r.score.passes for r in results) else 1
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="python -m evals.run", description=__doc__)
+    parser.add_argument("--suite", choices=("analyst", "fix"), default="analyst")
     parser.add_argument("--model", action="append", required=True, help="provider:model")
     parser.add_argument("--case", action="append", default=None, help="only this case")
     parser.add_argument("--max-cost", type=float, default=2.0, help="USD per model")
     parser.add_argument("--out", type=Path, default=None, help="append the table here")
+    parser.add_argument(
+        "--reports", type=Path, default=None, help="fix suite: write each case's report here"
+    )
     args = parser.parse_args(argv)
     os.environ.setdefault("PYDANTIC_AI_NO_BANNER", "1")
     try:
         configure_logging("warning")
-        cases = load_cases()
-        if args.case:
-            unknown = sorted(set(args.case) - {c.name for c in cases})
-            if unknown:
-                raise ApimendError(f"unknown case: {', '.join(unknown)}")
-            cases = [c for c in cases if c.name in args.case]
+        if args.suite == "fix":
+            return _run_fix(args)
+        cases = _pick(load_cases(), args.case)
         results: list[ModelResult] = []
         for name in args.model:
             model = build_model(name)

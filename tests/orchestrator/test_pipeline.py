@@ -19,9 +19,9 @@ from apimend.models import (
     Stage,
     VerificationReport,
 )
-from apimend.orchestrator.pipeline import Pipeline, scan
+from apimend.orchestrator.pipeline import Pipeline, check_fix_inputs, scan
 from apimend.registry.loader import load_manifest
-from apimend.tools.openapi_spec import SpecIndex
+from apimend.tools.openapi_spec import SpecIndex, load_spec, load_spec_document
 
 ROOT = Path(__file__).resolve().parents[2]
 MANIFEST = ROOT / "src/apimend/registry/providers/acmepay/acmepay-2026-11-01.yaml"
@@ -221,3 +221,15 @@ def test_pipeline_without_later_stages_stops_where_they_are_missing(tmp_path: Pa
     final = asyncio.run(pipeline.run(RunState(repo=tmp_path), stop_after=Stage.VERIFIED))
 
     assert final.stage is Stage.PLANNED
+
+
+def test_check_fix_inputs_rejects_replace_operation_target_missing_from_to_spec() -> None:
+    manifest = load_manifest(
+        ROOT / "src/apimend/registry/providers/acmepay/acmepay-2027-03-01.yaml"
+    )
+    from_spec = load_spec(ROOT / "tests/fixtures/acmepay/openapi-2026-11-01.json")
+    # The 2026-11-01 spec has the manifest's targets but not GET /v2/charges/{charge_id}.
+    to_spec = load_spec_document(ROOT / "tests/fixtures/acmepay/openapi-2026-11-01.json")
+
+    with pytest.raises(ManifestError, match=r"GET /v2/charges/\{charge_id\}"):
+        check_fix_inputs(manifest, from_spec, to_spec)

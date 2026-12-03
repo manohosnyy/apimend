@@ -14,17 +14,15 @@ from typing import Any
 
 import httpx
 
-from apimend.agents.analyst import StaticAnalyst
-from apimend.agents.fixer import StaticFixer
+from apimend.agents.base import RunBudget
 from apimend.agents.liaison import StaticLiaison
-from apimend.agents.planner import StaticPlanner
-from apimend.agents.verifier import StaticVerifier
 from apimend.agents.watcher import StaticWatcher
 from apimend.config import ApimendConfig
 from apimend.errors import GitHubError, ToolError
 from apimend.log import get_logger
 from apimend.models import Decision, Delivery, RunState, Stage
 from apimend.orchestrator.pipeline import Pipeline, check_fix_inputs, commit_message
+from apimend.orchestrator.stages import Stages, build_stages
 from apimend.registry.schema import Manifest
 from apimend.tools import sandbox
 from apimend.tools.checks import find_python
@@ -58,6 +56,7 @@ class RunResult:
     )
     duplicates: dict[str, str] = field(default_factory=dict[str, str])  # change id -> URL
     branch: str | None = None  # pushed branch, when a PR was opened
+    budget: RunBudget | None = None  # the run's LLM spend, when a model ran
 
 
 async def run_github(
@@ -70,6 +69,9 @@ async def run_github(
     target: GitHubTarget,
     python: Path | None = None,
     test_env: Mapping[str, str] | None = None,
+    from_document: Mapping[str, Any] | None = None,
+    stages: Stages | None = None,
+    use_llm: bool = False,
 ) -> RunResult:
     check_fix_inputs(manifest, from_spec, to_spec)
     check_repo_name(target.repo)
@@ -103,12 +105,22 @@ async def run_github(
 
         if config.autonomy in ("draft_pr", "pr"):
             await sandbox.check_new_branch(repo, branch)
+        stages = stages or build_stages(
+            config,
+            from_spec=from_spec,
+            to_spec=to_spec,
+            python=interpreter,
+            test_env=test_env,
+            from_document=from_document,
+            use_llm=use_llm,
+        )
         pipeline = Pipeline(
             watcher=StaticWatcher(manifest),
-            analyst=StaticAnalyst(from_spec),
-            planner=StaticPlanner(),
-            fixer=StaticFixer(),
-            verifier=StaticVerifier(to_spec, python=interpreter, env=test_env),
+            analyst=stages.analyst,
+            planner=stages.planner,
+            fixer=stages.fixer,
+            verifier=stages.verifier,
+            max_repair_rounds=stages.max_repair_rounds,
             liaison=StaticLiaison(),
             autonomy=config.autonomy,
             handled=duplicates,
@@ -182,4 +194,5 @@ async def run_github(
         opened=opened,
         duplicates=duplicates,
         branch=pushed,
+        budget=stages.budget,
     )

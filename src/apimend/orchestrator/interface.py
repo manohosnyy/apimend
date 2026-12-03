@@ -8,7 +8,7 @@ pipeline (design doc §5).
 from __future__ import annotations
 
 from collections.abc import Sequence
-from typing import Protocol
+from typing import Protocol, runtime_checkable
 
 from apimend.models import (
     ChangeEvent,
@@ -16,6 +16,7 @@ from apimend.models import (
     ImpactReport,
     MigrationPlan,
     Patch,
+    RepairFeedback,
     RunState,
     VerificationReport,
 )
@@ -39,6 +40,15 @@ class Fixer(Protocol):
     """Edits `state.source_dir` and returns the resulting diff."""
 
     async def fix(self, plans: Sequence[MigrationPlan], state: RunState) -> Patch: ...
+
+
+@runtime_checkable
+class RepairingFixer(Fixer, Protocol):
+    """A Fixer that can take verification feedback and try again (the LLM Fixer)."""
+
+    async def repair(
+        self, plans: Sequence[MigrationPlan], feedback: RepairFeedback, state: RunState
+    ) -> Patch: ...
 
 
 class Verifier(Protocol):

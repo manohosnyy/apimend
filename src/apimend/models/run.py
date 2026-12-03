@@ -10,7 +10,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from apimend.models.change import ChangeEvent
 from apimend.models.delivery import Decision, Delivery
-from apimend.models.fix import Patch
+from apimend.models.fix import Patch, RepairFeedback
 from apimend.models.impact import ImpactReport
 from apimend.models.plan import MigrationPlan
 from apimend.models.verification import VerificationReport
@@ -26,6 +26,16 @@ class Stage(StrEnum):
     FIXED = "fixed"
     VERIFIED = "verified"
     ROUTED = "routed"
+
+
+class RepairRound(BaseModel):
+    """One Fixer repair attempt and whether verification then passed."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    round: int = Field(ge=1)
+    feedback: RepairFeedback
+    passed: bool
 
 
 def _new_run_id() -> str:
@@ -46,6 +56,8 @@ class RunState(BaseModel):
     verification: VerificationReport | None = None
     decisions: list[Decision] = Field(default_factory=list[Decision])
     deliveries: list[Delivery] = Field(default_factory=list[Delivery])
+    repair_rounds: list[RepairRound] = Field(default_factory=list[RepairRound])
+    notes: list[str] = Field(default_factory=list[str])  # run-level events for the report
 
     @property
     def source_dir(self) -> Path:

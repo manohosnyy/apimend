@@ -6,7 +6,15 @@ from pathlib import Path
 
 from apimend.agents.analyst import StaticAnalyst
 from apimend.agents.watcher import StaticWatcher
-from apimend.models import OperationRef, RenameFieldSpec, RunState
+from apimend.models import (
+    AddRequiredFieldSpec,
+    BumpVersionSpec,
+    ManualSpec,
+    OperationRef,
+    RenameFieldSpec,
+    ReplaceOperationSpec,
+    RunState,
+)
 from apimend.registry.loader import load_manifest
 from apimend.tools.openapi_spec import load_spec
 
@@ -101,3 +109,34 @@ def test_static_analyst_reports_sdk_calls(tmp_path: Path) -> None:
     assert site.found_by == "static"
     assert site.confidence == 1.0
     assert site.operation == event.operation
+
+
+NEXT = ROOT / "src/apimend/registry/providers/acmepay/acmepay-2027-03-01.yaml"
+BUMP = ROOT / "tests/fixtures/manifests/acmepay-version-bump.yaml"
+
+
+def test_watcher_maps_every_transform_kind(tmp_path: Path) -> None:
+    state = RunState(repo=tmp_path)
+    events = {
+        e.change_id: e
+        for path in (NEXT, BUMP)
+        for e in asyncio.run(StaticWatcher(load_manifest(path)).watch(state))
+    }
+
+    [required] = events["acmepay/2027-03-01/refunds-reason-required"].transforms
+    assert isinstance(required, AddRequiredFieldSpec)
+    assert (required.pointer, required.type) == ("/reason", "string")
+    [moved] = events["acmepay/2027-03-01/charges-retrieve-moved"].transforms
+    assert moved == ReplaceOperationSpec(
+        from_operation=OperationRef(method="GET", path="/v1/charges/{charge_id}"),
+        to_operation=OperationRef(method="GET", path="/v2/charges/{charge_id}"),
+        param_mapping={},
+    )
+    [manual] = events["acmepay/2027-03-01/list-charges-paginated"].transforms
+    assert isinstance(manual, ManualSpec)
+    assert "starting_after" in manual.guidance
+    [bump] = events["acmepay/2026-11-01/version-header"].transforms
+    assert bump == BumpVersionSpec(
+        header="Acme-Version", from_version="2026-05-01", to_version="2026-11-01"
+    )
+    assert {e.fixability for e in events.values()} == {"assisted", "auto"}

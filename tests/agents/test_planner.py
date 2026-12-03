@@ -4,23 +4,32 @@ import asyncio
 from pathlib import Path
 
 import pytest
+from pydantic_ai.messages import ModelMessage, ModelResponse, ToolCallPart, UserPromptPart
+from pydantic_ai.models.function import AgentInfo, FunctionModel
 
-from apimend.agents.planner import StaticPlanner
+from apimend.agents.base import RunBudget
+from apimend.agents.planner import MAX_LLM_SITES, LLMPlanner, StaticPlanner, route
+from apimend.config import Conventions
+from apimend.errors import BudgetExceededError
 from apimend.models import (
+    AddRequiredFieldSpec,
     CallSite,
     ChangeEvent,
     Fixability,
     ImpactReport,
+    ManualSpec,
+    MigrationPlan,
     OperationRef,
     RenameFieldSpec,
     RunState,
+    TransformSpec,
 )
 
 OP = OperationRef(method="POST", path="/v1/charges")
 RENAME = RenameFieldSpec(from_pointer="/source", to_pointer="/payment_method")
 
 
-def _event(fixability: Fixability) -> ChangeEvent:
+def _event(fixability: Fixability, transforms: list[TransformSpec] | None = None) -> ChangeEvent:
     return ChangeEvent(
         change_id="acmepay/2026-11-01/charges-source-renamed",
         provider="acmepay",
@@ -36,15 +45,15 @@ def _event(fixability: Fixability) -> ChangeEvent:
         fixability=fixability,
         provenance="community",
         summary="s",
-        transforms=[RENAME],
+        transforms=[RENAME] if transforms is None else transforms,
     )
 
 
 @pytest.mark.parametrize(
     ("fixability", "strategy", "reason"),
     [
-        ("auto", "codemod", "auto: deterministic rename_field transform"),
-        ("assisted", "llm_edit", "assisted: needs an LLM edit (S5)"),
+        ("auto", "codemod", "auto: deterministic transforms"),
+        ("assisted", "escalate", "assisted: no fixer model configured"),
         ("report_only", "report_only", "report_only: no code fix exists"),
     ],
 )
@@ -61,4 +70,180 @@ def test_planner_routes_by_fixability(fixability: Fixability, strategy: str, rea
     assert plan.change_id == event.change_id
     assert (plan.operation, plan.location) == (OP, "request.body")
     assert plan.transforms == [RENAME]
-    assert plan.sites == [site]
+    assert [*plan.sites, *plan.escalated] == [site]
+
+
+ADD = AddRequiredFieldSpec(pointer="/reason", type="string", value_hint="why")
+
+
+@pytest.mark.parametrize(
+    ("fixability", "transforms", "llm", "strategy"),
+    [
+        ("report_only", [ManualSpec(guidance="g")], True, "report_only"),
+        ("auto", [RENAME], True, "codemod"),
+        ("auto", [ADD], True, "llm_edit"),
+        ("auto", [ADD], False, "escalate"),
+        ("assisted", [ADD], True, "llm_edit"),
+        ("assisted", [ADD], False, "escalate"),
+    ],
+)
+def test_route_table(
+    fixability: Fixability, transforms: list[TransformSpec], llm: bool, strategy: str
+) -> None:
+    assert route(_event(fixability, transforms), llm=llm)[0] == strategy
+
+
+def _site(line: int) -> CallSite:
+    return CallSite(file="app.py", line=line, column=5, client="requests", operation=OP)
+
+
+@pytest.fixture
+def repo(tmp_path: Path) -> Path:
+    lines = ["import requests", ""] + [
+        f"requests.post('https://x/v1/charges', json={{'n': {n}}})" for n in range(1, 30)
+    ]
+    (tmp_path / "app.py").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return tmp_path
+
+
+def _decide(**decision: object) -> FunctionModel:
+    def script(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        body: dict[str, object] = {
+            "strategy": "llm_edit",
+            "escalate_sites": [],
+            "steps": [],
+            "reason": "r",
+        }
+        return ModelResponse(parts=[ToolCallPart(info.output_tools[0].name, body | decision)])
+
+    return FunctionModel(script)
+
+
+def _never() -> FunctionModel:
+    def script(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        raise AssertionError("the planner model must not be called")
+
+    return FunctionModel(script)
+
+
+def _plan(
+    repo: Path,
+    event: ChangeEvent,
+    sites: list[CallSite],
+    *,
+    model: FunctionModel | None,
+    fixer: bool = True,
+    conventions: Conventions | None = None,
+    budget: RunBudget | None = None,
+) -> MigrationPlan:
+    planner = LLMPlanner(
+        model=model,
+        fixer_available=fixer,
+        budget=budget or RunBudget(1),
+        conventions=conventions or Conventions(),
+    )
+    impact = ImpactReport(change_id=event.change_id, call_sites=sites)
+    return asyncio.run(planner.plan(event, impact, RunState(repo=repo)))
+
+
+def test_planner_without_model_routes_assisted_to_escalate(repo: Path) -> None:
+    plan = _plan(repo, _event("assisted", [ADD]), [_site(3)], model=None, fixer=False)
+
+    assert (plan.strategy, plan.sites, plan.escalated) == ("escalate", [], [_site(3)])
+    assert plan.reason == "assisted: no fixer model configured"
+
+
+def test_planner_llm_escalates_named_site_and_keeps_others(repo: Path) -> None:
+    model = _decide(
+        escalate_sites=["app.py:4", "other.py:1"],
+        steps=["add reason='requested_by_customer'\nto the json body"],
+    )
+
+    plan = _plan(repo, _event("assisted", [ADD]), [_site(3), _site(4)], model=model)
+
+    assert plan.strategy == "llm_edit"
+    assert (plan.sites, plan.escalated) == ([_site(3)], [_site(4)])
+    assert plan.instructions == ["add reason='requested_by_customer' to the json body"]
+
+
+def test_planner_llm_escalating_everything_escalates_the_plan(repo: Path) -> None:
+    model = _decide(strategy="escalate", reason="needs a business decision")
+
+    plan = _plan(repo, _event("assisted", [ADD]), [_site(3)], model=model)
+
+    assert (plan.strategy, plan.sites, plan.escalated) == ("escalate", [], [_site(3)])
+    assert "needs a business decision" in plan.reason
+
+
+@pytest.mark.parametrize(
+    ("fixability", "transforms"),
+    [("report_only", [ManualSpec(guidance="g")]), ("auto", [RENAME]), ("auto", [ADD])],
+)
+def test_planner_never_calls_model_for_report_only_or_auto(
+    repo: Path, fixability: Fixability, transforms: list[TransformSpec]
+) -> None:
+    plan = _plan(repo, _event(fixability, transforms), [_site(3)], model=_never())
+
+    assert plan.instructions == []
+
+
+def test_codemod_plans_allow_llm_glue_only_with_a_fixer(repo: Path) -> None:
+    with_fixer = _plan(repo, _event("auto"), [_site(3)], model=None, fixer=True)
+    without = _plan(repo, _event("auto"), [_site(3)], model=None, fixer=False)
+
+    assert (with_fixer.llm_glue, without.llm_glue) == (True, False)
+
+
+def test_planner_caps_sites_at_max(repo: Path) -> None:
+    sites = [_site(n) for n in range(3, 3 + MAX_LLM_SITES + 2)]
+
+    plan = _plan(repo, _event("assisted", [ADD]), sites, model=None)
+
+    assert plan.sites == sites[:MAX_LLM_SITES]
+    assert plan.escalated == sites[MAX_LLM_SITES:]
+    assert "too many sites for one LLM edit" in plan.reason
+
+
+def test_planner_model_failure_falls_back_to_edit_all(repo: Path) -> None:
+    def script(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        return ModelResponse(parts=[ToolCallPart(info.output_tools[0].name, {"bad": 1})])
+
+    plan = _plan(repo, _event("assisted", [ADD]), [_site(3)], model=FunctionModel(script))
+
+    assert (plan.strategy, plan.sites) == ("llm_edit", [_site(3)])
+    assert "planner model failed; editing every site" in plan.reason
+
+
+def test_planner_budget_exhaustion_propagates(repo: Path) -> None:
+    with pytest.raises(BudgetExceededError):
+        _plan(repo, _event("assisted", [ADD]), [_site(3)], model=_never(), budget=RunBudget(0))
+
+
+def test_planner_passes_conventions_into_prompt(repo: Path) -> None:
+    seen: list[str] = []
+
+    def script(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        for part in messages[0].parts:
+            if isinstance(part, UserPromptPart) and isinstance(part.content, str):
+                seen.append(part.content)
+        body: dict[str, object] = {
+            "strategy": "llm_edit",
+            "escalate_sites": [],
+            "steps": [],
+            "reason": "r",
+        }
+        return ModelResponse(parts=[ToolCallPart(info.output_tools[0].name, body)])
+
+    conventions = Conventions(http_client="httpx", notes=["use shop.http.client"])
+    _plan(
+        repo,
+        _event("assisted", [ADD]),
+        [_site(3)],
+        model=FunctionModel(script),
+        conventions=conventions,
+    )
+
+    [prompt] = seen
+    assert "use shop.http.client" in prompt
+    assert "httpx" in prompt
+    assert prompt.index("use shop.http.client") > prompt.index("<repo-data>")

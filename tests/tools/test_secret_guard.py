@@ -1,9 +1,13 @@
 from __future__ import annotations
 
+import asyncio
+from pathlib import Path
+from textwrap import dedent
+
 import pytest
 
 from apimend.errors import SecretGuardError
-from apimend.tools.secret_guard import ensure_safe, find_violations
+from apimend.tools.secret_guard import ensure_safe, find_python_violations, find_violations
 
 
 def _diff(path: str, removed: list[str], added: list[str], *, old: str | None = None) -> str:
@@ -302,3 +306,295 @@ def test_workflow_exposing_the_whole_secrets_context_is_blocked() -> None:
     diff = _diff(".github/workflows/ci.yml", [], ["      ALL: ${{ toJSON(secrets) }}"])
 
     assert {v.rule for v in find_violations(diff)} == {"secret_config_touched"}
+
+
+# AST comparison of whole Python files (closes the per-line gaps of the diff guard).
+
+
+def _py(text: str) -> str:
+    return dedent(text).lstrip("\n")
+
+
+def test_ast_guard_catches_rename_in_middle_of_multiline_call() -> None:
+    before = _py(
+        """
+        import os
+        KEY = os.environ.get(
+            "ACME_KEY",
+            "",
+        )
+        """
+    )
+    after = before.replace('"ACME_KEY"', '"ACME_KEY_V2"')
+
+    [violation] = find_python_violations("app.py", before, after)
+
+    assert violation.rule == "secret_reference_changed"
+    assert "ACME_KEY" in violation.detail
+    assert "ACME_KEY_V2" in violation.detail
+
+
+def test_ast_guard_follows_environ_alias() -> None:
+    before = _py(
+        """
+        import os
+        E = os.environ
+        key = E["A"]
+        """
+    )
+    after = before.replace('E["A"]', 'E["B"]')
+
+    [violation] = find_python_violations("app.py", before, after)
+
+    assert violation.rule == "secret_reference_changed"
+
+
+def test_ast_guard_follows_from_import_alias() -> None:
+    before = "from os import getenv as g\nkey = g('A')\n"
+    after = "from os import getenv as g\nkey = g('B')\n"
+
+    assert len(find_python_violations("app.py", before, after)) == 1
+
+
+def test_ast_guard_catches_settings_attribute_swap() -> None:
+    before = "from app import settings\nkey = settings.ACME_API_KEY\n"
+    after = "from app import settings\nkey = settings.OTHER_API_KEY\n"
+
+    [violation] = find_python_violations("app.py", before, after)
+
+    assert "ACME_API_KEY" in violation.detail
+
+
+def test_ast_guard_catches_config_call_swap() -> None:
+    before = "key = config('ACME_TOKEN')\n"
+    after = "key = config('ACME_TOKEN_2')\n"
+
+    assert len(find_python_violations("app.py", before, after)) == 1
+
+
+def test_ast_guard_allows_moving_unchanged_reference() -> None:
+    before = "import os\nh = f\"token {os.environ['K']}\"\n"
+    after = "import os\nh = f\"Bearer {os.environ['K']}\"\n"
+
+    assert find_python_violations("app.py", before, after) == []
+
+
+def test_ast_guard_ignores_non_secret_settings() -> None:
+    before = "from app import settings\nurl = settings.BASE_URL\n"
+    after = "from app import settings\nurl = settings.API_URL\n"
+
+    assert find_python_violations("app.py", before, after) == []
+
+
+def test_ast_guard_counts_dynamic_access_separately() -> None:
+    before = "import os\nk = os.environ['A']\n"
+    after = "import os\ndef k(name):\n    return os.environ[name]\n"
+
+    [violation] = find_python_violations("app.py", before, after)
+
+    assert "non-literal" in violation.detail
+
+
+def test_ast_guard_unparseable_after_is_uninspectable() -> None:
+    [violation] = find_python_violations("app.py", "x = 1\n", "x = (\n")
+
+    assert violation.rule == "uninspectable_change"
+
+
+def test_ast_guard_new_file_with_env_access() -> None:
+    [violation] = find_python_violations("new.py", None, "import os\nk = os.getenv('K')\n")
+
+    assert violation.rule == "secret_reference_changed"
+
+
+def test_ast_guard_resolves_constant_fed_env_key() -> None:
+    before = "import os\nNAME = 'ACME_KEY'\nk = os.environ[NAME]\n"
+    after = "import os\nNAME = 'OTHER_KEY'\nk = os.environ[NAME]\n"
+
+    [violation] = find_python_violations("app.py", before, after)
+
+    assert "ACME_KEY" in violation.detail
+    assert "OTHER_KEY" in violation.detail
+
+
+def test_ast_guard_fails_closed_on_env_name_change_with_dynamic_access() -> None:
+    before = "import os\ndef k(p):\n    return os.environ[p + 'KEY']\nk('ACME_')\n"
+    after = "import os\ndef k(p):\n    return os.environ[p + 'KEY']\nk('OTHER_')\n"
+
+    [violation] = find_python_violations("app.py", before, after)
+
+    assert violation.rule == "secret_reference_changed"
+
+
+def test_ast_guard_catches_getattr_on_settings() -> None:
+    before = "key = getattr(settings, 'ACME_API_KEY')\n"
+    after = "key = getattr(settings, 'OTHER_API_KEY')\n"
+
+    assert len(find_python_violations("app.py", before, after)) == 1
+
+
+def test_ast_guard_follows_settings_alias() -> None:
+    before = "from app.config import settings as s\nkey = s.ACME_API_KEY\n"
+    after = "from app.config import settings as s\nkey = s.OTHER_API_KEY\n"
+
+    assert len(find_python_violations("app.py", before, after)) == 1
+
+
+def test_ast_guard_catches_swapped_references() -> None:
+    before = "import os\nlive = os.environ['LIVE_KEY']\ntest = os.environ['TEST_KEY']\n"
+    after = "import os\nlive = os.environ['TEST_KEY']\ntest = os.environ['LIVE_KEY']\n"
+
+    [violation] = find_python_violations("app.py", before, after)
+
+    assert "flow elsewhere" in violation.detail
+
+
+def test_ast_guard_does_not_resolve_a_rebound_name() -> None:
+    before = (
+        "import os\nNAME = 'ACME_KEY'\ndef k(NAME):\n    return os.environ[NAME]\nk('ACME_KEY')\n"
+    )
+    after = before.replace("k('ACME_KEY')", "k('acme_other')")
+
+    assert len(find_python_violations("app.py", before, after)) == 1
+
+
+def test_ast_guard_dynamic_file_fails_closed_on_any_string_change() -> None:
+    before = "import os\ndef k(p):\n    return os.environ[p]\nk('acme_key')\n"
+    after = before.replace("'acme_key'", "'acme_other'")
+
+    assert len(find_python_violations("app.py", before, after)) == 1
+
+
+def test_ast_guard_counts_other_uses_of_a_store_as_dynamic() -> None:
+    before = "x = 1\nv = vars(settings)['ACME_API_KEY']\n"
+    after = "x = 1\nv = vars(settings)['OTHER_API_KEY']\n"
+
+    assert len(find_python_violations("app.py", before, after)) == 1
+
+
+def test_ast_guard_catches_reads_swapped_between_destinations() -> None:
+    before = (
+        "import os\nheaders = {\n"
+        "    'X-Live': os.environ['LIVE_KEY'],\n    'X-Test': os.environ['TEST_KEY'],\n}\n"
+    )
+    after = (
+        "import os\nheaders = {\n"
+        "    'X-Test': os.environ['LIVE_KEY'],\n    'X-Live': os.environ['TEST_KEY'],\n}\n"
+    )
+
+    assert len(find_python_violations("app.py", before, after)) == 1
+
+
+def test_ast_guard_allows_header_format_change_around_same_read() -> None:
+    before = "import os\nh = {'Authorization': f\"token {os.environ['K']}\", 'V': '1'}\n"
+    after = "import os\nh = {'Authorization': f\"Bearer {os.environ['K']}\", 'V': '2'}\n"
+
+    assert find_python_violations("app.py", before, after) == []
+
+
+def test_ast_guard_catches_swapped_positional_arguments() -> None:
+    before = "import os\nconnect(os.environ['LIVE_KEY'], os.environ['TEST_KEY'])\n"
+    after = "import os\nconnect(os.environ['TEST_KEY'], os.environ['LIVE_KEY'])\n"
+
+    assert len(find_python_violations("app.py", before, after)) == 1
+
+
+def test_ast_guard_counts_bulk_store_access_as_dynamic() -> None:
+    before = "k = settings.__dict__['ACME_API_KEY']\n"
+    after = "k = settings.__dict__['OTHER_API_KEY']\n"
+
+    assert len(find_python_violations("app.py", before, after)) == 1
+
+
+def test_ast_guard_env_alias_named_like_a_store_stays_an_env_object() -> None:
+    before = "import os\nenv = os.environ\nk = env.copy()['A']\n"
+    after = "import os\nenv = os.environ\nk = env.copy()['B']\n"
+
+    assert len(find_python_violations("app.py", before, after)) == 1
+
+
+def test_ast_guard_records_secret_named_private_store_attribute() -> None:
+    before = "k = settings._live_api_key\n"
+    after = "k = settings._test_api_key\n"
+
+    assert len(find_python_violations("app.py", before, after)) == 1
+
+
+def test_ast_guard_dynamic_file_fails_closed_on_renamed_attribute() -> None:
+    before = "import os\nenv = os.environ\nk = cfg.live_key\n"
+    after = "import os\nenv = os.environ\nk = cfg.test_key\n"
+
+    assert len(find_python_violations("app.py", before, after)) == 1
+
+
+def test_ast_guard_dynamic_file_fails_closed_on_any_ast_change() -> None:
+    before = "import os\ndef k(p, n=1):\n    return os.environ[p * n]\nk('A_', n=1)\n"
+    after = before.replace("n=1)\n", "n=2)\n")
+
+    assert len(find_python_violations("app.py", before, after)) == 1
+
+
+# --- review C1: stores, helpers and constants whose names don't look secret ------------
+
+
+@pytest.mark.parametrize(
+    ("before", "after"),
+    [
+        ('key = config("STRIPE_KEY")\n', 'key = config("STRIPE_LIVE_KEY")\n'),
+        ("key = settings.STRIPE_KEY\n", "key = settings.STRIPE_LIVE_KEY\n"),
+        ("key = settings.ACME_SK\n", "key = settings.ACME_LIVE_SK\n"),
+        ("auth = settings.ACME_AUTH\n", "auth = settings.ACME_AUTH_PROD\n"),
+        ('key = get_secret("ACME_TEST_KEY")\n', 'key = get_secret("ACME_LIVE_KEY")\n'),
+        (
+            'from acme.keys import ACME_KEY\nh = f"Bearer {ACME_KEY}"\n',
+            'from acme.keys import ACME_KEY, ACME_LIVE_KEY\nh = f"Bearer {ACME_LIVE_KEY}"\n',
+        ),
+    ],
+)
+def test_python_guard_blocks_swapped_keys_whose_names_do_not_look_secret(
+    before: str, after: str
+) -> None:
+    [violation] = find_python_violations("app.py", before, after)
+
+    assert violation.rule == "secret_reference_changed"
+
+
+def test_python_guard_allows_unrelated_edits_next_to_store_reads() -> None:
+    before = 'key = config("STRIPE_KEY")\nr = requests.request("GET", f"{API}/v1/charges")\n'
+    after = 'key = config("STRIPE_KEY")\nr = requests.request("GET", f"{API}/v2/charges")\n'
+
+    assert find_python_violations("app.py", before, after) == []
+
+
+def test_python_guard_allows_a_renamed_url_setting_read_by_name() -> None:
+    before = 'url = config("BASE_URL")\n'
+    after = 'url = config("API_URL")\n'
+
+    assert find_python_violations("app.py", before, after) == []
+
+
+def test_worktree_guard_compares_changed_python_files_with_head(tmp_path: Path) -> None:
+    from apimend.tools.sandbox import run_git
+    from apimend.tools.secret_guard import find_worktree_violations
+
+    (tmp_path / "app.py").write_text('import os\nk = os.environ["ACME_KEY"]\n', encoding="utf-8")
+    (tmp_path / "notes.txt").write_text("x\n", encoding="utf-8")
+
+    async def scenario() -> list[str]:
+        await run_git(["init", "-q"], cwd=tmp_path)
+        await run_git(["add", "-A"], cwd=tmp_path)
+        await run_git(
+            ["-c", "user.name=t", "-c", "user.email=t@e.com", "commit", "-q", "-m", "i"],
+            cwd=tmp_path,
+        )
+        (tmp_path / "app.py").write_text(
+            'import os\nk = os.environ["ACME_LIVE_KEY"]\n', encoding="utf-8"
+        )
+        (tmp_path / "bad.py").write_bytes(b"\xff\xfe")
+        found = await find_worktree_violations(tmp_path, ["app.py", "bad.py", "notes.txt"])
+        return [f"{v.file}:{v.rule}" for v in found]
+
+    assert asyncio.run(scenario()) == [
+        "app.py:secret_reference_changed",
+        "bad.py:uninspectable_change",
+    ]

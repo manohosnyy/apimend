@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import sys
 from pathlib import Path
 
 import pytest
@@ -11,8 +12,10 @@ from typer.testing import CliRunner, Result
 
 from apimend import cli
 from apimend.cli import app
+from apimend.config import ApimendConfig
 from apimend.errors import ConfigError
 from apimend.orchestrator.github_run import GitHubTarget
+from apimend.tools import sandbox
 from apimend.tools.sandbox import run_git
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -173,3 +176,51 @@ def test_run_uses_the_runner_github_urls_on_enterprise_server(
     assert [(t.api_url, t.server_url) for t in seen] == [
         ("https://ghe.example/api/v3", "https://ghe.example")
     ]
+
+
+def test_run_uses_repo_config_models(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from pydantic_ai.models.test import TestModel
+
+    from apimend.agents.fixer import LLMFixer
+    from apimend.orchestrator import github_run
+    from apimend.orchestrator import stages as stages_module
+
+    built: list[object] = []
+
+    def spy(config: ApimendConfig, **kwargs: object) -> object:
+        built.append(config)
+        real = stages_module.build_stages(
+            config,
+            **{**kwargs, "models": {"default": TestModel()}},  # type: ignore[arg-type]
+        )
+        built.append(real.fixer)
+        raise ConfigError("spy: stop before the run")
+
+    monkeypatch.setattr(github_run, "build_stages", spy)
+    monkeypatch.setattr(github_run, "find_python", _this_python)
+    monkeypatch.setattr(sandbox, "check_new_branch", _no_check)
+    monkeypatch.setattr(cli, "_github_transport", lambda: FakeGitHub().transport)
+    (tmp_path / ".apimend.yml").write_text(
+        "providers: [acmepay]\nmodels:\n  default: test:x\n", encoding="utf-8"
+    )
+
+    env: dict[str, str | None] = {
+        "GITHUB_TOKEN": TOKEN,
+        "GITHUB_REPOSITORY": "acme/shop",
+        "APIMEND_GITHUB_API_URL": API_URL,
+    }
+    result = _invoke(tmp_path, env)
+
+    assert "spy: stop" in result.stderr, result.stderr
+    config, fixer = built
+    assert isinstance(config, ApimendConfig)
+    assert config.models == {"default": "test:x"}
+    assert isinstance(fixer, LLMFixer)
+
+
+async def _no_check(repo: Path, branch: str) -> None:
+    return None
+
+
+def _this_python(repo: Path, python: Path | None) -> Path:
+    return Path(sys.executable)

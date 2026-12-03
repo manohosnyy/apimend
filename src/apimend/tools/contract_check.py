@@ -278,6 +278,96 @@ def find_stale_fields(
     return stale
 
 
+def _requests_to(
+    recordings: Sequence[RecordedRequest], spec: Mapping[str, Any], operation: OperationRef
+) -> Iterator[tuple[RecordedRequest, str]]:
+    """The recorded requests that `spec` maps to `operation`, with their paths."""
+    index = SpecIndex.from_document(spec)
+    for request in recordings:
+        path = strip_server(request.url, index.servers)
+        method = request.method.upper()
+        if path is not None and _operation_of(method, path, index) == operation:
+            yield request, path
+
+
+def find_missing_fields(
+    recordings: Sequence[RecordedRequest],
+    spec: Mapping[str, Any],
+    *,
+    operation: OperationRef,
+    location: str,
+    pointer: str,
+) -> list[ContractViolation]:
+    """Requests to `operation` that don't send the field an `add_required_field` adds.
+    Uncaptured bodies are left to `validate_requests` (they are counted as skipped)."""
+    segments = _segments(pointer)
+    missing: list[ContractViolation] = []
+    for request, path in _requests_to(recordings, spec, operation):
+        if location == "request.query":
+            query = dict(parse_qsl(urlsplit(request.url).query, keep_blank_values=True))
+            found = len(segments) == 1 and segments[0] in query
+        elif not request.body_captured:
+            continue
+        else:
+            found = _body_has(request, segments)
+        if not found:
+            missing.append(
+                ContractViolation(
+                    method=request.method.upper(),
+                    path=path,
+                    operation=operation,
+                    message=f"does not send {pointer}, which this migration requires",
+                )
+            )
+    return missing
+
+
+def find_stale_operations(
+    recordings: Sequence[RecordedRequest],
+    from_spec: Mapping[str, Any],
+    *,
+    from_operation: OperationRef,
+    to_operation: OperationRef,
+) -> list[ContractViolation]:
+    """Requests still sent to the operation a `replace_operation` replaces. Matched
+    against the *from* spec: the old operation may be gone from the new one."""
+    return [
+        ContractViolation(
+            method=request.method.upper(),
+            path=path,
+            operation=from_operation,
+            message=(
+                f"still calls {from_operation}, which this migration replaces with {to_operation}"
+            ),
+        )
+        for request, path in _requests_to(recordings, from_spec, from_operation)
+    ]
+
+
+def find_stale_header(
+    recordings: Sequence[RecordedRequest],
+    spec: Mapping[str, Any],
+    *,
+    operation: OperationRef,
+    header: str,
+    from_value: str,
+) -> list[ContractViolation]:
+    """Requests to `operation` that still send `header: from_value` (`bump_version`)."""
+    stale: list[ContractViolation] = []
+    for request, path in _requests_to(recordings, spec, operation):
+        values = [v for k, v in request.headers.items() if k.lower() == header.lower()]
+        if from_value in values:
+            stale.append(
+                ContractViolation(
+                    method=request.method.upper(),
+                    path=path,
+                    operation=operation,
+                    message=f"still sends {header} {from_value}, which this migration replaces",
+                )
+            )
+    return stale
+
+
 def site_reached(
     recordings: Sequence[RecordedRequest], file: str, first_line: int, last_line: int
 ) -> bool:

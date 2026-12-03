@@ -161,3 +161,108 @@ def test_reasons_name_the_binding_signal() -> None:
 def test_most_conservative_picks_the_lowest_action() -> None:
     assert most_conservative(["pr", "draft_pr", "issue"]) == "issue"
     assert most_conservative(["pr"]) == "pr"
+
+
+def _llm_patch(status: SiteStatus = "applied") -> Patch:
+    outcome = SiteOutcome(change_id=CHANGE, file="a.py", line=1, column=1, status=status, by="llm")
+    return Patch(diff="d", files=["a.py"], outcomes=[outcome])
+
+
+def _with_critic(status: str) -> VerificationReport:
+    critic = CheckResult.model_validate({"name": "critic", "status": status, "summary": ""})
+    base = _verification(True)
+    return base.model_copy(update={"checks": [*base.checks, critic]})
+
+
+def test_assisted_verified_with_critic_is_draft_pr() -> None:
+    decision = route(
+        _event("assisted"),
+        call_sites=1,
+        patch=_llm_patch(),
+        verification=_with_critic("passed"),
+        autonomy="pr",
+    )
+
+    assert decision.action == "draft_pr"
+    assert "fixability `assisted`: at most a draft PR" in decision.reasons
+    assert "LLM-assisted change: reviewed as a draft PR" in decision.reasons
+
+
+def test_llm_found_site_caps_auto_change_at_draft_pr() -> None:
+    decision = route(
+        _event(),
+        call_sites=1,
+        patch=_patch("applied"),
+        verification=_verification(True),
+        autonomy="pr",
+        llm_found=True,
+    )
+
+    assert decision.action == "draft_pr"
+    assert "LLM-assisted change: reviewed as a draft PR" in decision.reasons
+
+
+@pytest.mark.parametrize("critic", [None, "skipped", "failed", "error"])
+def test_llm_outcome_without_passed_critic_is_issue(critic: str | None) -> None:
+    verification = _verification(True) if critic is None else _with_critic(critic)
+
+    decision = route(
+        _event("assisted"),
+        call_sites=1,
+        patch=_llm_patch(),
+        verification=verification,
+        autonomy="pr",
+    )
+
+    assert decision.action == "issue"
+    assert "LLM edit not accepted by the Critic" in decision.reasons
+
+
+def test_llm_not_present_claim_without_critic_is_issue() -> None:
+    patch = Patch(
+        diff="d",
+        files=["a.py"],
+        outcomes=[
+            SiteOutcome(change_id=CHANGE, file="a.py", line=1, column=1, status="applied"),
+            SiteOutcome(
+                change_id=CHANGE, file="b.py", line=1, column=1, status="not_present", by="llm"
+            ),
+        ],
+    )
+
+    decision = route(
+        _event(), call_sites=2, patch=patch, verification=_verification(True), autonomy="pr"
+    )
+
+    assert decision.action == "issue"
+
+
+def test_auto_codemod_only_still_gets_pr() -> None:
+    assert _verified(_event(), "pr").action == "pr"
+
+
+def test_unclaimed_llm_edits_without_critic_are_an_issue() -> None:
+    patch = _patch("applied").model_copy(update={"llm_edits": True})
+
+    decision = route(
+        _event(), call_sites=1, patch=patch, verification=_verification(True), autonomy="pr"
+    )
+
+    assert decision.action == "issue"
+
+
+def test_unclaimed_llm_edits_cap_every_change_of_the_patch_at_draft_pr() -> None:
+    """Review I1: the patch is shared by the release's PR, so an LLM edit another
+    change's site claims nothing for still makes this codemod change a draft."""
+    patch = _patch("applied").model_copy(update={"llm_edits": True})
+
+    decision = route(
+        _event(),
+        call_sites=1,
+        patch=patch,
+        verification=_with_critic("passed"),
+        autonomy="pr",
+    )
+
+    assert decision.action == "draft_pr"
+    assert "LLM-assisted change: reviewed as a draft PR" in decision.reasons

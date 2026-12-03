@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import time
 from pathlib import Path
 from typing import Any
 
@@ -9,7 +10,7 @@ import yaml
 
 from apimend.errors import ToolError
 from apimend.models import OperationRef
-from apimend.tools.openapi_spec import SpecIndex, load_spec
+from apimend.tools.openapi_spec import SpecIndex, load_spec, load_spec_document, operation_excerpt
 
 DOC: dict[str, Any] = {
     "servers": [{"url": "/api"}, {"url": "https://x.example/"}],
@@ -89,3 +90,47 @@ def test_load_spec_document_returns_the_mapping(fixtures_dir: Path) -> None:
 
     assert doc["info"]["version"] == "2026-11-01"
     assert "/v1/charges" in doc["paths"]
+
+
+def test_operation_excerpt_inlines_refs_and_truncates(fixtures_dir: Path) -> None:
+    doc = load_spec_document(fixtures_dir / "acmepay" / "openapi-2027-03-01.json")
+    refunds = OperationRef(method="POST", path="/v1/refunds")
+
+    excerpt = operation_excerpt(doc, refunds)
+    short = operation_excerpt(doc, refunds, limit=50)
+
+    assert '"reason"' in excerpt
+    assert "$ref" not in excerpt
+    assert "Acme-Version" in excerpt
+    assert len(short) == 50
+    assert short.endswith("…")
+    assert operation_excerpt(doc, OperationRef(method="GET", path="/nope")) == ""
+
+
+def test_operation_excerpt_stops_expanding_fanned_out_refs() -> None:
+    fan = 40
+    schemas = {
+        f"s{d}": {"type": "array", "items": [{"$ref": f"#/components/schemas/s{d + 1}"}] * fan}
+        for d in range(4)
+    }
+    schemas["s4"] = {"type": "string"}
+    doc: dict[str, Any] = {
+        "paths": {
+            "/x": {
+                "post": {
+                    "requestBody": {
+                        "content": {
+                            "application/json": {"schema": {"$ref": "#/components/schemas/s0"}}
+                        }
+                    }
+                }
+            }
+        },
+        "components": {"schemas": schemas},
+    }
+
+    started = time.perf_counter()
+    excerpt = operation_excerpt(doc, OperationRef(method="POST", path="/x"))
+
+    assert time.perf_counter() - started < 1.0
+    assert len(excerpt) <= 4000

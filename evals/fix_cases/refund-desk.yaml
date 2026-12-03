@@ -1,0 +1,7 @@
+# Two literal-URL requests.post calls; the tests assert the exact JSON body.
+repo: evals/repos/refund-desk
+manifest: src/apimend/registry/providers/acmepay/acmepay-2027-03-01.yaml
+spec: tests/fixtures/acmepay/openapi-2026-11-01.json
+to_spec: tests/fixtures/acmepay/openapi-2027-03-01.json
+expect:
+  acmepay/2027-03-01/refunds-reason-required: verified

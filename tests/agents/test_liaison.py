@@ -14,11 +14,14 @@ from apimend.models import (
     ChangeEvent,
     CheckResult,
     ContractViolation,
+    CriticObjection,
     Decision,
     Delivery,
     ImpactReport,
     OperationRef,
     Patch,
+    RepairFeedback,
+    RepairRound,
     RunState,
     SiteOutcome,
     Stage,
@@ -303,3 +306,45 @@ def test_release_fields_cannot_open_an_html_comment() -> None:
 
     for delivery in _compose(state.model_copy(update={"events": events})):
         assert delivery.body.count("<!--") == 1  # the metadata block only
+
+
+def _repair_round(passed: bool) -> RepairRound:
+    feedback = RepairFeedback(round=1, failed_checks=["contract: 1 violation"])
+    return RepairRound(round=1, feedback=feedback, passed=passed)
+
+
+def test_pr_body_shows_repair_rounds_and_objections_escaped() -> None:
+    state = _state({A: "draft_pr"})
+    assert state.patch is not None
+    assert state.verification is not None
+    llm = [o.model_copy(update={"by": "llm"}) for o in state.patch.outcomes]
+    objection = CriticObjection(
+        change_id=A, file="acme_shop/billing.py", line=10, problem="<!-- hide --> a | b"
+    )
+    state = state.model_copy(
+        update={
+            "patch": state.patch.model_copy(update={"outcomes": llm}),
+            "verification": state.verification.model_copy(update={"objections": [objection]}),
+            "repair_rounds": [_repair_round(True)],
+            "notes": ["LLM edits dropped; codemod changes verified on their own"],
+        }
+    )
+
+    [pr] = _compose(state)
+
+    assert "**Edited by:** LLM" in pr.body
+    assert "**Critic objections**" in pr.body
+    assert "&lt;!-- hide --&gt; a \\| b" in pr.body
+    assert "<!-- hide" not in pr.body
+    assert "## Repair rounds" in pr.body
+    assert "| 1 | contract: 1 violation | yes |" in pr.body
+    assert "## Notes" in pr.body
+    assert "- LLM edits dropped; codemod changes verified on their own" in pr.body
+
+
+def test_codemod_only_pr_says_edited_by_codemod_and_has_no_repair_section() -> None:
+    [pr] = _compose(_state({A: "pr"}))
+
+    assert "**Edited by:** codemod" in pr.body
+    assert "## Repair rounds" not in pr.body
+    assert "## Notes" not in pr.body

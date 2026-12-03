@@ -1,9 +1,10 @@
 """Migration-manifest schema (docs/manifest-spec.md), the source of truth for the format.
 
-S1 subset: `operation` targets and the `rename_field` transform. Later slices widen
-`Target` and `Transform` into discriminated unions (webhooks in S7, more transforms
-from S2). Unknown keys are rejected, so a manifest using a feature this version
-doesn't support fails loudly instead of being half-understood.
+Supported so far: `operation` targets and the transforms `rename_field`,
+`add_required_field`, `replace_operation`, `bump_version` and `manual`. Later slices
+widen `Target` (webhooks in S7) and `Transform`. Unknown keys are rejected, so a
+manifest using a feature this version doesn't support fails loudly instead of being
+half-understood.
 
 `python -m apimend.registry.schema` prints the JSON Schema.
 """
@@ -61,6 +62,11 @@ class Release(_Strict):
         return value.isoformat() if isinstance(value, date) else value
 
 
+def _operation_ref(operation: str) -> OperationRef:
+    method, path = operation.split(" ", 1)
+    return OperationRef(method=method, path=path)
+
+
 class OperationTarget(_Strict):
     """The consumer *sends* a request to this operation (manifest spec §4.1)."""
 
@@ -73,8 +79,7 @@ class OperationTarget(_Strict):
 
     @property
     def ref(self) -> OperationRef:
-        method, path = self.operation.split(" ", 1)
-        return OperationRef(method=method, path=path)
+        return _operation_ref(self.operation)
 
 
 Target = OperationTarget
@@ -104,7 +109,75 @@ class RenameFieldTransform(_Strict):
     rename_field: RenameField
 
 
-Transform = RenameFieldTransform
+class AddRequiredField(_Strict):
+    pointer: str = Field(pattern=_JSON_POINTER)
+    type: str = Field(min_length=1)
+    value_hint: str = Field(min_length=1)
+
+
+class AddRequiredFieldTransform(_Strict):
+    add_required_field: AddRequiredField
+
+
+class ReplaceOperation(_Strict):
+    model_config = ConfigDict(frozen=True, extra="forbid", populate_by_name=True)
+
+    from_: str = Field(alias="from", pattern=_OPERATION)
+    to: str = Field(pattern=_OPERATION)
+    param_mapping: dict[str, str] = Field(default_factory=dict[str, str])
+
+    @property
+    def from_ref(self) -> OperationRef:
+        return _operation_ref(self.from_)
+
+    @property
+    def to_ref(self) -> OperationRef:
+        return _operation_ref(self.to)
+
+
+class ReplaceOperationTransform(_Strict):
+    replace_operation: ReplaceOperation
+
+
+class BumpVersion(_Strict):
+    model_config = ConfigDict(frozen=True, extra="forbid", populate_by_name=True)
+
+    header: str | None = Field(default=None, min_length=1)
+    path: str | None = Field(default=None, min_length=1)
+    from_: str = Field(alias="from", min_length=1)
+    to: str = Field(min_length=1)
+
+    @field_validator("from_", "to", mode="before")
+    @classmethod
+    def _unquoted_yaml_dates_are_versions(cls, value: object) -> object:
+        return value.isoformat() if isinstance(value, date) else value
+
+    @model_validator(mode="after")
+    def _one_location(self) -> Self:
+        if (self.header is None) == (self.path is None):
+            raise ValueError("bump_version needs exactly one of `header` or `path`")
+        return self
+
+
+class BumpVersionTransform(_Strict):
+    bump_version: BumpVersion
+
+
+class Manual(_Strict):
+    guidance: str = Field(min_length=1)
+
+
+class ManualTransform(_Strict):
+    manual: Manual
+
+
+Transform = (
+    RenameFieldTransform
+    | AddRequiredFieldTransform
+    | ReplaceOperationTransform
+    | BumpVersionTransform
+    | ManualTransform
+)
 
 
 class Migration(_Strict):
@@ -130,6 +203,13 @@ class Change(_Strict):
     migration: Migration
     verification: Verification = Field(default_factory=Verification)
     evidence: list[str] = Field(default_factory=list[str])
+
+    @model_validator(mode="after")
+    def _report_only_is_manual(self) -> Self:
+        manual = all(isinstance(t, ManualTransform) for t in self.migration.transforms)
+        if self.fixability == "report_only" and not manual:
+            raise ValueError("report_only changes may contain only `manual` transforms")
+        return self
 
 
 class Manifest(_Strict):

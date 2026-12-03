@@ -11,7 +11,7 @@ from jsonschema import Draft202012Validator
 from pydantic import ValidationError
 
 from apimend.models import OperationRef
-from apimend.registry.schema import Manifest, manifest_json_schema
+from apimend.registry.schema import Manifest, RenameFieldTransform, manifest_json_schema
 
 ACMEPAY_MANIFEST = (
     Path(__file__).resolve().parents[2]
@@ -76,8 +76,10 @@ def test_valid_manifest_parses_and_exposes_the_target_ref() -> None:
     change = manifest.changes[0]
 
     assert change.target.ref == OperationRef(method="POST", path="/v1/charges")
-    assert change.migration.transforms[0].rename_field.from_ == "/source"
-    assert change.migration.transforms[0].rename_field.to == "/payment_method"
+    [transform] = change.migration.transforms
+    assert isinstance(transform, RenameFieldTransform)
+    assert transform.rename_field.from_ == "/source"
+    assert transform.rename_field.to == "/payment_method"
 
 
 def test_sunset_before_deprecation_is_rejected() -> None:
@@ -175,3 +177,54 @@ def test_json_schema_export_validates_the_acmepay_manifest() -> None:
     data["changes"][0]["fixability"] = "maybe"
     assert not _is_valid(validator, data)
     assert "RenameField" in schema["$defs"]
+
+
+NEW_TRANSFORMS: list[dict[str, Any]] = [
+    {"add_required_field": {"pointer": "/reason", "type": "string", "value_hint": "a reason"}},
+    {
+        "replace_operation": {
+            "from": "GET /v1/charges/{charge_id}",
+            "to": "GET /v2/charges/{charge_id}",
+            "param_mapping": {"charge_id": "charge_id"},
+        }
+    },
+    {"bump_version": {"header": "Acme-Version", "from": "2026-05-01", "to": "2026-11-01"}},
+    {"manual": {"guidance": "Paginate with starting_after."}},
+]
+
+
+@pytest.mark.parametrize("transform", NEW_TRANSFORMS, ids=lambda t: next(iter(t)))
+def test_schema_accepts_each_new_transform(transform: dict[str, Any]) -> None:
+    data = _valid()
+    _change(data)["migration"]["transforms"] = [transform]
+
+    manifest = Manifest.model_validate(data)
+
+    [parsed] = manifest.changes[0].migration.transforms
+    assert next(iter(transform)) in type(parsed).model_fields
+
+
+@pytest.mark.parametrize(
+    "fields",
+    [{}, {"header": "Acme-Version", "path": "/v1"}],
+    ids=["neither", "both"],
+)
+def test_bump_version_needs_exactly_one_of_header_or_path(fields: dict[str, str]) -> None:
+    data = _valid()
+    _change(data)["migration"]["transforms"] = [
+        {"bump_version": {**fields, "from": "2026-05-01", "to": "2026-11-01"}}
+    ]
+
+    with pytest.raises(ValidationError, match="exactly one of `header` or `path`"):
+        Manifest.model_validate(data)
+
+
+def test_report_only_change_allows_only_manual() -> None:
+    data = _valid()
+    _change(data)["fixability"] = "report_only"
+
+    with pytest.raises(ValidationError, match="report_only changes may contain only `manual`"):
+        Manifest.model_validate(data)
+
+    _change(data)["migration"]["transforms"] = [{"manual": {"guidance": "Ask an admin."}}]
+    assert Manifest.model_validate(data).changes[0].fixability == "report_only"

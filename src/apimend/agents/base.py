@@ -43,6 +43,9 @@ OutputT = TypeVar("OutputT")
 OUTPUT_RETRIES = 2
 TOOL_RETRIES = 2
 DEFAULT_REQUEST_LIMIT = 30
+# pydantic-ai's message when one tool raised ModelRetry more often than its retries
+# allow. Only a plain identifier is taken from it.
+_TOOL_RETRIES_USED = re.compile(r"Tool '([a-z_]{1,40})' exceeded max retries count")
 # The cost limit is checked before each request against the cost so far, so a single
 # request must stay bounded too (repo content flows into it).
 MAX_REQUEST_INPUT_TOKENS = 150_000
@@ -217,7 +220,12 @@ async def run_structured(
         raise AgentError(
             f"{agent.name}: request limit reached (or one request grew too large)"
         ) from None
-    except UnexpectedModelBehavior:
+    except UnexpectedModelBehavior as exc:
+        tool = _TOOL_RETRIES_USED.match(exc.message)
+        if tool is not None:
+            raise AgentError(
+                f"{agent.name}: tool {tool[1]} failed {TOOL_RETRIES + 1} times in a row"
+            ) from None
         raise AgentError(f"{agent.name}: no valid structured output after retries") from None
     except ModelHTTPError as exc:
         raise AgentError(f"{agent.name}: model request failed: HTTP {exc.status_code}") from None

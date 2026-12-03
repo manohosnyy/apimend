@@ -166,6 +166,34 @@ def _is_http(url: str) -> bool:
     return url.startswith(("https://", "http://")) and not any(c.isspace() for c in url)
 
 
+def edited_by(outcomes: Sequence[SiteOutcome]) -> str:
+    """Who made the applied edits: `codemod`, `LLM`, `codemod + LLM` or `nobody`."""
+    who = {o.by for o in outcomes if o.status == "applied"}
+    if who == {"codemod", "llm"}:
+        return "codemod + LLM"
+    if who == {"llm"}:
+        return "LLM"
+    return "codemod" if who else "nobody"
+
+
+def _repair_section(state: RunState) -> list[str]:
+    if not state.repair_rounds:
+        return []
+    lines = ["## Repair rounds", "", "| Round | Failed checks | Verified |", "|---|---|---|"]
+    lines += [
+        f"| {r.round} | {_cell('; '.join(r.feedback.failed_checks))} "
+        f"| {'yes' if r.passed else 'no'} |"
+        for r in state.repair_rounds
+    ]
+    return [*lines, ""]
+
+
+def _notes_section(state: RunState) -> list[str]:
+    if not state.notes:
+        return []
+    return ["## Notes", "", *(f"- {_cell(n)}" for n in state.notes), ""]
+
+
 def _change_section(state: RunState, event: ChangeEvent, decision: Decision) -> list[str]:
     impact = next((r for r in state.impacts if r.change_id == event.change_id), None)
     outcomes: dict[tuple[str, int, int], SiteOutcome] = {}
@@ -180,6 +208,7 @@ def _change_section(state: RunState, event: ChangeEvent, decision: Decision) -> 
         meta += f" · **Sunset:** {event.sunset_at.isoformat()}"
     lines = [f"### `{event.change_id}`", "", _text(event.summary.strip()), "", meta, ""]
     lines += [f"**Routing:** {_cell('; '.join(decision.reasons))}", ""]
+    lines += [f"**Edited by:** {edited_by(list(outcomes.values()))}", ""]
     if event.guidance:
         lines += [f"> {_cell(event.guidance.strip())}", ""]
     links = [url for url in event.evidence if _is_http(url)]
@@ -208,6 +237,14 @@ def _verification_section(report: VerificationReport | None) -> list[str]:
         lines += [
             f"- `{_code(v.method)} {_code(v.path)}`: {_cell(_mask_values(v.message))}"
             for v in report.contract_violations
+        ]
+        lines.append("")
+    if report.objections:
+        # Model text: escaped, never masked (it carries no request values).
+        lines += ["**Critic objections**", ""]
+        lines += [
+            f"- {_cell(o.file or '?')}:{o.line or '?'}: {_cell(o.problem)}"
+            for o in report.objections
         ]
         lines.append("")
     return lines
@@ -265,6 +302,8 @@ class StaticLiaison:
         for decision in decisions:
             lines += _change_section(state, events[decision.change_id], decision)
         lines += _verification_section(state.verification)
+        lines += _repair_section(state)
+        lines += _notes_section(state)
         meta = PRMeta(release=first.release, run_id=state.run_id, action=action, change_ids=ids)
         lines += ["---", "", _NEVER_MERGES, "", render_meta(meta)]
         return Delivery(

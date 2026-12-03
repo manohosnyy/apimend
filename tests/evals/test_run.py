@@ -88,3 +88,39 @@ def test_main_unknown_model_is_a_one_line_error(capsys: pytest.CaptureFixture[st
 def test_main_unknown_case_is_an_error(capsys: pytest.CaptureFixture[str]) -> None:
     assert main(["--model", "test", "--case", "missing"]) == 2
     assert "unknown case" in capsys.readouterr().err
+
+
+def test_fix_suite_runs_offline_with_test_model(
+    sample_python: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    code = main(["--suite", "fix", "--model", "test", "--case", "refund-desk"])
+
+    printed = capsys.readouterr().out
+    assert code == 1  # TestModel's edits never verify
+    assert printed.splitlines()[0] == (
+        "| model | cases | verified | issues | bad PRs | repair rounds | cost | pass |"
+    )
+    assert "| test | 1 | 0/1 |" in printed
+    row = next(line for line in printed.splitlines() if line.startswith("| test |"))
+    assert row.split("|")[5].strip() == "0"  # no bad PRs
+    assert row.endswith("| no |")
+
+
+def test_fix_suite_unknown_case_is_an_error(capsys: pytest.CaptureFixture[str]) -> None:
+    assert main(["--suite", "fix", "--model", "test", "--case", "sample-repo"]) == 2
+    assert "unknown case" in capsys.readouterr().err
+
+
+def test_fix_suite_writes_reports_and_case_outcomes(
+    sample_python: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    reports = tmp_path / "reports"
+
+    main(["--suite", "fix", "--model", "test", "--case", "refund-desk", "--reports", str(reports)])
+
+    report = (reports / "refund-desk.md").read_text(encoding="utf-8")
+    assert report.startswith("# apimend report")
+    printed = capsys.readouterr().out
+    assert (
+        "note: test: refund-desk: acmepay/2027-03-01/refunds-reason-required -> issue (" in printed
+    )

@@ -15,6 +15,7 @@ from apimend.models import (
     ChangeEvent,
     Decision,
     Patch,
+    RunState,
     VerificationReport,
 )
 
@@ -29,7 +30,7 @@ def _fixability_cap(event: ChangeEvent) -> tuple[Action, str]:
     if event.fixability == "auto":
         return "pr", "fixability `auto`"
     if event.fixability == "assisted":
-        return "issue", "fixability `assisted`: LLM fixes arrive in S5"
+        return "draft_pr", "fixability `assisted`: at most a draft PR"
     return "issue", "fixability `report_only`: no code fix exists"
 
 
@@ -39,12 +40,37 @@ def _trust_cap(event: ChangeEvent) -> tuple[Action, str]:
     return "pr", f"trust tier `{event.provenance}`"
 
 
+def _llm_cap(event: ChangeEvent, patch: Patch | None, llm_found: bool) -> tuple[Action, str]:
+    """A release has one PR, so any LLM edit in the patch makes every change in it a
+    draft, even one whose own sites only a codemod touched."""
+    outcomes = patch.outcomes if patch else []
+    llm_edited = patch is not None and patch.llm_edits
+    if (
+        llm_found
+        or llm_edited
+        or any(o.by == "llm" and o.change_id == event.change_id for o in outcomes)
+    ):
+        return "draft_pr", "LLM-assisted change: reviewed as a draft PR"
+    return "pr", "no LLM involvement"
+
+
+def _needs_critic(patch: Patch) -> bool:
+    """Whether the patch holds LLM work: claimed LLM edits or any LLM edit at all."""
+    return patch.llm_edits or any(
+        o.by == "llm" and o.status != "unresolved" for o in patch.outcomes
+    )
+
+
 def _verifier_cap(
     event: ChangeEvent, patch: Patch | None, verification: VerificationReport | None
 ) -> tuple[Action, str]:
     outcomes = [o for o in (patch.outcomes if patch else []) if o.change_id == event.change_id]
     if not any(o.status == "applied" for o in outcomes):
         return "issue", "no call site could be rewritten automatically"
+    if patch is not None and _needs_critic(patch):
+        critic = verification.check("critic") if verification is not None else None
+        if critic is None or critic.status != "passed":
+            return "issue", "LLM edit not accepted by the Critic"
     if verification is None or not verification.passed:
         return "issue", "fix not verified against the new spec"
     unresolved = sum(o.status == "unresolved" for o in outcomes)
@@ -60,6 +86,7 @@ def route(
     patch: Patch | None,
     verification: VerificationReport | None,
     autonomy: Autonomy,
+    llm_found: bool = False,
 ) -> Decision:
     """The action for one change and the reasons that bound it."""
     if call_sites == 0:
@@ -69,9 +96,29 @@ def route(
     caps: list[tuple[Action, str]] = [
         _fixability_cap(event),
         _trust_cap(event),
+        _llm_cap(event, patch, llm_found),
         _verifier_cap(event, patch, verification),
         (autonomy, f"autonomy `{autonomy}`"),
     ]
     action = most_conservative(cap for cap, _reason in caps)
     reasons = [reason for cap, reason in caps if cap == action]
     return Decision(change_id=event.change_id, action=action, reasons=reasons)
+
+
+def route_all(state: RunState, autonomy: Autonomy) -> list[Decision]:
+    """`route` for every change of a run."""
+    sites = {r.change_id: len(r.call_sites) for r in state.impacts}
+    llm_found = {
+        r.change_id for r in state.impacts if any(s.found_by == "llm" for s in r.call_sites)
+    }
+    return [
+        route(
+            event,
+            call_sites=sites.get(event.change_id, 0),
+            patch=state.patch,
+            verification=state.verification,
+            autonomy=autonomy,
+            llm_found=event.change_id in llm_found,
+        )
+        for event in state.events
+    ]

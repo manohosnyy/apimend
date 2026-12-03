@@ -10,7 +10,14 @@ import pytest
 
 from apimend.errors import ToolError
 from apimend.models import OperationRef
-from apimend.tools.contract_check import RecordedRequest, read_recordings, validate_requests
+from apimend.tools.contract_check import (
+    RecordedRequest,
+    find_missing_fields,
+    find_stale_header,
+    find_stale_operations,
+    read_recordings,
+    validate_requests,
+)
 
 API = "https://api.acmepay.example"
 AUTH = {"Authorization": "token <redacted>"}
@@ -281,3 +288,61 @@ def test_site_reached_matches_frames_inside_the_call_span() -> None:
     assert site_reached([request], "app/pay.py", 10, 14)
     assert not site_reached([request], "app/pay.py", 13, 14)
     assert not site_reached([request], "app/other.py", 10, 14)
+
+
+REFUNDS = OperationRef(method="POST", path="/v1/refunds")
+V1 = OperationRef(method="GET", path="/v1/charges/{charge_id}")
+
+
+@pytest.fixture
+def spec_2027(fixtures_dir: Path) -> dict[str, Any]:
+    doc: dict[str, Any] = json.loads(
+        (fixtures_dir / "acmepay" / "openapi-2027-03-01.json").read_text(encoding="utf-8")
+    )
+    return doc
+
+
+def test_missing_required_field_is_a_violation(spec_2027: dict[str, Any]) -> None:
+    sent = [
+        _post({"charge": "ch_1"}, url=f"{API}/v1/refunds"),
+        _post({"charge": "ch_1", "reason": "duplicate"}, url=f"{API}/v1/refunds"),
+    ]
+
+    [violation] = find_missing_fields(
+        sent, spec_2027, operation=REFUNDS, location="request.body", pointer="/reason"
+    )
+
+    assert violation.operation == REFUNDS
+    assert violation.message == "does not send /reason, which this migration requires"
+
+
+def test_stale_operation_is_a_violation_even_when_removed_from_to_spec(
+    spec: dict[str, Any],
+) -> None:
+    sent = [_get(f"{API}/v1/charges/ch_1"), _get(f"{API}/v2/charges/ch_1")]
+
+    [violation] = find_stale_operations(
+        sent,
+        spec,
+        from_operation=V1,
+        to_operation=OperationRef(method="GET", path="/v2/charges/{charge_id}"),
+    )
+
+    assert violation.path == "/v1/charges/ch_1"
+    assert "GET /v2/charges/{charge_id}" in violation.message
+
+
+def test_stale_version_header_is_a_violation(spec: dict[str, Any]) -> None:
+    old = _post({"amount": 1, "currency": "usd", "payment_method": "pm_1"})
+    old = old.model_copy(update={"headers": {**old.headers, "acme-version": "2026-05-01"}})
+    new = old.model_copy(update={"headers": {**old.headers, "acme-version": "2026-11-01"}})
+
+    [violation] = find_stale_header(
+        [old, new],
+        spec,
+        operation=CREATE_CHARGE,
+        header="Acme-Version",
+        from_value="2026-05-01",
+    )
+
+    assert "Acme-Version" in violation.message

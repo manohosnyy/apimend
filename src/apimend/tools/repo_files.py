@@ -47,6 +47,16 @@ class RepoFiles:
             raise ToolError(f"unknown file: {path!r} (use a path from the file list)")
         return lines
 
+    def refresh(self, path: str) -> None:
+        """Re-read one file after it was edited (it must be one `files()` lists)."""
+        sources = self._all()
+        self._lines(path)
+        try:
+            text = (self._root / path).read_bytes().decode("utf-8")
+        except (OSError, UnicodeDecodeError) as exc:
+            raise ToolError(f"cannot re-read {path}") from exc
+        sources[path] = _split(text)
+
     def files(self) -> list[str]:
         """Relative POSIX paths of every readable Python source, sorted."""
         return sorted(self._all())

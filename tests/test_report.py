@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import date
 from pathlib import Path
 
@@ -13,6 +14,8 @@ from apimend.models import (
     MigrationPlan,
     OperationRef,
     Patch,
+    RepairFeedback,
+    RepairRound,
     RunState,
     SiteOutcome,
     Stage,
@@ -160,3 +163,33 @@ def test_report_with_nothing_to_fix() -> None:
 
     assert "Nothing to fix" in report
     assert "## Verification" not in report
+
+
+def test_report_shows_one_repair_round() -> None:
+    result = _result()
+    feedback = RepairFeedback(round=1, failed_checks=["tests: 1 failed"])
+    state = result.state.model_copy(
+        update={
+            "repair_rounds": [RepairRound(round=1, feedback=feedback, passed=True)],
+            "notes": ["LLM budget used up during repair; LLM work stopped"],
+        }
+    )
+
+    report = render_report(replace(result, state=state))
+
+    assert "## Repair rounds" in report
+    assert "| 1 | tests: 1 failed | yes |" in report
+    assert "## Notes" in report
+    assert "- LLM budget used up during repair; LLM work stopped" in report
+
+
+def test_report_lists_escalated_sites() -> None:
+    result = _result()
+    [plan] = result.state.plans
+    site = plan.sites[0].model_copy(update={"line": 40})
+    escalated = plan.model_copy(update={"escalated": [site]})
+    state = result.state.model_copy(update={"plans": [escalated]})
+
+    report = render_report(replace(result, state=state))
+
+    assert "| acme_shop/billing.py:40:16 | requests | escalated |" in report

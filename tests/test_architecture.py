@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import ast
 import importlib
+import re
 from pathlib import Path
 
 import pytest
@@ -173,3 +174,21 @@ def test_model_rule_scanner_sees_imports_and_calls() -> None:
     assert not _calls_infer_model("infer = 1\n")
     imported = _imports_in_source("from pydantic_ai.providers.openai import P\n", ["apimend"])
     assert any(m.startswith("pydantic_ai.providers") for m in imported)
+
+
+_FILE_ACCESS = re.compile(
+    r"\.(read_bytes|read_text|write_bytes|write_text|is_file|exists|iterdir|glob|unlink)\(|"
+    r"(?<![\w.])open\("
+)
+
+
+def test_agents_touch_files_only_through_tools() -> None:
+    """CLAUDE.md rule 3. The one exception: `base.py` reads its own prompt resources."""
+    offenders = [
+        f"{path.name}:{number}"
+        for path in _py_files("agents")
+        for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1)
+        if _FILE_ACCESS.search(line) and not (path.name == "base.py" and "resources." in line)
+    ]
+
+    assert offenders == []

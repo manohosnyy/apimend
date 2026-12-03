@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import re
+import sys
 from importlib.metadata import version
 from pathlib import Path
 
@@ -8,6 +9,7 @@ import pytest
 from typer.testing import CliRunner
 
 from apimend.cli import app
+from apimend.config import ApimendConfig
 from apimend.log import get_logger
 
 runner = CliRunner()
@@ -291,3 +293,77 @@ def test_explicit_config_budget_and_max_cost(
     )
 
     assert limits == [0.5, 0.1]
+
+
+def _spy_stages(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, object]]:
+    import apimend.cli
+    from apimend.errors import ConfigError
+
+    calls: list[dict[str, object]] = []
+
+    def spy(config: object, **kwargs: object) -> object:
+        calls.append({"config": config, **kwargs})
+        raise ConfigError("spy: stop before the run")
+
+    monkeypatch.setattr(apimend.cli, "build_stages", spy)
+    monkeypatch.setattr(apimend.cli, "find_python", _this_python)
+    return calls
+
+
+def test_fix_cli_ignores_repo_config_models(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls = _spy_stages(monkeypatch)
+    (tmp_path / ".apimend.yml").write_text("models:\n  default: openai:gpt-5\n", encoding="utf-8")
+
+    result = runner.invoke(app, ["fix", str(tmp_path), "--local", *FIX_OPTIONS])
+
+    assert "spy: stop" in result.stderr
+    [call] = calls
+    assert call["config"] == ApimendConfig()
+    assert call["model_override"] is None
+    assert "fix never takes a model or budget from the fixed repo's .apimend.yml" in result.stderr
+
+
+def test_fix_cli_passes_model_config_and_max_cost(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls = _spy_stages(monkeypatch)
+    config = tmp_path / "mine.yml"
+    config.write_text("models:\n  fixer: openai:x\n", encoding="utf-8")
+    repo = tmp_path / "repo"
+    repo.mkdir()
+
+    runner.invoke(
+        app,
+        [
+            "fix",
+            str(repo),
+            "--local",
+            "--config",
+            str(config),
+            "--model",
+            "openai:y",
+            "--max-cost",
+            "0.3",
+            *FIX_OPTIONS,
+        ],
+    )
+
+    [call] = calls
+    assert isinstance(call["config"], ApimendConfig)
+    assert call["config"].models == {"fixer": "openai:x"}
+    assert (call["model_override"], call["max_cost"], call["use_llm"]) == ("openai:y", 0.3, True)
+
+
+def test_fix_cli_static_and_model_conflict(tmp_path: Path) -> None:
+    result = runner.invoke(
+        app, ["fix", str(tmp_path), "--local", "--static", "--model", "openai:x", *FIX_OPTIONS]
+    )
+
+    assert result.exit_code == 1
+    assert "--model and --static cannot be used together" in result.stderr
+
+
+def _this_python(repo: Path, python: Path | None) -> Path:
+    return Path(sys.executable)

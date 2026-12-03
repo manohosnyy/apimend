@@ -23,9 +23,9 @@ from apimend.agents.analyst import (
     FoundSite,
     LLMAnalyst,
     merge_sites,
-    sanitize,
 )
 from apimend.agents.base import MAX_REQUEST_INPUT_TOKENS, RunBudget
+from apimend.agents.repo_tools import sanitize
 from apimend.agents.watcher import StaticWatcher
 from apimend.models import CallSite, ChangeEvent, ImpactReport, RunState
 from apimend.registry.loader import load_manifest

@@ -9,8 +9,9 @@ from pydantic import BaseModel, ConfigDict, Field
 from apimend.models.change import Location, OperationRef, TransformSpec
 from apimend.models.impact import CallSite
 
-# codemod: deterministic transforms; llm_edit: an LLM Fixer edits (S5); report_only: no edit.
-FixStrategy = Literal["codemod", "llm_edit", "report_only"]
+# codemod: deterministic transforms; llm_edit: the LLM Fixer edits; escalate: a human
+# must (no fixer, or the Planner judged it); report_only: no code fix exists.
+FixStrategy = Literal["codemod", "llm_edit", "escalate", "report_only"]
 
 
 class MigrationPlan(BaseModel):
@@ -21,5 +22,9 @@ class MigrationPlan(BaseModel):
     operation: OperationRef
     location: Location
     transforms: list[TransformSpec] = Field(default_factory=list[TransformSpec])
-    sites: list[CallSite] = Field(default_factory=list[CallSite])
+    sites: list[CallSite] = Field(default_factory=list[CallSite])  # to edit
+    escalated: list[CallSite] = Field(default_factory=list[CallSite])  # left to a human
+    instructions: list[str] = Field(default_factory=list[str])  # Planner steps for the Fixer
+    # codemod plans: sites the transforms leave unresolved may go to the LLM Fixer.
+    llm_glue: bool = False
     reason: str  # one line, shown in the report

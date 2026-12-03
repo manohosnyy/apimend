@@ -113,7 +113,29 @@ def test_registry_draft_rejects_traversal_version(tmp_path: Path) -> None:
     assert "invalid version" in result.stderr
 
 
-def test_registry_check_package_registry() -> None:
+def _offline_manifests() -> list[Path]:
+    """Packaged manifests without spec pins: checkable against the fixture specs."""
+    return [p for p in registry_manifests() if "from_spec:" not in p.read_text()]
+
+
+def test_registry_check_offline_manifests() -> None:
+    paths = _offline_manifests()
+
+    result = runner.invoke(
+        app, ["registry", "check", *map(str, paths), "--spec-dir", str(FIXTURES)]
+    )
+
+    assert paths
+    assert result.exit_code == 0, result.output
+    assert f"{len(paths)} manifests OK" in result.stdout
+
+
+@pytest.mark.integration
+def test_registry_check_package_registry(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Every packaged manifest, pinned specs fetched over the network (CI registry job)."""
+    monkeypatch.setattr(cli, "_sources_transport", lambda: None)
+    monkeypatch.delenv("APIMEND_CACHE_DIR")
+
     result = runner.invoke(app, ["registry", "check", "--spec-dir", str(FIXTURES)])
 
     assert result.exit_code == 0, result.output

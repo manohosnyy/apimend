@@ -1,0 +1,565 @@
+manifest: 0.3.1
+provider:
+  id: openai
+  name: OpenAI
+  spec: https://github.com/openai/openai-openapi
+  versioning:
+    scheme: none
+release:
+  id: openai-2026-12-01
+  from_version: '2026-11-24'
+  to_version: '2026-12-01'
+  published: '2026-12-03'
+  provenance: generated
+  reviewed_by: []
+  sources:
+  - https://developers.openai.com/api/docs/changelog
+  from_spec:
+    url: https://raw.githubusercontent.com/openai/openai-openapi/d44afa39875e05ad7009d10641296304554fb35d/openapi.yaml
+    sha256: 7c034be646d458e4c649469f2413e33ee49a359be7738c620daac03242b9706a
+  to_spec:
+    url: https://raw.githubusercontent.com/openai/openai-openapi/3372c989a8b373b8974a3ed950d1a134dd5a6ce8/openapi.yaml
+    sha256: fe4e1128c3af363a60cf17303ed615796269be3454b83aeb3a52400474896b05
+changes:
+- id: openai/2026-12-01/request-property-const-added-assistants
+  kind: request-property-const-added
+  category: breaking
+  severity: error
+  target:
+    type: operation
+    operation: POST /assistants
+    operation_id: createAssistant
+    location: request.body
+    pointer: ''
+    sdk_symbols: {}
+  fixability: report_only
+  summary: The Assistants API response_format schema now uses a const value instead of an enum for the
+    'auto' option; no code change required.
+  migration:
+    transforms:
+    - manual:
+        guidance: This is a schema representation change only. The 'auto' value for response_format remains
+          valid and works identically. No code changes needed.
+    guidance: 'The OpenAPI spec changed from enum: ["auto"] to const: "auto" for the response_format option.
+      Both accept only the value ''auto''. Verify your code sends ''auto'' as a string if you use this
+      option.'
+    confidence_hint: high
+  verification:
+    contract: true
+    fixture_from_spec: false
+  evidence:
+  - https://raw.githubusercontent.com/openai/openai-openapi/d44afa39875e05ad7009d10641296304554fb35d/openapi.yaml
+  - https://raw.githubusercontent.com/openai/openai-openapi/3372c989a8b373b8974a3ed950d1a134dd5a6ce8/openapi.yaml
+- id: openai/2026-12-01/request-property-const-added-assistants-type
+  kind: request-property-const-added
+  category: breaking
+  severity: error
+  target:
+    type: operation
+    operation: POST /assistants
+    operation_id: createAssistant
+    location: request.body
+    pointer: /type
+    sdk_symbols: {}
+  fixability: report_only
+  summary: The Assistants API 'type' field at the root level now has a const 'auto' value; this is a schema
+    clarification with no behavioral change.
+  migration:
+    transforms:
+    - manual:
+        guidance: This is a schema representation change only. If you send a 'type' field when creating
+          an assistant, ensure it is 'auto' (the only allowed value). Most callers omit this field.
+    guidance: The root-level 'type' property (if present) must be 'auto'. This field is typically omitted
+      in requests. No migration needed unless you explicitly set it.
+    confidence_hint: medium
+  verification:
+    contract: true
+    fixture_from_spec: false
+  evidence:
+  - https://raw.githubusercontent.com/openai/openai-openapi/d44afa39875e05ad7009d10641296304554fb35d/openapi.yaml
+  - https://raw.githubusercontent.com/openai/openai-openapi/3372c989a8b373b8974a3ed950d1a134dd5a6ce8/openapi.yaml
+- id: openai/2026-12-01/request-property-enum-value-removed-assistants
+  kind: request-property-enum-value-removed
+  category: breaking
+  severity: error
+  target:
+    type: operation
+    operation: POST /assistants
+    operation_id: createAssistant
+    location: request.body
+    pointer: ''
+    sdk_symbols: {}
+  fixability: report_only
+  summary: The Assistants API response_format schema now uses a const value instead of an enum for the
+    'auto' option; no code change required.
+  migration:
+    transforms:
+    - manual:
+        guidance: This is a schema representation change only. The 'auto' value for response_format remains
+          valid and works identically. No code changes needed.
+    guidance: 'The OpenAPI spec changed from enum: ["auto"] to const: "auto" for the response_format option.
+      Both accept only the value ''auto''. Verify your code sends ''auto'' as a string if you use this
+      option.'
+    confidence_hint: high
+  verification:
+    contract: true
+    fixture_from_spec: false
+  evidence:
+  - https://raw.githubusercontent.com/openai/openai-openapi/d44afa39875e05ad7009d10641296304554fb35d/openapi.yaml
+  - https://raw.githubusercontent.com/openai/openai-openapi/3372c989a8b373b8974a3ed950d1a134dd5a6ce8/openapi.yaml
+- id: openai/2026-12-01/request-property-const-added-assistants-assistant-id
+  kind: request-property-const-added
+  category: breaking
+  severity: error
+  target:
+    type: operation
+    operation: POST /assistants/{assistant_id}
+    operation_id: modifyAssistant
+    location: request.body
+    pointer: ''
+    sdk_symbols: {}
+  fixability: report_only
+  summary: The Assistants update API response_format schema now uses const instead of enum for 'auto';
+    no code change required.
+  migration:
+    transforms:
+    - manual:
+        guidance: Schema representation change only. The 'auto' value for response_format works identically.
+          No code changes needed.
+    guidance: 'Same as the create assistant change: enum: ["auto"] became const: "auto" for response_format.
+      Verify your update requests still send ''auto'' as a string if used.'
+    confidence_hint: high
+  verification:
+    contract: true
+    fixture_from_spec: false
+  evidence:
+  - https://raw.githubusercontent.com/openai/openai-openapi/d44afa39875e05ad7009d10641296304554fb35d/openapi.yaml
+  - https://raw.githubusercontent.com/openai/openai-openapi/3372c989a8b373b8974a3ed950d1a134dd5a6ce8/openapi.yaml
+- id: openai/2026-12-01/request-property-enum-value-removed-assistants-assistant-id
+  kind: request-property-enum-value-removed
+  category: breaking
+  severity: error
+  target:
+    type: operation
+    operation: POST /assistants/{assistant_id}
+    operation_id: modifyAssistant
+    location: request.body
+    pointer: ''
+    sdk_symbols: {}
+  fixability: report_only
+  summary: The Assistants update API response_format schema now uses const instead of enum for 'auto';
+    no code change required.
+  migration:
+    transforms:
+    - manual:
+        guidance: Schema representation change only. The 'auto' value for response_format works identically.
+          No code changes needed.
+    guidance: 'Same as the create assistant change: enum: ["auto"] became const: "auto" for response_format.
+      Verify your update requests still send ''auto'' as a string if used.'
+    confidence_hint: high
+  verification:
+    contract: true
+    fixture_from_spec: false
+  evidence:
+  - https://raw.githubusercontent.com/openai/openai-openapi/d44afa39875e05ad7009d10641296304554fb35d/openapi.yaml
+  - https://raw.githubusercontent.com/openai/openai-openapi/3372c989a8b373b8974a3ed950d1a134dd5a6ce8/openapi.yaml
+- id: openai/2026-12-01/request-property-const-added-audio-translations
+  kind: request-property-const-added
+  category: breaking
+  severity: error
+  target:
+    type: operation
+    operation: POST /audio/translations
+    operation_id: createTranslation
+    location: request.body
+    pointer: ''
+    sdk_symbols: {}
+  fixability: report_only
+  summary: 'The audio/translations model parameter now uses const: "whisper-1" instead of enum: ["whisper-1"];
+    whisper-1 remains the only supported model.'
+  migration:
+    transforms:
+    - manual:
+        guidance: 'Schema representation change only. Continue sending model: ''whisper-1'' (or omit it,
+          as it''s the default). No code changes needed.'
+    guidance: 'The model field''s schema changed from enum to const, but the only accepted value is still
+      ''whisper-1''. This endpoint has not added new models. Note: whisper-1 is deprecated and will shut
+      down 2027-02-26; plan migration to gpt-transcribe or gpt-live-transcribe.'
+    confidence_hint: high
+  verification:
+    contract: true
+    fixture_from_spec: false
+  evidence:
+  - https://raw.githubusercontent.com/openai/openai-openapi/d44afa39875e05ad7009d10641296304554fb35d/openapi.yaml
+  - https://raw.githubusercontent.com/openai/openai-openapi/3372c989a8b373b8974a3ed950d1a134dd5a6ce8/openapi.yaml
+  - https://developers.openai.com/api/docs/changelog
+- id: openai/2026-12-01/request-property-enum-value-removed-audio-translations
+  kind: request-property-enum-value-removed
+  category: breaking
+  severity: error
+  target:
+    type: operation
+    operation: POST /audio/translations
+    operation_id: createTranslation
+    location: request.body
+    pointer: ''
+    sdk_symbols: {}
+  fixability: report_only
+  summary: 'The audio/translations model parameter now uses const: "whisper-1" instead of enum: ["whisper-1"];
+    whisper-1 remains the only supported model.'
+  migration:
+    transforms:
+    - manual:
+        guidance: 'Schema representation change only. Continue sending model: ''whisper-1'' (or omit it,
+          as it''s the default). No code changes needed.'
+    guidance: 'The model field''s schema changed from enum to const, but the only accepted value is still
+      ''whisper-1''. This endpoint has not added new models. Note: whisper-1 is deprecated and will shut
+      down 2027-02-26; plan migration to gpt-transcribe or gpt-live-transcribe.'
+    confidence_hint: high
+  verification:
+    contract: true
+    fixture_from_spec: false
+  evidence:
+  - https://raw.githubusercontent.com/openai/openai-openapi/d44afa39875e05ad7009d10641296304554fb35d/openapi.yaml
+  - https://raw.githubusercontent.com/openai/openai-openapi/3372c989a8b373b8974a3ed950d1a134dd5a6ce8/openapi.yaml
+  - https://developers.openai.com/api/docs/changelog
+- id: openai/2026-12-01/request-property-type-changed-realtime-calls-call-id-accept
+  kind: request-property-type-changed
+  category: breaking
+  severity: error
+  target:
+    type: operation
+    operation: POST /realtime/calls/{call_id}/accept
+    operation_id: accept-realtime-call
+    location: request.body
+    pointer: /audio/input/noise_reduction
+    sdk_symbols: {}
+  fixability: assisted
+  summary: The realtime call accept endpoint's audio.input.noise_reduction field now expects a structured
+    object or null instead of any value.
+  migration:
+    transforms:
+    - manual:
+        guidance: 'If you set noise_reduction, change from an arbitrary value to an object with the new
+          structure (e.g., { type: ''near_field'' }) or null. See Realtime API docs for supported noise_reduction
+          options.'
+    guidance: The noise_reduction field type changed from 'any' to a specific object schema (or null).
+      Previously any value was accepted; now you must use the defined structure. Check the Realtime API
+      reference for the current noise_reduction object schema.
+    confidence_hint: medium
+  verification:
+    contract: true
+    fixture_from_spec: false
+  evidence:
+  - https://raw.githubusercontent.com/openai/openai-openapi/d44afa39875e05ad7009d10641296304554fb35d/openapi.yaml
+  - https://raw.githubusercontent.com/openai/openai-openapi/3372c989a8b373b8974a3ed950d1a134dd5a6ce8/openapi.yaml
+- id: openai/2026-12-01/request-property-type-changed-realtime-client-secrets
+  kind: request-property-type-changed
+  category: breaking
+  severity: error
+  target:
+    type: operation
+    operation: POST /realtime/client_secrets
+    operation_id: create-realtime-client-secret
+    location: request.body
+    pointer: ''
+    sdk_symbols: {}
+  fixability: assisted
+  summary: The realtime client_secrets endpoint's session.audio.input.noise_reduction field now expects
+    a structured object or null instead of any value.
+  migration:
+    transforms:
+    - manual:
+        guidance: If you configure noise_reduction in the session, change from an arbitrary value to the
+          defined object structure or null. See Realtime API docs for supported options.
+    guidance: The noise_reduction field type changed from 'any' to a specific object schema (or null)
+      in the session configuration for client secrets. Update your session configuration accordingly.
+    confidence_hint: medium
+  verification:
+    contract: true
+    fixture_from_spec: false
+  evidence:
+  - https://raw.githubusercontent.com/openai/openai-openapi/d44afa39875e05ad7009d10641296304554fb35d/openapi.yaml
+  - https://raw.githubusercontent.com/openai/openai-openapi/3372c989a8b373b8974a3ed950d1a134dd5a6ce8/openapi.yaml
+- id: openai/2026-12-01/request-property-const-added-threads-type
+  kind: request-property-const-added
+  category: breaking
+  severity: error
+  target:
+    type: operation
+    operation: POST /threads
+    operation_id: createThread
+    location: request.body
+    pointer: /type
+    sdk_symbols: {}
+  fixability: report_only
+  summary: The Threads API root-level 'type' field now has a const 'auto' value; this is a schema clarification
+    with no behavioral change.
+  migration:
+    transforms:
+    - manual:
+        guidance: Schema representation change only. The 'type' field (if sent) must be 'auto'. Most callers
+          omit this field. No migration needed.
+    guidance: 'The root-level ''type'' property in thread creation now has const: ''auto''. This field
+      is typically omitted. Verify you don''t send any other value.'
+    confidence_hint: medium
+  verification:
+    contract: true
+    fixture_from_spec: false
+  evidence:
+  - https://raw.githubusercontent.com/openai/openai-openapi/d44afa39875e05ad7009d10641296304554fb35d/openapi.yaml
+  - https://raw.githubusercontent.com/openai/openai-openapi/3372c989a8b373b8974a3ed950d1a134dd5a6ce8/openapi.yaml
+- id: openai/2026-12-01/request-property-enum-value-removed-threads
+  kind: request-property-enum-value-removed
+  category: breaking
+  severity: error
+  target:
+    type: operation
+    operation: POST /threads
+    operation_id: createThread
+    location: request.body
+    pointer: ''
+    sdk_symbols: {}
+  fixability: report_only
+  summary: The Threads API tool_resources.file_search.vector_stores[].chunking_strategy type field now
+    uses const 'auto' instead of enum; no behavioral change.
+  migration:
+    transforms:
+    - manual:
+        guidance: Schema representation change only. The 'auto' chunking strategy value works identically.
+          No code changes needed.
+    guidance: 'The chunking_strategy.type enum: [''auto''] became const: ''auto''. If you configure vector
+      store chunking with ''auto'', it continues to work. This is a spec representation change.'
+    confidence_hint: medium
+  verification:
+    contract: true
+    fixture_from_spec: false
+  evidence:
+  - https://raw.githubusercontent.com/openai/openai-openapi/d44afa39875e05ad7009d10641296304554fb35d/openapi.yaml
+  - https://raw.githubusercontent.com/openai/openai-openapi/3372c989a8b373b8974a3ed950d1a134dd5a6ce8/openapi.yaml
+- id: openai/2026-12-01/request-property-const-added-threads-runs
+  kind: request-property-const-added
+  category: breaking
+  severity: error
+  target:
+    type: operation
+    operation: POST /threads/runs
+    operation_id: createThreadAndRun
+    location: request.body
+    pointer: ''
+    sdk_symbols: {}
+  fixability: report_only
+  summary: The Threads runs API response_format schema now uses const 'auto' instead of enum; no behavioral
+    change.
+  migration:
+    transforms:
+    - manual:
+        guidance: Schema representation change only. The 'auto' value for response_format works identically.
+          No code changes needed.
+    guidance: 'The response_format option in runs changed from enum: [''auto''] to const: ''auto''. Continue
+      sending ''auto'' as a string if you use this option.'
+    confidence_hint: high
+  verification:
+    contract: true
+    fixture_from_spec: false
+  evidence:
+  - https://raw.githubusercontent.com/openai/openai-openapi/d44afa39875e05ad7009d10641296304554fb35d/openapi.yaml
+  - https://raw.githubusercontent.com/openai/openai-openapi/3372c989a8b373b8974a3ed950d1a134dd5a6ce8/openapi.yaml
+- id: openai/2026-12-01/request-property-const-added-threads-runs-type
+  kind: request-property-const-added
+  category: breaking
+  severity: error
+  target:
+    type: operation
+    operation: POST /threads/runs
+    operation_id: createThreadAndRun
+    location: request.body
+    pointer: /type
+    sdk_symbols: {}
+  fixability: report_only
+  summary: The Threads runs API root-level 'type' field now has a const 'auto' value; this is a schema
+    clarification with no behavioral change.
+  migration:
+    transforms:
+    - manual:
+        guidance: Schema representation change only. The 'type' field (if sent) must be 'auto'. Most callers
+          omit this field. No migration needed.
+    guidance: 'The root-level ''type'' property in runs creation now has const: ''auto''. This field is
+      typically omitted. Verify you don''t send any other value.'
+    confidence_hint: medium
+  verification:
+    contract: true
+    fixture_from_spec: false
+  evidence:
+  - https://raw.githubusercontent.com/openai/openai-openapi/d44afa39875e05ad7009d10641296304554fb35d/openapi.yaml
+  - https://raw.githubusercontent.com/openai/openai-openapi/3372c989a8b373b8974a3ed950d1a134dd5a6ce8/openapi.yaml
+- id: openai/2026-12-01/request-property-enum-value-removed-threads-runs
+  kind: request-property-enum-value-removed
+  category: breaking
+  severity: error
+  target:
+    type: operation
+    operation: POST /threads/runs
+    operation_id: createThreadAndRun
+    location: request.body
+    pointer: ''
+    sdk_symbols: {}
+  fixability: report_only
+  summary: The Threads runs API response_format schema now uses const 'auto' instead of enum; no behavioral
+    change.
+  migration:
+    transforms:
+    - manual:
+        guidance: Schema representation change only. The 'auto' value for response_format works identically.
+          No code changes needed.
+    guidance: 'The response_format option in runs changed from enum: [''auto''] to const: ''auto''. Continue
+      sending ''auto'' as a string if you use this option.'
+    confidence_hint: high
+  verification:
+    contract: true
+    fixture_from_spec: false
+  evidence:
+  - https://raw.githubusercontent.com/openai/openai-openapi/d44afa39875e05ad7009d10641296304554fb35d/openapi.yaml
+  - https://raw.githubusercontent.com/openai/openai-openapi/3372c989a8b373b8974a3ed950d1a134dd5a6ce8/openapi.yaml
+- id: openai/2026-12-01/request-property-const-added-threads-thread-id-runs
+  kind: request-property-const-added
+  category: breaking
+  severity: error
+  target:
+    type: operation
+    operation: POST /threads/{thread_id}/runs
+    operation_id: createRun
+    location: request.body
+    pointer: ''
+    sdk_symbols: {}
+  fixability: report_only
+  summary: The Threads/{thread_id}/runs API response_format schema now uses const 'auto' instead of enum;
+    no behavioral change.
+  migration:
+    transforms:
+    - manual:
+        guidance: Schema representation change only. The 'auto' value for response_format works identically.
+          No code changes needed.
+    guidance: 'The response_format option in thread-scoped runs changed from enum: [''auto''] to const:
+      ''auto''. Continue sending ''auto'' as a string if you use this option.'
+    confidence_hint: high
+  verification:
+    contract: true
+    fixture_from_spec: false
+  evidence:
+  - https://raw.githubusercontent.com/openai/openai-openapi/d44afa39875e05ad7009d10641296304554fb35d/openapi.yaml
+  - https://raw.githubusercontent.com/openai/openai-openapi/3372c989a8b373b8974a3ed950d1a134dd5a6ce8/openapi.yaml
+- id: openai/2026-12-01/request-property-enum-value-removed-threads-thread-id-runs
+  kind: request-property-enum-value-removed
+  category: breaking
+  severity: error
+  target:
+    type: operation
+    operation: POST /threads/{thread_id}/runs
+    operation_id: createRun
+    location: request.body
+    pointer: ''
+    sdk_symbols: {}
+  fixability: report_only
+  summary: The Threads/{thread_id}/runs API response_format schema now uses const 'auto' instead of enum;
+    no behavioral change.
+  migration:
+    transforms:
+    - manual:
+        guidance: Schema representation change only. The 'auto' value for response_format works identically.
+          No code changes needed.
+    guidance: 'The response_format option in thread-scoped runs changed from enum: [''auto''] to const:
+      ''auto''. Continue sending ''auto'' as a string if you use this option.'
+    confidence_hint: high
+  verification:
+    contract: true
+    fixture_from_spec: false
+  evidence:
+  - https://raw.githubusercontent.com/openai/openai-openapi/d44afa39875e05ad7009d10641296304554fb35d/openapi.yaml
+  - https://raw.githubusercontent.com/openai/openai-openapi/3372c989a8b373b8974a3ed950d1a134dd5a6ce8/openapi.yaml
+- id: openai/2026-12-01/request-property-const-added-chat-completions-type
+  kind: request-property-const-added
+  category: breaking
+  severity: warn
+  target:
+    type: operation
+    operation: POST /chat/completions
+    operation_id: createChatCompletion
+    location: request.body
+    pointer: /type
+    sdk_symbols: {}
+  fixability: report_only
+  summary: The Chat Completions custom tool format 'grammar' option now uses const instead of enum; no
+    behavioral change for grammar-based tools.
+  migration:
+    transforms:
+    - manual:
+        guidance: 'Schema representation change only. If you use custom tools with grammar format, continue
+          sending type: ''grammar''. No code changes needed.'
+    guidance: 'The custom tool format type for grammar changed from enum: [''grammar''] to const: ''grammar''.
+      This affects only the tools[].custom.format.type field when using grammar-based structured outputs.
+      The value ''grammar'' remains valid.'
+    confidence_hint: medium
+  verification:
+    contract: true
+    fixture_from_spec: false
+  evidence:
+  - https://raw.githubusercontent.com/openai/openai-openapi/d44afa39875e05ad7009d10641296304554fb35d/openapi.yaml
+  - https://raw.githubusercontent.com/openai/openai-openapi/3372c989a8b373b8974a3ed950d1a134dd5a6ce8/openapi.yaml
+- id: openai/2026-12-01/request-property-enum-value-removed-chat-completions
+  kind: request-property-enum-value-removed
+  category: breaking
+  severity: warn
+  target:
+    type: operation
+    operation: POST /chat/completions
+    operation_id: createChatCompletion
+    location: request.body
+    pointer: ''
+    sdk_symbols: {}
+  fixability: report_only
+  summary: The Chat Completions custom tool format 'grammar' option now uses const instead of enum; no
+    behavioral change for grammar-based tools.
+  migration:
+    transforms:
+    - manual:
+        guidance: 'Schema representation change only. If you use custom tools with grammar format, continue
+          sending type: ''grammar''. No code changes needed.'
+    guidance: 'The custom tool format type for grammar changed from enum: [''grammar''] to const: ''grammar''.
+      This affects only the tools[].custom.format.type field when using grammar-based structured outputs.
+      The value ''grammar'' remains valid.'
+    confidence_hint: medium
+  verification:
+    contract: true
+    fixture_from_spec: false
+  evidence:
+  - https://raw.githubusercontent.com/openai/openai-openapi/d44afa39875e05ad7009d10641296304554fb35d/openapi.yaml
+  - https://raw.githubusercontent.com/openai/openai-openapi/3372c989a8b373b8974a3ed950d1a134dd5a6ce8/openapi.yaml
+- id: openai/2026-12-01/request-property-type-changed-realtime-calls
+  kind: request-property-type-changed
+  category: breaking
+  severity: warn
+  target:
+    type: operation
+    operation: POST /realtime/calls
+    operation_id: create-realtime-call
+    location: request.body
+    pointer: ''
+    sdk_symbols: {}
+  fixability: assisted
+  summary: The Realtime calls creation endpoint's session.audio.input.noise_reduction field now expects
+    a structured object or null instead of any value.
+  migration:
+    transforms:
+    - manual:
+        guidance: If you set noise_reduction in the session config, change from an arbitrary value to
+          the defined object structure or null. See Realtime API docs for supported options.
+    guidance: The noise_reduction field type changed from 'any' to a specific object schema (or null)
+      in the session configuration for call creation. Update your session configuration accordingly.
+    confidence_hint: medium
+  verification:
+    contract: true
+    fixture_from_spec: false
+  evidence:
+  - https://raw.githubusercontent.com/openai/openai-openapi/d44afa39875e05ad7009d10641296304554fb35d/openapi.yaml
+  - https://raw.githubusercontent.com/openai/openai-openapi/3372c989a8b373b8974a3ed950d1a134dd5a6ce8/openapi.yaml

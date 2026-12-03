@@ -1,0 +1,686 @@
+manifest: 0.3.1
+provider:
+  id: github
+  name: GitHub
+  spec: https://github.com/github/rest-api-description
+  versioning:
+    scheme: header
+    header: X-GitHub-Api-Version
+release:
+  id: github-2026-03-10
+  from_version: '2022-11-28'
+  to_version: '2026-03-10'
+  published: '2026-12-03'
+  provenance: generated
+  reviewed_by: []
+  sources:
+  - https://docs.github.com/en/rest/about-the-rest-api/breaking-changes
+  from_spec:
+    url: https://raw.githubusercontent.com/github/rest-api-description/6d14f829a5e25c8b6952129874d5eb990de5563f/descriptions/api.github.com/api.github.com.2022-11-28.json
+    sha256: a194ecd996b0665f7e8810b8199a1f8369f085485ed1dc7a2b176a483afd233c
+  to_spec:
+    url: https://raw.githubusercontent.com/github/rest-api-description/6d14f829a5e25c8b6952129874d5eb990de5563f/descriptions/api.github.com/api.github.com.2026-03-10.json
+    sha256: 093127371bc46aea0b9b5908870a41f7a3303893538a21c7a67dcd5c812aaae7
+changes:
+- id: github/2026-03-10/response-required-property-removed-repos-owner-repo-issues
+  kind: response-required-property-removed
+  category: breaking
+  severity: error
+  target:
+    type: operation
+    operation: GET /repos/{owner}/{repo}/issues
+    operation_id: issues/list-for-repo
+    location: response.body
+    pointer: /items/assignee
+    sdk_symbols: {}
+  fixability: assisted
+  summary: The singular `assignee` field is removed from issue objects in the response; use the `assignees`
+    array instead.
+  migration:
+    transforms:
+    - manual:
+        guidance: Update code that reads `assignee` from issue objects in the response. The `assignees`
+          array contains the same information and may have zero, one, or multiple entries. See https://docs.github.com/rest/issues/issues
+          for updated documentation.
+    guidance: The singular `assignee` field has been deprecated for years and duplicates the `assignees`
+      array. Migrate by reading assignee information from the `assignees` array instead. Note that `assignees`
+      can contain multiple assignees.
+    confidence_hint: high
+  verification:
+    contract: true
+    fixture_from_spec: false
+  evidence:
+  - https://docs.github.com/en/rest/about-the-rest-api/breaking-changes
+- id: github/2026-03-10/response-required-property-removed-repos-owner-repo-issues-2
+  kind: response-required-property-removed
+  category: breaking
+  severity: error
+  target:
+    type: operation
+    operation: POST /repos/{owner}/{repo}/issues
+    operation_id: issues/create
+    location: response.body
+    pointer: /assignee
+    sdk_symbols: {}
+  fixability: assisted
+  summary: The singular `assignee` field is removed from the created issue response; use the `assignees`
+    array instead.
+  migration:
+    transforms:
+    - manual:
+        guidance: Update code that reads `assignee` from the created issue response. The `assignees` array
+          contains the same information and may have zero, one, or multiple entries. See https://docs.github.com/rest/issues/issues
+          for updated documentation.
+    guidance: The singular `assignee` field has been deprecated for years and duplicates the `assignees`
+      array. Migrate by reading assignee information from the `assignees` array instead. Note that `assignees`
+      can contain multiple assignees.
+    confidence_hint: high
+  verification:
+    contract: true
+    fixture_from_spec: false
+  evidence:
+  - https://docs.github.com/en/rest/about-the-rest-api/breaking-changes
+- id: github/2026-03-10/response-required-property-removed-repos-owner-repo-issues-3
+  kind: response-required-property-removed
+  category: breaking
+  severity: error
+  target:
+    type: operation
+    operation: GET /repos/{owner}/{repo}/issues/events
+    operation_id: issues/list-events-for-repo
+    location: response.body
+    pointer: /items/issue/assignee
+    sdk_symbols: {}
+  fixability: assisted
+  summary: The singular `assignee` field is removed from issue objects in issue events responses; use
+    the `assignees` array instead.
+  migration:
+    transforms:
+    - manual:
+        guidance: Update code that reads `assignee` from `issue` objects in the events response. The `assignees`
+          array contains the same information and may have zero, one, or multiple entries. See https://docs.github.com/rest/issues/issues
+          for updated documentation.
+    guidance: The singular `assignee` field has been deprecated for years and duplicates the `assignees`
+      array. Migrate by reading assignee information from the `assignees` array instead. Note that `assignees`
+      can contain multiple assignees.
+    confidence_hint: high
+  verification:
+    contract: true
+    fixture_from_spec: false
+  evidence:
+  - https://docs.github.com/en/rest/about-the-rest-api/breaking-changes
+- id: github/2026-03-10/response-required-property-removed-repos-owner-repo-issues-4
+  kind: response-required-property-removed
+  category: breaking
+  severity: error
+  target:
+    type: operation
+    operation: GET /repos/{owner}/{repo}/issues/events/{event_id}
+    operation_id: issues/get-event
+    location: response.body
+    pointer: /issue/assignee
+    sdk_symbols: {}
+  fixability: assisted
+  summary: The singular `assignee` field is removed from the issue object in single issue event responses;
+    use the `assignees` array instead.
+  migration:
+    transforms:
+    - manual:
+        guidance: Update code that reads `assignee` from the `issue` object in the event response. The
+          `assignees` array contains the same information and may have zero, one, or multiple entries.
+          See https://docs.github.com/rest/issues/issues for updated documentation.
+    guidance: The singular `assignee` field has been deprecated for years and duplicates the `assignees`
+      array. Migrate by reading assignee information from the `assignees` array instead. Note that `assignees`
+      can contain multiple assignees.
+    confidence_hint: high
+  verification:
+    contract: true
+    fixture_from_spec: false
+  evidence:
+  - https://docs.github.com/en/rest/about-the-rest-api/breaking-changes
+- id: github/2026-03-10/response-required-property-removed-repos-owner-repo-issues-5
+  kind: response-required-property-removed
+  category: breaking
+  severity: error
+  target:
+    type: operation
+    operation: GET /repos/{owner}/{repo}/issues/{issue_number}
+    operation_id: issues/get
+    location: response.body
+    pointer: /assignee
+    sdk_symbols: {}
+  fixability: assisted
+  summary: The singular `assignee` field is removed from single issue responses; use the `assignees` array
+    instead.
+  migration:
+    transforms:
+    - manual:
+        guidance: Update code that reads `assignee` from the issue response. The `assignees` array contains
+          the same information and may have zero, one, or multiple entries. See https://docs.github.com/rest/issues/issues
+          for updated documentation.
+    guidance: The singular `assignee` field has been deprecated for years and duplicates the `assignees`
+      array. Migrate by reading assignee information from the `assignees` array instead. Note that `assignees`
+      can contain multiple assignees.
+    confidence_hint: high
+  verification:
+    contract: true
+    fixture_from_spec: false
+  evidence:
+  - https://docs.github.com/en/rest/about-the-rest-api/breaking-changes
+- id: github/2026-03-10/response-required-property-removed-repos-owner-repo-issues-6
+  kind: response-required-property-removed
+  category: breaking
+  severity: error
+  target:
+    type: operation
+    operation: DELETE /repos/{owner}/{repo}/issues/{issue_number}/assignees
+    operation_id: issues/remove-assignees
+    location: response.body
+    pointer: /assignee
+    sdk_symbols: {}
+  fixability: assisted
+  summary: The singular `assignee` field is removed from the response when deleting assignees from an
+    issue; use the `assignees` array instead.
+  migration:
+    transforms:
+    - manual:
+        guidance: Update code that reads `assignee` from the response after deleting assignees. The `assignees`
+          array contains the current assignees and may have zero, one, or multiple entries. See https://docs.github.com/rest/issues/issues
+          for updated documentation.
+    guidance: The singular `assignee` field has been deprecated for years and duplicates the `assignees`
+      array. Migrate by reading assignee information from the `assignees` array instead. Note that `assignees`
+      can contain multiple assignees.
+    confidence_hint: high
+  verification:
+    contract: true
+    fixture_from_spec: false
+  evidence:
+  - https://docs.github.com/en/rest/about-the-rest-api/breaking-changes
+- id: github/2026-03-10/response-required-property-removed-repos-owner-repo-issues-7
+  kind: response-required-property-removed
+  category: breaking
+  severity: error
+  target:
+    type: operation
+    operation: POST /repos/{owner}/{repo}/issues/{issue_number}/assignees
+    operation_id: issues/add-assignees
+    location: response.body
+    pointer: /assignee
+    sdk_symbols: {}
+  fixability: assisted
+  summary: The singular `assignee` field is removed from the response when adding assignees to an issue;
+    use the `assignees` array instead.
+  migration:
+    transforms:
+    - manual:
+        guidance: Update code that reads `assignee` from the response after adding assignees. The `assignees`
+          array contains the current assignees and may have zero, one, or multiple entries. See https://docs.github.com/rest/issues/issues
+          for updated documentation.
+    guidance: The singular `assignee` field has been deprecated for years and duplicates the `assignees`
+      array. Migrate by reading assignee information from the `assignees` array instead. Note that `assignees`
+      can contain multiple assignees.
+    confidence_hint: high
+  verification:
+    contract: true
+    fixture_from_spec: false
+  evidence:
+  - https://docs.github.com/en/rest/about-the-rest-api/breaking-changes
+- id: github/2026-03-10/response-required-property-removed-repos-owner-repo-issues-8
+  kind: response-required-property-removed
+  category: breaking
+  severity: error
+  target:
+    type: operation
+    operation: GET /repos/{owner}/{repo}/issues/{issue_number}/dependencies/blocked_by
+    operation_id: issues/list-dependencies-blocked-by
+    location: response.body
+    pointer: /items/assignee
+    sdk_symbols: {}
+  fixability: assisted
+  summary: The singular `assignee` field is removed from issue objects in blocked-by dependencies responses;
+    use the `assignees` array instead.
+  migration:
+    transforms:
+    - manual:
+        guidance: Update code that reads `assignee` from issue objects in the blocked-by dependencies
+          response. The `assignees` array contains the same information and may have zero, one, or multiple
+          entries. See https://docs.github.com/rest/issues/issues for updated documentation.
+    guidance: The singular `assignee` field has been deprecated for years and duplicates the `assignees`
+      array. Migrate by reading assignee information from the `assignees` array instead. Note that `assignees`
+      can contain multiple assignees.
+    confidence_hint: high
+  verification:
+    contract: true
+    fixture_from_spec: false
+  evidence:
+  - https://docs.github.com/en/rest/about-the-rest-api/breaking-changes
+- id: github/2026-03-10/response-required-property-removed-repos-owner-repo-issues-9
+  kind: response-required-property-removed
+  category: breaking
+  severity: error
+  target:
+    type: operation
+    operation: POST /repos/{owner}/{repo}/issues/{issue_number}/dependencies/blocked_by
+    operation_id: issues/add-blocked-by-dependency
+    location: response.body
+    pointer: /assignee
+    sdk_symbols: {}
+  fixability: assisted
+  summary: The singular `assignee` field is removed from the response when adding a blocked-by dependency;
+    use the `assignees` array instead.
+  migration:
+    transforms:
+    - manual:
+        guidance: Update code that reads `assignee` from the response after adding a blocked-by dependency.
+          The `assignees` array contains the same information and may have zero, one, or multiple entries.
+          See https://docs.github.com/rest/issues/issues for updated documentation.
+    guidance: The singular `assignee` field has been deprecated for years and duplicates the `assignees`
+      array. Migrate by reading assignee information from the `assignees` array instead. Note that `assignees`
+      can contain multiple assignees.
+    confidence_hint: high
+  verification:
+    contract: true
+    fixture_from_spec: false
+  evidence:
+  - https://docs.github.com/en/rest/about-the-rest-api/breaking-changes
+- id: github/2026-03-10/response-required-property-removed-repos-owner-repo-issues-10
+  kind: response-required-property-removed
+  category: breaking
+  severity: error
+  target:
+    type: operation
+    operation: DELETE /repos/{owner}/{repo}/issues/{issue_number}/dependencies/blocked_by/{issue_id}
+    operation_id: issues/remove-dependency-blocked-by
+    location: response.body
+    pointer: /assignee
+    sdk_symbols: {}
+  fixability: assisted
+  summary: The singular `assignee` field is removed from the response when deleting a blocked-by dependency;
+    use the `assignees` array instead.
+  migration:
+    transforms:
+    - manual:
+        guidance: Update code that reads `assignee` from the response after deleting a blocked-by dependency.
+          The `assignees` array contains the same information and may have zero, one, or multiple entries.
+          See https://docs.github.com/rest/issues/issues for updated documentation.
+    guidance: The singular `assignee` field has been deprecated for years and duplicates the `assignees`
+      array. Migrate by reading assignee information from the `assignees` array instead. Note that `assignees`
+      can contain multiple assignees.
+    confidence_hint: high
+  verification:
+    contract: true
+    fixture_from_spec: false
+  evidence:
+  - https://docs.github.com/en/rest/about-the-rest-api/breaking-changes
+- id: github/2026-03-10/response-required-property-removed-repos-owner-repo-issues-11
+  kind: response-required-property-removed
+  category: breaking
+  severity: error
+  target:
+    type: operation
+    operation: GET /repos/{owner}/{repo}/issues/{issue_number}/dependencies/blocking
+    operation_id: issues/list-dependencies-blocking
+    location: response.body
+    pointer: /items/assignee
+    sdk_symbols: {}
+  fixability: assisted
+  summary: The singular `assignee` field is removed from issue objects in blocking dependencies responses;
+    use the `assignees` array instead.
+  migration:
+    transforms:
+    - manual:
+        guidance: Update code that reads `assignee` from issue objects in the blocking dependencies response.
+          The `assignees` array contains the same information and may have zero, one, or multiple entries.
+          See https://docs.github.com/rest/issues/issues for updated documentation.
+    guidance: The singular `assignee` field has been deprecated for years and duplicates the `assignees`
+      array. Migrate by reading assignee information from the `assignees` array instead. Note that `assignees`
+      can contain multiple assignees.
+    confidence_hint: high
+  verification:
+    contract: true
+    fixture_from_spec: false
+  evidence:
+  - https://docs.github.com/en/rest/about-the-rest-api/breaking-changes
+- id: github/2026-03-10/response-required-property-removed-repos-owner-repo-issues-12
+  kind: response-required-property-removed
+  category: breaking
+  severity: error
+  target:
+    type: operation
+    operation: GET /repos/{owner}/{repo}/issues/{issue_number}/parent
+    operation_id: issues/get-parent
+    location: response.body
+    pointer: /assignee
+    sdk_symbols: {}
+  fixability: assisted
+  summary: The singular `assignee` field is removed from the parent issue response; use the `assignees`
+    array instead.
+  migration:
+    transforms:
+    - manual:
+        guidance: Update code that reads `assignee` from the parent issue response. The `assignees` array
+          contains the same information and may have zero, one, or multiple entries. See https://docs.github.com/rest/issues/issues
+          for updated documentation.
+    guidance: The singular `assignee` field has been deprecated for years and duplicates the `assignees`
+      array. Migrate by reading assignee information from the `assignees` array instead. Note that `assignees`
+      can contain multiple assignees.
+    confidence_hint: high
+  verification:
+    contract: true
+    fixture_from_spec: false
+  evidence:
+  - https://docs.github.com/en/rest/about-the-rest-api/breaking-changes
+- id: github/2026-03-10/response-required-property-removed-repos-owner-repo-issues-13
+  kind: response-required-property-removed
+  category: breaking
+  severity: error
+  target:
+    type: operation
+    operation: GET /repos/{owner}/{repo}/issues/{issue_number}/relates_to
+    operation_id: issues/list-relates-to
+    location: response.body
+    pointer: /items/assignee
+    sdk_symbols: {}
+  fixability: assisted
+  summary: The singular `assignee` field is removed from issue objects in relates-to responses; use the
+    `assignees` array instead.
+  migration:
+    transforms:
+    - manual:
+        guidance: Update code that reads `assignee` from issue objects in the relates-to response. The
+          `assignees` array contains the same information and may have zero, one, or multiple entries.
+          See https://docs.github.com/rest/issues/issues for updated documentation.
+    guidance: The singular `assignee` field has been deprecated for years and duplicates the `assignees`
+      array. Migrate by reading assignee information from the `assignees` array instead. Note that `assignees`
+      can contain multiple assignees.
+    confidence_hint: high
+  verification:
+    contract: true
+    fixture_from_spec: false
+  evidence:
+  - https://docs.github.com/en/rest/about-the-rest-api/breaking-changes
+- id: github/2026-03-10/response-required-property-removed-repos-owner-repo-issues-14
+  kind: response-required-property-removed
+  category: breaking
+  severity: error
+  target:
+    type: operation
+    operation: POST /repos/{owner}/{repo}/issues/{issue_number}/relates_to
+    operation_id: issues/add-relates-to
+    location: response.body
+    pointer: /assignee
+    sdk_symbols: {}
+  fixability: assisted
+  summary: The singular `assignee` field is removed from the response when adding a relates-to relationship;
+    use the `assignees` array instead.
+  migration:
+    transforms:
+    - manual:
+        guidance: Update code that reads `assignee` from the response after adding a relates-to relationship.
+          The `assignees` array contains the same information and may have zero, one, or multiple entries.
+          See https://docs.github.com/rest/issues/issues for updated documentation.
+    guidance: The singular `assignee` field has been deprecated for years and duplicates the `assignees`
+      array. Migrate by reading assignee information from the `assignees` array instead. Note that `assignees`
+      can contain multiple assignees.
+    confidence_hint: high
+  verification:
+    contract: true
+    fixture_from_spec: false
+  evidence:
+  - https://docs.github.com/en/rest/about-the-rest-api/breaking-changes
+- id: github/2026-03-10/response-required-property-removed-repos-owner-repo-issues-15
+  kind: response-required-property-removed
+  category: breaking
+  severity: error
+  target:
+    type: operation
+    operation: DELETE /repos/{owner}/{repo}/issues/{issue_number}/relates_to/{issue_id}
+    operation_id: issues/remove-relates-to
+    location: response.body
+    pointer: /assignee
+    sdk_symbols: {}
+  fixability: assisted
+  summary: The singular `assignee` field is removed from the response when deleting a relates-to relationship;
+    use the `assignees` array instead.
+  migration:
+    transforms:
+    - manual:
+        guidance: Update code that reads `assignee` from the response after deleting a relates-to relationship.
+          The `assignees` array contains the same information and may have zero, one, or multiple entries.
+          See https://docs.github.com/rest/issues/issues for updated documentation.
+    guidance: The singular `assignee` field has been deprecated for years and duplicates the `assignees`
+      array. Migrate by reading assignee information from the `assignees` array instead. Note that `assignees`
+      can contain multiple assignees.
+    confidence_hint: high
+  verification:
+    contract: true
+    fixture_from_spec: false
+  evidence:
+  - https://docs.github.com/en/rest/about-the-rest-api/breaking-changes
+- id: github/2026-03-10/response-required-property-removed-repos-owner-repo-issues-16
+  kind: response-required-property-removed
+  category: breaking
+  severity: error
+  target:
+    type: operation
+    operation: DELETE /repos/{owner}/{repo}/issues/{issue_number}/sub_issue
+    operation_id: issues/remove-sub-issue
+    location: response.body
+    pointer: /assignee
+    sdk_symbols: {}
+  fixability: assisted
+  summary: The singular `assignee` field is removed from the response when deleting a sub-issue; use the
+    `assignees` array instead.
+  migration:
+    transforms:
+    - manual:
+        guidance: Update code that reads `assignee` from the response after deleting a sub-issue. The
+          `assignees` array contains the same information and may have zero, one, or multiple entries.
+          See https://docs.github.com/rest/issues/issues for updated documentation.
+    guidance: The singular `assignee` field has been deprecated for years and duplicates the `assignees`
+      array. Migrate by reading assignee information from the `assignees` array instead. Note that `assignees`
+      can contain multiple assignees.
+    confidence_hint: high
+  verification:
+    contract: true
+    fixture_from_spec: false
+  evidence:
+  - https://docs.github.com/en/rest/about-the-rest-api/breaking-changes
+- id: github/2026-03-10/response-required-property-removed-repos-owner-repo-issues-17
+  kind: response-required-property-removed
+  category: breaking
+  severity: error
+  target:
+    type: operation
+    operation: GET /repos/{owner}/{repo}/issues/{issue_number}/sub_issues
+    operation_id: issues/list-sub-issues
+    location: response.body
+    pointer: /items/assignee
+    sdk_symbols: {}
+  fixability: assisted
+  summary: The singular `assignee` field is removed from issue objects in sub-issues list responses; use
+    the `assignees` array instead.
+  migration:
+    transforms:
+    - manual:
+        guidance: Update code that reads `assignee` from issue objects in the sub-issues list response.
+          The `assignees` array contains the same information and may have zero, one, or multiple entries.
+          See https://docs.github.com/rest/issues/issues for updated documentation.
+    guidance: The singular `assignee` field has been deprecated for years and duplicates the `assignees`
+      array. Migrate by reading assignee information from the `assignees` array instead. Note that `assignees`
+      can contain multiple assignees.
+    confidence_hint: high
+  verification:
+    contract: true
+    fixture_from_spec: false
+  evidence:
+  - https://docs.github.com/en/rest/about-the-rest-api/breaking-changes
+- id: github/2026-03-10/response-required-property-removed-repos-owner-repo-issues-18
+  kind: response-required-property-removed
+  category: breaking
+  severity: error
+  target:
+    type: operation
+    operation: POST /repos/{owner}/{repo}/issues/{issue_number}/sub_issues
+    operation_id: issues/add-sub-issue
+    location: response.body
+    pointer: /assignee
+    sdk_symbols: {}
+  fixability: assisted
+  summary: The singular `assignee` field is removed from the response when adding a sub-issue; use the
+    `assignees` array instead.
+  migration:
+    transforms:
+    - manual:
+        guidance: Update code that reads `assignee` from the response after adding a sub-issue. The `assignees`
+          array contains the same information and may have zero, one, or multiple entries. See https://docs.github.com/rest/issues/issues
+          for updated documentation.
+    guidance: The singular `assignee` field has been deprecated for years and duplicates the `assignees`
+      array. Migrate by reading assignee information from the `assignees` array instead. Note that `assignees`
+      can contain multiple assignees.
+    confidence_hint: high
+  verification:
+    contract: true
+    fixture_from_spec: false
+  evidence:
+  - https://docs.github.com/en/rest/about-the-rest-api/breaking-changes
+- id: github/2026-03-10/response-required-property-removed-repos-owner-repo-issues-19
+  kind: response-required-property-removed
+  category: breaking
+  severity: error
+  target:
+    type: operation
+    operation: PATCH /repos/{owner}/{repo}/issues/{issue_number}/sub_issues/priority
+    operation_id: issues/reprioritize-sub-issue
+    location: response.body
+    pointer: /assignee
+    sdk_symbols: {}
+  fixability: assisted
+  summary: The singular `assignee` field is removed from the response when updating sub-issue priority;
+    use the `assignees` array instead.
+  migration:
+    transforms:
+    - manual:
+        guidance: Update code that reads `assignee` from the response after updating sub-issue priority.
+          The `assignees` array contains the same information and may have zero, one, or multiple entries.
+          See https://docs.github.com/rest/issues/issues for updated documentation.
+    guidance: The singular `assignee` field has been deprecated for years and duplicates the `assignees`
+      array. Migrate by reading assignee information from the `assignees` array instead. Note that `assignees`
+      can contain multiple assignees.
+    confidence_hint: high
+  verification:
+    contract: true
+    fixture_from_spec: false
+  evidence:
+  - https://docs.github.com/en/rest/about-the-rest-api/breaking-changes
+- id: github/2026-03-10/response-required-property-removed-repos-owner-repo-issues-20
+  kind: response-required-property-removed
+  category: breaking
+  severity: error
+  target:
+    type: operation
+    operation: GET /repos/{owner}/{repo}/issues/{issue_number}/timeline
+    operation_id: issues/list-events-for-timeline
+    location: response.body
+    pointer: ''
+    sdk_symbols: {}
+  fixability: assisted
+  summary: The singular `assignee` field is removed from issue objects in timeline event responses; use
+    the `assignees` array instead.
+  migration:
+    transforms:
+    - manual:
+        guidance: Update code that reads `assignee` from issue objects in timeline events. The `assignees`
+          array contains the same information and may have zero, one, or multiple entries. See https://docs.github.com/rest/issues/issues
+          for updated documentation.
+    guidance: The singular `assignee` field has been deprecated for years and duplicates the `assignees`
+      array. Migrate by reading assignee information from the `assignees` array instead. Note that `assignees`
+      can contain multiple assignees.
+    confidence_hint: high
+  verification:
+    contract: true
+    fixture_from_spec: false
+  evidence:
+  - https://docs.github.com/en/rest/about-the-rest-api/breaking-changes
+- id: github/2026-03-10/request-property-removed-repos-owner-repo-issues-assignee
+  kind: request-property-removed
+  category: breaking
+  severity: warn
+  target:
+    type: operation
+    operation: POST /repos/{owner}/{repo}/issues
+    operation_id: issues/create
+    location: request.body
+    pointer: /assignee
+    sdk_symbols: {}
+  fixability: assisted
+  summary: The singular `assignee` field is removed from issue creation; use the `assignees` array instead.
+  migration:
+    transforms:
+    - rename_field:
+        from: /assignee
+        to: /assignees
+    guidance: Replace the single `assignee` string with an `assignees` array containing one or more user
+      logins. The old field accepted one username; the new field accepts a list. Update your request body
+      accordingly.
+    confidence_hint: high
+  verification:
+    contract: true
+    fixture_from_spec: false
+  evidence:
+  - https://docs.github.com/en/rest/about-the-rest-api/breaking-changes
+- id: github/2026-03-10/request-property-removed-repos-owner-repo-issues-issue
+  kind: request-property-removed
+  category: breaking
+  severity: warn
+  target:
+    type: operation
+    operation: PATCH /repos/{owner}/{repo}/issues/{issue_number}
+    operation_id: issues/update
+    location: request.body
+    pointer: /assignee
+    sdk_symbols: {}
+  fixability: assisted
+  summary: The singular `assignee` field is removed from issue updates; use the `assignees` array instead.
+  migration:
+    transforms:
+    - rename_field:
+        from: /assignee
+        to: /assignees
+    guidance: Replace the single `assignee` string with an `assignees` array containing one or more user
+      logins. To clear assignees, send an empty array `[]`. The old field accepted one username; the new
+      field accepts a list.
+    confidence_hint: high
+  verification:
+    contract: true
+    fixture_from_spec: false
+  evidence:
+  - https://docs.github.com/en/rest/about-the-rest-api/breaking-changes
+- id: github/2026-03-10/response-required-property-removed-repos-owner-repo-issues-21
+  kind: response-required-property-removed
+  category: breaking
+  severity: warn
+  target:
+    type: operation
+    operation: PATCH /repos/{owner}/{repo}/issues/{issue_number}
+    operation_id: issues/update
+    location: response.body
+    pointer: ''
+    sdk_symbols: {}
+  fixability: assisted
+  summary: The singular `assignee` property is removed from issue responses; read assignee information
+    from the `assignees` array.
+  migration:
+    transforms:
+    - manual:
+        guidance: Update your code to read assignee data from the `assignees` array in the response body
+          instead of the removed `assignee` field. The array contains user objects with login and other
+          details.
+    guidance: The response no longer includes the top-level `assignee` property. Use the `assignees` array
+      which holds the same information in a consistent format.
+    confidence_hint: high
+  verification:
+    contract: true
+    fixture_from_spec: false
+  evidence:
+  - https://docs.github.com/en/rest/about-the-rest-api/breaking-changes

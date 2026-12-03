@@ -23,12 +23,13 @@ import re
 from collections import Counter
 from dataclasses import dataclass, field
 from fnmatch import fnmatchcase
-from pathlib import PurePosixPath
+from pathlib import Path, PurePosixPath
 from typing import Literal, cast
 
 from pydantic import BaseModel, ConfigDict
 
 from apimend.errors import SecretGuardError
+from apimend.tools import sandbox
 
 SecretRule = Literal[
     "literal_credential",
@@ -694,3 +695,25 @@ def find_python_violations(
             "a human must check which secret is read"
         )
     return []
+
+
+async def find_worktree_violations(root: Path, files: list[str]) -> list[SecretViolation]:
+    """`find_python_violations` for every changed Python file of the worktree at `root`,
+    against its version at `HEAD`. A file that can't be read as UTF-8 fails closed."""
+    violations: list[SecretViolation] = []
+    for file in files:
+        if not file.endswith(".py"):
+            continue
+        before = await sandbox.file_at_head(root, file)
+        path = root / file
+        try:
+            after = path.read_bytes().decode("utf-8") if path.is_file() else None
+        except (OSError, UnicodeDecodeError):
+            violations.append(
+                SecretViolation(
+                    file=file, rule="uninspectable_change", detail="cannot read the file as UTF-8"
+                )
+            )
+            continue
+        violations += find_python_violations(file, before, after)
+    return violations

@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import asyncio
+from pathlib import Path
 from textwrap import dedent
 
 import pytest
@@ -569,3 +571,30 @@ def test_python_guard_allows_a_renamed_url_setting_read_by_name() -> None:
     after = 'url = config("API_URL")\n'
 
     assert find_python_violations("app.py", before, after) == []
+
+
+def test_worktree_guard_compares_changed_python_files_with_head(tmp_path: Path) -> None:
+    from apimend.tools.sandbox import run_git
+    from apimend.tools.secret_guard import find_worktree_violations
+
+    (tmp_path / "app.py").write_text('import os\nk = os.environ["ACME_KEY"]\n', encoding="utf-8")
+    (tmp_path / "notes.txt").write_text("x\n", encoding="utf-8")
+
+    async def scenario() -> list[str]:
+        await run_git(["init", "-q"], cwd=tmp_path)
+        await run_git(["add", "-A"], cwd=tmp_path)
+        await run_git(
+            ["-c", "user.name=t", "-c", "user.email=t@e.com", "commit", "-q", "-m", "i"],
+            cwd=tmp_path,
+        )
+        (tmp_path / "app.py").write_text(
+            'import os\nk = os.environ["ACME_LIVE_KEY"]\n', encoding="utf-8"
+        )
+        (tmp_path / "bad.py").write_bytes(b"\xff\xfe")
+        found = await find_worktree_violations(tmp_path, ["app.py", "bad.py", "notes.txt"])
+        return [f"{v.file}:{v.rule}" for v in found]
+
+    assert asyncio.run(scenario()) == [
+        "app.py:secret_reference_changed",
+        "bad.py:uninspectable_change",
+    ]

@@ -35,7 +35,6 @@ from apimend.models import (
     RunState,
     VerificationReport,
 )
-from apimend.tools import sandbox
 from apimend.tools.checks import TEST_TIMEOUT, run_lint, run_typecheck
 from apimend.tools.contract_check import (
     RecordedRequest,
@@ -50,35 +49,13 @@ from apimend.tools.contract_check import (
 from apimend.tools.openapi_spec import operation_excerpt
 from apimend.tools.repo_files import RepoFiles
 from apimend.tools.secret_guard import (
-    SecretViolation,
-    find_python_violations,
     find_violations,
+    find_worktree_violations,
 )
 from apimend.tools.transforms import site_call_span
 
 _log = get_logger("apimend.agents.verifier")
 _MAX_DETAILS = 20
-
-
-async def _python_violations(root: Path, files: list[str]) -> list[SecretViolation]:
-    """The AST comparison of every changed Python file against its committed version."""
-    violations: list[SecretViolation] = []
-    for file in files:
-        if not file.endswith(".py"):
-            continue
-        before = await sandbox.file_at_head(root, file)
-        path = root / file
-        try:
-            after = path.read_bytes().decode("utf-8") if path.is_file() else None
-        except (OSError, UnicodeDecodeError):
-            violations.append(
-                SecretViolation(
-                    file=file, rule="uninspectable_change", detail="cannot read the file as UTF-8"
-                )
-            )
-            continue
-        violations += find_python_violations(file, before, after)
-    return violations
 
 
 _EDITED = ("codemod", "llm_edit")
@@ -171,7 +148,10 @@ class StaticVerifier:
 
     async def verify(self, patch: Patch, state: RunState) -> VerificationReport:
         root = state.source_dir
-        violations = [*find_violations(patch.diff), *await _python_violations(root, patch.files)]
+        violations = [
+            *find_violations(patch.diff),
+            *await find_worktree_violations(root, patch.files),
+        ]
         if violations:
             _log.warning("verifier.secret_guard_blocked", violations=len(violations))
             return self._blocked([f"{v.file}: {v.rule}: {v.detail}" for v in violations])

@@ -488,3 +488,24 @@ def test_ast_guard_allows_header_format_change_around_same_read() -> None:
     after = "import os\nh = {'Authorization': f\"Bearer {os.environ['K']}\", 'V': '2'}\n"
 
     assert find_python_violations("app.py", before, after) == []
+
+
+def test_ast_guard_catches_swapped_positional_arguments() -> None:
+    before = "import os\nconnect(os.environ['LIVE_KEY'], os.environ['TEST_KEY'])\n"
+    after = "import os\nconnect(os.environ['TEST_KEY'], os.environ['LIVE_KEY'])\n"
+
+    assert len(find_python_violations("app.py", before, after)) == 1
+
+
+def test_ast_guard_counts_bulk_store_access_as_dynamic() -> None:
+    before = "k = settings.__dict__['ACME_API_KEY']\n"
+    after = "k = settings.__dict__['OTHER_API_KEY']\n"
+
+    assert len(find_python_violations("app.py", before, after)) == 1
+
+
+def test_ast_guard_env_alias_named_like_a_store_stays_an_env_object() -> None:
+    before = "import os\nenv = os.environ\nk = env.copy()['A']\n"
+    after = "import os\nenv = os.environ\nk = env.copy()['B']\n"
+
+    assert len(find_python_violations("app.py", before, after)) == 1

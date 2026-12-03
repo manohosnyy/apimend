@@ -357,6 +357,9 @@ _ENV_OBJECTS = frozenset({"environ", "environb"})
 _ENV_GETTERS = frozenset({"getenv", "getenvb"})
 _ENV_OBJECT_METHODS = frozenset({"get", "setdefault", "pop"})
 _NON_LITERAL_STORE = "<non-literal settings access>"
+_BULK_STORE_ACCESS = frozenset(
+    {"items", "values", "keys", "copy", "dict", "model_dump", "to_dict", "as_dict", "get"}
+)
 
 
 def _last_name(node: ast.expr) -> str | None:
@@ -456,7 +459,8 @@ class _SecretReferences:
         self._aliases(tree, assigned)
         self._collect(tree)
         self._found.sort()
-        self.names = Counter(name for _, _, name, _ in self._found)
+        self.sequence = [name for _, _, name, _ in self._found]
+        self.names = Counter(self.sequence)
         # Each read with where its value goes, so swapping two reads is a change.
         self.flows = Counter(f"{name} -> {flow}" for _, _, name, flow in self._found)
         # Only compared when an access can't be named: then any string change counts.
@@ -564,9 +568,13 @@ class _SecretReferences:
         self._add(node, literal if literal is not None else _NON_LITERAL)
 
     def _store(self, node: ast.AST, base: ast.expr, key: ast.expr | str | None, form: str) -> None:
-        if not self._is_store(base):
+        if self._is_env_object(base) or not self._is_store(base):
             return
         self._consumed.add(id(base))
+        if isinstance(key, str) and (key.startswith("_") or key in _BULK_STORE_ACCESS):
+            # `settings.__dict__[...]`, `settings.model_dump()`: names can't be known.
+            self._add(node, _NON_LITERAL_STORE)
+            return
         text = key if isinstance(key, str) else _string(key)
         if text is None and isinstance(key, ast.Name):
             text = self._constants.get(key.id)
@@ -622,8 +630,9 @@ def find_python_violations(
     `None` stands for a file that doesn't exist on that side.
 
     Fails closed: a read whose value now goes elsewhere (another keyword, dict key or
-    variable) counts as a change, and when either side has an access whose name can't
-    be resolved, any change to a string constant in the file counts too."""
+    variable) or that changes place with another read counts as a change, and when
+    either side has an access whose name can't be resolved, any change to a string
+    constant in the file counts too."""
     try:
         old = _SecretReferences(ast.parse(before)) if before is not None else None
         new = _SecretReferences(ast.parse(after)) if after is not None else None
@@ -647,6 +656,8 @@ def find_python_violations(
     if old and new and old.flows != new.flows:
         moved = ", ".join(sorted((new.flows - old.flows).elements()))
         return violation(f"secret references now flow elsewhere: {moved}")
+    if old and new and old.sequence != new.sequence:
+        return violation("secret references changed order: " + ", ".join(new.sequence))
     dynamic = {_NON_LITERAL, _NON_LITERAL_STORE} & (old_names.keys() | new_names.keys())
     old_strings = old.strings if old else Counter[str]()
     new_strings = new.strings if new else Counter[str]()

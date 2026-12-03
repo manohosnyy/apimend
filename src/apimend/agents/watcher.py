@@ -266,7 +266,7 @@ MAX_ENRICHED = 100
 CHANGELOG_CHARS = 60_000
 SCHEMA_CHARS = 6_000
 WATCHER_REQUEST_LIMIT = 15
-_OPERATION = r"^(GET|PUT|POST|DELETE|OPTIONS|HEAD|PATCH|TRACE) /\S*$"
+_OPERATION = r"^(GET|PUT|POST|DELETE|OPTIONS|HEAD|PATCH|TRACE) /[!-~]*$"
 _NOTE_ID_CHARS = 120
 
 
@@ -312,11 +312,12 @@ class WatcherDeps:
 
 
 _OPERATION_RE = re.compile(_OPERATION)
+_CLOSING_TAG = re.compile(r"<(?=\s*/\s*provider-data)", re.IGNORECASE)
 
 
 def provider_data(text: str) -> str:
     """Provider text for a prompt: it must not be able to close the data block."""
-    return text.replace("</provider-data", "<\\/provider-data")
+    return _CLOSING_TAG.sub("<\\\\", text)
 
 
 def operation_schema(
@@ -459,9 +460,11 @@ def apply_output(
         elif kind.deprecated:
             notes.append(f"{label}: dropped, kind {added.kind} is deprecated")
         elif OperationRef(method=method, path=path) not in from_operations:
-            notes.append(f"{label}: dropped, {added.operation} is not in the from_version spec")
+            notes.append(
+                f"{label}: dropped, {_label(added.operation)} is not in the from_version spec"
+            )
         elif only and not any(path.startswith(prefix) for prefix in only):
-            notes.append(f"{label}: dropped, {added.operation} is outside --only")
+            notes.append(f"{label}: dropped, {_label(added.operation)} is outside --only")
         elif change_id in changes:
             notes.append(f"{label}: dropped, the id is taken")
         elif not set(added.evidence) <= set(changelog_urls):

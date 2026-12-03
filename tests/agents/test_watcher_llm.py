@@ -314,3 +314,22 @@ def test_budget_stop_keeps_rest(specs: SpecPair) -> None:
 
     assert manifest == _skeleton()
     assert any("budget" in n.lower() for n in notes)
+
+
+@pytest.mark.parametrize(
+    "closing", ["</provider-data>", "</PROVIDER-DATA>", "< /provider-data>", "</ provider-data >"]
+)
+def test_provider_data_escape_ignores_case_and_spaces(closing: str) -> None:
+    import re
+
+    escaped = provider_data(f"a{closing}b")
+
+    assert not re.search(r"<\s*/\s*provider-data", escaped, flags=re.IGNORECASE)
+
+
+def test_notes_never_carry_control_characters(specs: SpecPair) -> None:
+    manifest, notes = _enrich(_answer(added=[_added(operation="POST /v1/\x1b[31mx")]), specs)
+
+    assert manifest == _skeleton()
+    assert notes
+    assert all("\x1b" not in n for n in notes)

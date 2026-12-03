@@ -57,14 +57,14 @@ def _child_env(extra: Mapping[str, str] | None) -> dict[str, str]:
     return env
 
 
-async def _tail(stream: asyncio.StreamReader | None) -> str:
+async def _tail(stream: asyncio.StreamReader | None, limit: int) -> str:
     if stream is None:
         return ""
     buf = bytearray()
     while chunk := await stream.read(_CHUNK):
         buf += chunk
-        if len(buf) > MAX_OUTPUT_BYTES:
-            del buf[: len(buf) - MAX_OUTPUT_BYTES]
+        if len(buf) > limit:
+            del buf[: len(buf) - limit]
     return buf.decode("utf-8", errors="replace")
 
 
@@ -79,9 +79,10 @@ async def run_command(
     cwd: Path,
     timeout: float = DEFAULT_TIMEOUT,
     env: Mapping[str, str] | None = None,
+    max_output_bytes: int = MAX_OUTPUT_BYTES,
 ) -> CommandResult:
     """Run `argv` (no shell). A non-zero exit is returned; a timeout or a missing
-    executable raises `SandboxError`."""
+    executable raises `SandboxError`. Each stream keeps its last `max_output_bytes`."""
     args = tuple(argv)
     try:
         proc = await asyncio.create_subprocess_exec(
@@ -99,7 +100,9 @@ async def run_command(
         raise SandboxError(f"cannot start {args[0]}: {exc}") from exc
 
     async def collect() -> tuple[str, str, int]:
-        out, err = await asyncio.gather(_tail(proc.stdout), _tail(proc.stderr))
+        out, err = await asyncio.gather(
+            _tail(proc.stdout, max_output_bytes), _tail(proc.stderr, max_output_bytes)
+        )
         return out, err, await proc.wait()
 
     try:

@@ -1,0 +1,83 @@
+manifest: 0.3.1
+provider:
+  id: github
+  name: GitHub
+  spec: https://github.com/github/rest-api-description
+  versioning:
+    scheme: header
+    header: X-GitHub-Api-Version
+release:
+  id: github-2026-03-10
+  from_version: '2022-11-28'
+  to_version: '2026-03-10'
+  published: '2026-12-03'
+  provenance: community
+  reviewed_by:
+  - '@manohosnyy'
+  sources:
+  - https://docs.github.com/en/rest/about-the-rest-api/breaking-changes
+  from_spec:
+    url: https://raw.githubusercontent.com/github/rest-api-description/6d14f829a5e25c8b6952129874d5eb990de5563f/descriptions/api.github.com/api.github.com.2022-11-28.json
+    sha256: a194ecd996b0665f7e8810b8199a1f8369f085485ed1dc7a2b176a483afd233c
+  to_spec:
+    url: https://raw.githubusercontent.com/github/rest-api-description/6d14f829a5e25c8b6952129874d5eb990de5563f/descriptions/api.github.com/api.github.com.2026-03-10.json
+    sha256: 093127371bc46aea0b9b5908870a41f7a3303893538a21c7a67dcd5c812aaae7
+changes:
+- id: github/2026-03-10/request-property-removed-repos-owner-repo-issues-assignee
+  kind: request-property-removed
+  category: breaking
+  severity: warn
+  target:
+    type: operation
+    operation: POST /repos/{owner}/{repo}/issues
+    operation_id: issues/create
+    location: request.body
+    pointer: /assignee
+    sdk_symbols: {}
+  fixability: assisted
+  summary: The singular `assignee` field is removed from issue creation; use the `assignees`
+    array instead.
+  migration:
+    transforms:
+    - manual:
+        guidance: 'Send `assignees: [<login>]` (a list) instead of `assignee: <login>`;
+          a missing or null assignee becomes an empty list or no field. A plain key
+          rename is not enough: the value''s type changes from string to array.'
+    guidance: Replace the single `assignee` string with an `assignees` array containing
+      one or more user logins. The old field accepted one username; the new field
+      accepts a list. Update your request body accordingly.
+    confidence_hint: high
+  verification:
+    contract: true
+    fixture_from_spec: false
+  evidence:
+  - https://docs.github.com/en/rest/about-the-rest-api/breaking-changes
+- id: github/2026-03-10/request-property-removed-repos-owner-repo-issues-issue
+  kind: request-property-removed
+  category: breaking
+  severity: warn
+  target:
+    type: operation
+    operation: PATCH /repos/{owner}/{repo}/issues/{issue_number}
+    operation_id: issues/update
+    location: request.body
+    pointer: /assignee
+    sdk_symbols: {}
+  fixability: assisted
+  summary: The singular `assignee` field is removed from issue updates; use the `assignees`
+    array instead.
+  migration:
+    transforms:
+    - manual:
+        guidance: 'Send `assignees: [<login>]` (a list) instead of `assignee: <login>`;
+          a missing or null assignee becomes an empty list or no field. A plain key
+          rename is not enough: the value''s type changes from string to array.'
+    guidance: Replace the single `assignee` string with an `assignees` array containing
+      one or more user logins. To clear assignees, send an empty array `[]`. The old
+      field accepted one username; the new field accepts a list.
+    confidence_hint: high
+  verification:
+    contract: true
+    fixture_from_spec: false
+  evidence:
+  - https://docs.github.com/en/rest/about-the-rest-api/breaking-changes

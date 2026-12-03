@@ -9,8 +9,15 @@ import pytest
 import yaml
 
 from apimend.errors import ToolError
-from apimend.models import OperationRef
-from apimend.tools.openapi_spec import SpecIndex, load_spec, load_spec_document, operation_excerpt
+from apimend.models import Location, OperationRef
+from apimend.tools.openapi_spec import (
+    SpecIndex,
+    load_spec,
+    load_spec_document,
+    normalize_pointer,
+    operation_excerpt,
+    request_fields,
+)
 
 DOC: dict[str, Any] = {
     "servers": [{"url": "/api"}, {"url": "https://x.example/"}],
@@ -134,3 +141,164 @@ def test_operation_excerpt_stops_expanding_fanned_out_refs() -> None:
 
     assert time.perf_counter() - started < 1.0
     assert len(excerpt) <= 4000
+
+
+# --- request_fields / normalize_pointer --------------------------------------------
+
+
+def test_body_fields_follow_the_rename(fixtures_dir: Path) -> None:
+    old = load_spec_document(fixtures_dir / "acmepay" / "openapi-2026-05-01.json")
+    new = load_spec_document(fixtures_dir / "acmepay" / "openapi-2026-11-01.json")
+    create = _op("POST", "/v1/charges")
+
+    old_fields = request_fields(old, create, "request.body")
+    new_fields = request_fields(new, create, "request.body")
+
+    assert old_fields is not None
+    assert "/source" in old_fields
+    assert new_fields is not None
+    assert "/payment_method" in new_fields
+    assert "/source" not in new_fields
+
+
+_FORM_DOC: dict[str, Any] = {
+    "paths": {
+        "/v1/things": {
+            "post": {
+                "requestBody": {
+                    "content": {
+                        "application/x-www-form-urlencoded": {
+                            "schema": {
+                                "allOf": [
+                                    {"$ref": "#/components/schemas/Base"},
+                                    {"properties": {"extra": {"type": "string"}}},
+                                ]
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    },
+    "components": {
+        "schemas": {
+            "Base": {
+                "type": "object",
+                "properties": {
+                    "base_field": {"type": "string"},
+                    "card": {
+                        "type": "object",
+                        "properties": {"number": {"type": "string"}},
+                    },
+                    "items": {
+                        "type": "array",
+                        "items": {"properties": {"hidden": {"type": "string"}}},
+                    },
+                },
+            }
+        }
+    },
+}
+
+
+def test_form_body_allof_and_ref() -> None:
+    fields = request_fields(_FORM_DOC, _op("POST", "/v1/things"), "request.body")
+
+    assert fields == {"/base_field", "/card", "/card/number", "/items", "/extra"}
+
+
+_PARAM_DOC: dict[str, Any] = {
+    "paths": {
+        "/v1/charges/{charge_id}": {
+            "parameters": [{"name": "charge_id", "in": "path"}],
+            "get": {
+                "parameters": [
+                    {"name": "limit", "in": "query"},
+                    {"$ref": "#/components/parameters/Version"},
+                ]
+            },
+        }
+    },
+    "components": {"parameters": {"Version": {"name": "Acme-Version", "in": "header"}}},
+}
+
+
+def test_parameters_by_location() -> None:
+    op = _op("GET", "/v1/charges/{charge_id}")
+
+    assert request_fields(_PARAM_DOC, op, "request.query") == {"/limit"}
+    assert request_fields(_PARAM_DOC, op, "request.header") == {"/acme-version"}
+    assert request_fields(_PARAM_DOC, op, "request.path") == {"/charge_id"}
+    assert request_fields(_PARAM_DOC, op, "response.body") == frozenset()
+
+
+def test_missing_operation_is_none() -> None:
+    assert request_fields(_PARAM_DOC, _op("POST", "/nope"), "request.body") is None
+    assert (
+        request_fields(_PARAM_DOC, _op("POST", "/v1/charges/{charge_id}"), "request.body") is None
+    )
+
+
+def test_ref_cycle_terminates() -> None:
+    doc: dict[str, Any] = {
+        "paths": {
+            "/n": {
+                "post": {
+                    "requestBody": {
+                        "content": {
+                            "application/json": {"schema": {"$ref": "#/components/schemas/Node"}}
+                        }
+                    }
+                }
+            }
+        },
+        "components": {
+            "schemas": {
+                "Node": {
+                    "type": "object",
+                    "properties": {
+                        "name": {"type": "string"},
+                        "child": {"$ref": "#/components/schemas/Node"},
+                    },
+                }
+            }
+        },
+    }
+
+    fields = request_fields(doc, _op("POST", "/n"), "request.body")
+
+    assert fields == {"/name", "/child"}
+
+
+@pytest.mark.parametrize(
+    ("pointer", "location", "expected"),
+    [
+        ("limit", "request.query", "/limit"),
+        ("/limit", "request.query", "/limit"),
+        ("Idempotency-Key", "request.header", "/idempotency-key"),
+        ("/Source", "request.body", "/Source"),
+        ("", "request.path", ""),
+    ],
+)
+def test_normalize_pointer(pointer: str, location: Location, expected: str) -> None:
+    assert normalize_pointer(pointer, location) == expected
+
+
+def test_field_walk_is_capped_by_the_node_budget() -> None:
+    wide = {f"f{i}": {"type": "string"} for i in range(6_000)}
+    doc: dict[str, Any] = {
+        "paths": {
+            "/w": {
+                "post": {
+                    "requestBody": {
+                        "content": {"application/json": {"schema": {"properties": wide}}}
+                    }
+                }
+            }
+        }
+    }
+
+    fields = request_fields(doc, _op("POST", "/w"), "request.body")
+
+    assert fields is not None
+    assert len(fields) <= 5_000

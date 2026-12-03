@@ -106,6 +106,16 @@ def test_run_command_keeps_only_the_tail_of_huge_output(tmp_path: Path) -> None:
     assert len(result.stdout) <= 1_048_576
 
 
+def test_run_command_output_cap_can_be_raised(tmp_path: Path) -> None:
+    code = "import sys; sys.stdout.write('a' * 3_000_000 + 'END')"
+
+    result = asyncio.run(
+        run_command([PY, "-c", code], cwd=tmp_path, max_output_bytes=4 * 1_048_576)
+    )
+
+    assert len(result.stdout) == 3_000_003
+
+
 def test_run_git_raises_on_failure(tmp_path: Path) -> None:
     with pytest.raises(SandboxError, match="git"):
         asyncio.run(run_git(["rev-parse", "--verify", "nope"], cwd=tmp_path))

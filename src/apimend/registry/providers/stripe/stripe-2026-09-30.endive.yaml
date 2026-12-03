@@ -1,0 +1,1326 @@
+manifest: 0.3.1
+provider:
+  id: stripe
+  name: Stripe
+  spec: https://github.com/stripe/openapi
+  versioning:
+    scheme: header
+    header: Stripe-Version
+release:
+  id: stripe-2026-09-30.endive
+  from_version: 2026-08-26.dahlia
+  to_version: 2026-09-30.endive
+  published: '2026-12-03'
+  provenance: generated
+  reviewed_by: []
+  sources:
+  - https://docs.stripe.com/changelog/endive
+  from_spec:
+    url: https://raw.githubusercontent.com/stripe/openapi/8d12c1715867dab2f61552d8735b4cf0d4571676/openapi/spec3.json
+    sha256: f0e0fc8fffbffda45bf5f3df59846443c1d47a3cfcbfae232eedf4743124ebee
+  to_spec:
+    url: https://raw.githubusercontent.com/stripe/openapi/3ecf9b6dc6393a115c1e3170b62a448467387f7d/openapi/spec3.json
+    sha256: 7cff4cc46d0654101a36a3302f7544640f5f73e4f3cad6f264f0e23c19fa1776
+changes:
+- id: stripe/2026-09-30.endive/request-property-became-enum-v1-accounts-account-reject
+  kind: request-property-became-enum
+  category: breaking
+  severity: error
+  target:
+    type: operation
+    operation: POST /v1/accounts/{account}/reject
+    operation_id: PostAccountsAccountReject
+    location: request.body
+    pointer: /reason
+    sdk_symbols: {}
+  fixability: assisted
+  summary: The `reason` field for rejecting a connected account now requires specific fraud reason codes
+    instead of the generic `fraud` value.
+  migration:
+    transforms:
+    - manual:
+        guidance: 'Update your code to use one of the new specific fraud reasons: `fraud_payment_method_casher`,
+          `fraud_payment_method_tester`, `fraud_no_intent_to_fulfill`, or `fraud_other`. The generic `fraud`
+          value is no longer accepted. The `credit`, `terms_of_service`, and `other` values remain valid.'
+    guidance: Review your account rejection logic and map any existing `fraud` usage to the appropriate
+      specific reason. The changelog notes this distinguishes platform-initiated rejections from Stripe
+      rejections.
+    confidence_hint: high
+  verification:
+    contract: true
+    fixture_from_spec: false
+  evidence:
+  - https://docs.stripe.com/changelog/endive
+- id: stripe/2026-09-30.endive/new-required-request-property-v1-invoices-create-preview
+  kind: new-required-request-property
+  category: breaking
+  severity: error
+  target:
+    type: operation
+    operation: POST /v1/invoices/create_preview
+    operation_id: PostInvoicesCreatePreview
+    location: request.body
+    pointer: /subscription_details/billing_cycle_anchor/type
+    sdk_symbols: {}
+  fixability: assisted
+  summary: Creating an invoice preview with subscription details now requires `subscription_details.billing_cycle_anchor.type`
+    to be set to `now` or `unchanged`.
+  migration:
+    transforms:
+    - add_required_field:
+        pointer: /subscription_details/billing_cycle_anchor/type
+        type: string
+        value_hint: Use 'now' to reset the billing cycle anchor to the current time, or 'unchanged' to
+          preserve the existing anchor.
+    guidance: The `billing_cycle_anchor` parameter changed from a simple string (`now` or `unchanged`)
+      to an object with a required `type` field. If you pass `subscription_details.billing_cycle_anchor`,
+      you must now include the `type` property.
+    confidence_hint: high
+  verification:
+    contract: true
+    fixture_from_spec: false
+  evidence:
+  - https://docs.stripe.com/changelog/endive
+- id: stripe/2026-09-30.endive/request-property-any-of-removed-v1-invoices-create-preview
+  kind: request-property-any-of-removed
+  category: breaking
+  severity: error
+  target:
+    type: operation
+    operation: POST /v1/invoices/create_preview
+    operation_id: PostInvoicesCreatePreview
+    location: request.body
+    pointer: /subscription_details/billing_cycle_anchor
+    sdk_symbols: {}
+  fixability: assisted
+  summary: The `subscription_details.billing_cycle_anchor` parameter no longer accepts a plain string;
+    it must be an object with a `type` field.
+  migration:
+    transforms:
+    - manual:
+        guidance: 'Change any code that passes `subscription_details.billing_cycle_anchor` as a string
+          (e.g., ''now'') to instead pass an object: `{type: ''now''}` or `{type: ''unchanged''}`.'
+    guidance: This is the same structural change as the new required property above. The parameter was
+      unified to use an object format across Subscriptions and Invoices.
+    confidence_hint: high
+  verification:
+    contract: true
+    fixture_from_spec: false
+  evidence:
+  - https://docs.stripe.com/changelog/endive
+- id: stripe/2026-09-30.endive/request-property-type-changed-v1-invoices-create-preview
+  kind: request-property-type-changed
+  category: breaking
+  severity: error
+  target:
+    type: operation
+    operation: POST /v1/invoices/create_preview
+    operation_id: PostInvoicesCreatePreview
+    location: request.body
+    pointer: /subscription_details/billing_cycle_anchor
+    sdk_symbols: {}
+  fixability: assisted
+  summary: The `subscription_details.billing_cycle_anchor` parameter type changed from string to object
+    with a required `type` field.
+  migration:
+    transforms:
+    - manual:
+        guidance: Update your request to send `billing_cycle_anchor` as an object with a `type` property
+          (`now` or `unchanged`) instead of a plain string.
+    guidance: This reflects the unification of billing cycle anchor format across Subscriptions and Invoices.
+      See the related new-required-property change for migration details.
+    confidence_hint: high
+  verification:
+    contract: true
+    fixture_from_spec: false
+  evidence:
+  - https://docs.stripe.com/changelog/endive
+- id: stripe/2026-09-30.endive/response-property-became-optional-v1-radar-payment
+  kind: response-property-became-optional
+  category: breaking
+  severity: error
+  target:
+    type: operation
+    operation: POST /v1/radar/payment_evaluations
+    operation_id: PostRadarPaymentEvaluations
+    location: response.body
+    pointer: /signals/fraudulent_payment/score
+    sdk_symbols: {}
+  fixability: assisted
+  summary: The `signals.fraudulent_payment.score` field in Payment Evaluation responses is now nullable
+    and may be absent.
+  migration:
+    transforms:
+    - manual:
+        guidance: Update your code to handle the `score` field being null or missing. Do not assume it
+          will always be present when `signals.fraudulent_payment` exists.
+    guidance: The changelog states this makes Payment Evaluation signal scores nullable. Check any logic
+      that reads this score and add null checks.
+    confidence_hint: high
+  verification:
+    contract: true
+    fixture_from_spec: false
+  evidence:
+  - https://docs.stripe.com/changelog/endive
+- id: stripe/2026-09-30.endive/new-required-request-property-v1-subscriptions-subscription
+  kind: new-required-request-property
+  category: breaking
+  severity: error
+  target:
+    type: operation
+    operation: POST /v1/subscriptions/{subscription_exposed_id}
+    operation_id: PostSubscriptionsSubscriptionExposedId
+    location: request.body
+    pointer: /billing_cycle_anchor/type
+    sdk_symbols: {}
+  fixability: assisted
+  summary: Updating a subscription now requires `billing_cycle_anchor.type` to be set to `now` or `unchanged`
+    when providing a billing cycle anchor.
+  migration:
+    transforms:
+    - add_required_field:
+        pointer: /billing_cycle_anchor/type
+        type: string
+        value_hint: Use 'now' to reset the billing cycle anchor to the current time, or 'unchanged' to
+          preserve the existing anchor.
+    guidance: The `billing_cycle_anchor` parameter changed from a simple string to an object with a required
+      `type` field. This unifies the format across Subscriptions and Invoices.
+    confidence_hint: high
+  verification:
+    contract: true
+    fixture_from_spec: false
+  evidence:
+  - https://docs.stripe.com/changelog/endive
+- id: stripe/2026-09-30.endive/request-property-type-changed-v1-subscriptions-subscription
+  kind: request-property-type-changed
+  category: breaking
+  severity: error
+  target:
+    type: operation
+    operation: POST /v1/subscriptions/{subscription_exposed_id}
+    operation_id: PostSubscriptionsSubscriptionExposedId
+    location: request.body
+    pointer: /billing_cycle_anchor
+    sdk_symbols: {}
+  fixability: assisted
+  summary: The `billing_cycle_anchor` parameter on subscription update changed from a string to an object
+    with a required `type` field.
+  migration:
+    transforms:
+    - manual:
+        guidance: 'Change any code that passes `billing_cycle_anchor` as a string (e.g., ''now'') to instead
+          pass an object: `{type: ''now''}` or `{type: ''unchanged''}`.'
+    guidance: Same structural change as the invoice preview endpoint. The unification of billing cycle
+      anchor format requires the object form.
+    confidence_hint: high
+  verification:
+    contract: true
+    fixture_from_spec: false
+  evidence:
+  - https://docs.stripe.com/changelog/endive
+- id: stripe/2026-09-30.endive/new-required-request-property-v1-subscriptions-subscription-2
+  kind: new-required-request-property
+  category: breaking
+  severity: error
+  target:
+    type: operation
+    operation: POST /v1/subscriptions/{subscription}/resume
+    operation_id: PostSubscriptionsSubscriptionResume
+    location: request.body
+    pointer: /billing_cycle_anchor/type
+    sdk_symbols: {}
+  fixability: assisted
+  summary: Resuming a subscription now requires `billing_cycle_anchor.type` to be set to `now` or `unchanged`
+    when providing a billing cycle anchor.
+  migration:
+    transforms:
+    - add_required_field:
+        pointer: /billing_cycle_anchor/type
+        type: string
+        value_hint: Use 'now' to reset the billing cycle anchor to the current time, or 'unchanged' to
+          preserve the existing anchor.
+    guidance: The `billing_cycle_anchor` parameter on the resume endpoint changed from a simple string
+      to an object with a required `type` field, consistent with other subscription endpoints.
+    confidence_hint: high
+  verification:
+    contract: true
+    fixture_from_spec: false
+  evidence:
+  - https://docs.stripe.com/changelog/endive
+- id: stripe/2026-09-30.endive/request-property-type-changed-v1-subscriptions-subscription-2
+  kind: request-property-type-changed
+  category: breaking
+  severity: error
+  target:
+    type: operation
+    operation: POST /v1/subscriptions/{subscription}/resume
+    operation_id: PostSubscriptionsSubscriptionResume
+    location: request.body
+    pointer: /billing_cycle_anchor
+    sdk_symbols: {}
+  fixability: assisted
+  summary: The `billing_cycle_anchor` parameter on subscription resume changed from a string to an object
+    with a required `type` field.
+  migration:
+    transforms:
+    - manual:
+        guidance: 'Change any code that passes `billing_cycle_anchor` as a string (e.g., ''now'') to instead
+          pass an object: `{type: ''now''}` or `{type: ''unchanged''}`.'
+    guidance: Consistent with the subscription update endpoint, the resume endpoint now uses the unified
+      object format for billing cycle anchor.
+    confidence_hint: high
+  verification:
+    contract: true
+    fixture_from_spec: false
+  evidence:
+  - https://docs.stripe.com/changelog/endive
+- id: stripe/2026-09-30.endive/request-property-removed-v1-checkout-sessions-payment
+  kind: request-property-removed
+  category: breaking
+  severity: warn
+  target:
+    type: operation
+    operation: POST /v1/checkout/sessions
+    operation_id: PostCheckoutSessions
+    location: request.body
+    pointer: /payment_method_types
+    sdk_symbols: {}
+  fixability: assisted
+  summary: The `payment_method_types` parameter on Checkout Sessions was removed; use `allowed_payment_method_types`
+    or `excluded_payment_method_types` instead.
+  migration:
+    transforms:
+    - manual:
+        guidance: Replace `payment_method_types` with `allowed_payment_method_types` (to explicitly allow
+          specific methods) or `excluded_payment_method_types` (to block specific methods). These new
+          parameters filter the dynamically eligible payment methods rather than defining a static list.
+          Alternatively, rely on dynamic payment methods configured in the Dashboard.
+    guidance: The changelog explains this enables dynamic payment methods. `allowed_payment_method_types`
+      acts as a filter on the dynamically computed eligible methods. Update your Checkout Session creation
+      code accordingly.
+    confidence_hint: high
+  verification:
+    contract: true
+    fixture_from_spec: false
+  evidence:
+  - https://docs.stripe.com/changelog/endive
+- id: stripe/2026-09-30.endive/request-property-removed-v1-financial-connections-sessions
+  kind: request-property-removed
+  category: breaking
+  severity: warn
+  target:
+    type: operation
+    operation: POST /v1/financial_connections/sessions
+    operation_id: PostFinancialConnectionsSessions
+    location: request.body
+    pointer: /filters/countries
+    sdk_symbols: {}
+  fixability: assisted
+  summary: The `filters.countries` array on Financial Connections Sessions was replaced by a single `filters.country`
+    string.
+  migration:
+    transforms:
+    - rename_field:
+        from: /filters/countries
+        to: /filters/country
+    - manual:
+        guidance: Change the value from an array of country codes (e.g., ['US', 'CA']) to a single country
+          code string (e.g., 'US'). If you previously supported multiple countries, you must now create
+          separate sessions for each country.
+    guidance: The changelog states the countries filter was renamed to country (singular). The new parameter
+      accepts a single country code instead of an array.
+    confidence_hint: high
+  verification:
+    contract: true
+    fixture_from_spec: false
+  evidence:
+  - https://docs.stripe.com/changelog/endive
+- id: stripe/2026-09-30.endive/request-property-removed-v1-link-account-sessions-filters
+  kind: request-property-removed
+  category: breaking
+  severity: warn
+  target:
+    type: operation
+    operation: POST /v1/link_account_sessions
+    operation_id: PostLinkAccountSessions
+    location: request.body
+    pointer: /filters/countries
+    sdk_symbols: {}
+  fixability: assisted
+  summary: The `filters.countries` array on Link Account Sessions was replaced by a single `filters.country`
+    string.
+  migration:
+    transforms:
+    - rename_field:
+        from: /filters/countries
+        to: /filters/country
+    - manual:
+        guidance: Change the value from an array of country codes (e.g., ['US', 'CA']) to a single country
+          code string (e.g., 'US'). If you previously supported multiple countries, you must now create
+          separate sessions for each country.
+    guidance: 'Same change as Financial Connections Sessions: the countries filter was renamed to country
+      (singular) and now accepts a single country code.'
+    confidence_hint: high
+  verification:
+    contract: true
+    fixture_from_spec: false
+  evidence:
+  - https://docs.stripe.com/changelog/endive
+- id: stripe/2026-09-30.endive/request-property-removed-v1-payment-intents-payment-method
+  kind: request-property-removed
+  category: breaking
+  severity: warn
+  target:
+    type: operation
+    operation: POST /v1/payment_intents
+    operation_id: PostPaymentIntents
+    location: request.body
+    pointer: /payment_method_types
+    sdk_symbols: {}
+  fixability: assisted
+  summary: The `payment_method_types` parameter on Payment Intents was removed; use `allowed_payment_method_types`
+    or `excluded_payment_method_types` instead.
+  migration:
+    transforms:
+    - manual:
+        guidance: Replace `payment_method_types` with `allowed_payment_method_types` (to explicitly allow
+          specific methods) or `excluded_payment_method_types` (to block specific methods). These filter
+          the dynamically eligible payment methods. Also available on PaymentIntent confirm and update
+          endpoints.
+    guidance: The changelog notes this removal applies to Payment Intents and Setup Intents. The new parameters
+      work as filters on dynamically computed eligible methods. Update all PaymentIntent create, confirm,
+      and update calls.
+    confidence_hint: high
+  verification:
+    contract: true
+    fixture_from_spec: false
+  evidence:
+  - https://docs.stripe.com/changelog/endive
+- id: stripe/2026-09-30.endive/request-property-removed-v1-payment-intents-intent-payment
+  kind: request-property-removed
+  category: breaking
+  severity: warn
+  target:
+    type: operation
+    operation: POST /v1/payment_intents/{intent}
+    operation_id: PostPaymentIntentsIntent
+    location: request.body
+    pointer: /payment_method_types
+    sdk_symbols: {}
+  fixability: assisted
+  summary: The `payment_method_types` parameter on Payment Intent update was removed; use `allowed_payment_method_types`
+    or `excluded_payment_method_types` instead.
+  migration:
+    transforms:
+    - manual:
+        guidance: Replace `payment_method_types` with `allowed_payment_method_types` or `excluded_payment_method_types`
+          when updating a PaymentIntent. These filter dynamically eligible methods.
+    guidance: Same change as PaymentIntent creation. The parameter was removed from the update endpoint
+      as well.
+    confidence_hint: high
+  verification:
+    contract: true
+    fixture_from_spec: false
+  evidence:
+  - https://docs.stripe.com/changelog/endive
+- id: stripe/2026-09-30.endive/request-property-removed-v1-payment-intents-intent-confirm
+  kind: request-property-removed
+  category: breaking
+  severity: warn
+  target:
+    type: operation
+    operation: POST /v1/payment_intents/{intent}/confirm
+    operation_id: PostPaymentIntentsIntentConfirm
+    location: request.body
+    pointer: /payment_method_types
+    sdk_symbols: {}
+  fixability: assisted
+  summary: The `payment_method_types` parameter on Payment Intent confirm was removed; use `allowed_payment_method_types`
+    or `excluded_payment_method_types` instead.
+  migration:
+    transforms:
+    - manual:
+        guidance: Replace `payment_method_types` with `allowed_payment_method_types` or `excluded_payment_method_types`
+          when confirming a PaymentIntent. These filter dynamically eligible methods.
+    guidance: Same change applies to the confirm endpoint. Update any confirm calls that pass `payment_method_types`.
+    confidence_hint: high
+  verification:
+    contract: true
+    fixture_from_spec: false
+  evidence:
+  - https://docs.stripe.com/changelog/endive
+- id: stripe/2026-09-30.endive/request-property-removed-v1-payment-methods-payment-method
+  kind: request-property-removed
+  category: breaking
+  severity: warn
+  target:
+    type: operation
+    operation: POST /v1/payment_methods/{payment_method}
+    operation_id: PostPaymentMethodsPaymentMethod
+    location: request.body
+    pointer: /payto
+    sdk_symbols: {}
+  fixability: assisted
+  summary: The `payto` field on Payment Method update was removed; PayTo payment methods can no longer
+    be updated via this endpoint.
+  migration:
+    transforms:
+    - manual:
+        guidance: Remove any code that attempts to update PayTo-specific fields (account_number, bsb_number,
+          pay_id) on a PaymentMethod. PayTo payment method details are now immutable after creation.
+    guidance: The changelog states PayTo-specific fields were removed from Payment Methods. This appears
+      to make PayTo payment method details immutable after creation.
+    confidence_hint: medium
+  verification:
+    contract: true
+    fixture_from_spec: false
+  evidence:
+  - https://docs.stripe.com/changelog/endive
+- id: stripe/2026-09-30.endive/request-property-removed-v1-setup-intents-payment-method
+  kind: request-property-removed
+  category: breaking
+  severity: warn
+  target:
+    type: operation
+    operation: POST /v1/setup_intents
+    operation_id: PostSetupIntents
+    location: request.body
+    pointer: /payment_method_types
+    sdk_symbols: {}
+  fixability: assisted
+  summary: The `payment_method_types` parameter on Setup Intents was removed; use `allowed_payment_method_types`
+    or `excluded_payment_method_types` instead.
+  migration:
+    transforms:
+    - manual:
+        guidance: Replace `payment_method_types` with `allowed_payment_method_types` (to explicitly allow
+          specific methods) or `excluded_payment_method_types` (to block specific methods). These filter
+          the dynamically eligible payment methods. Also available on SetupIntent update endpoint.
+    guidance: Same change as PaymentIntents. The changelog explicitly mentions Setup Intents alongside
+      Payment Intents for this removal.
+    confidence_hint: high
+  verification:
+    contract: true
+    fixture_from_spec: false
+  evidence:
+  - https://docs.stripe.com/changelog/endive
+- id: stripe/2026-09-30.endive/request-property-removed-v1-setup-intents-intent-payment
+  kind: request-property-removed
+  category: breaking
+  severity: warn
+  target:
+    type: operation
+    operation: POST /v1/setup_intents/{intent}
+    operation_id: PostSetupIntentsIntent
+    location: request.body
+    pointer: /payment_method_types
+    sdk_symbols: {}
+  fixability: assisted
+  summary: The `payment_method_types` parameter on Setup Intent update was removed; use `allowed_payment_method_types`
+    or `excluded_payment_method_types` instead.
+  migration:
+    transforms:
+    - manual:
+        guidance: Replace `payment_method_types` with `allowed_payment_method_types` or `excluded_payment_method_types`
+          when updating a SetupIntent. These filter dynamically eligible methods.
+    guidance: Same change as SetupIntent creation. The parameter was removed from the update endpoint
+      as well.
+    confidence_hint: high
+  verification:
+    contract: true
+    fixture_from_spec: false
+  evidence:
+  - https://docs.stripe.com/changelog/endive
+- id: stripe/2026-09-30.endive/request-property-removed-v1-tax-registrations-country
+  kind: request-property-removed
+  category: breaking
+  severity: warn
+  target:
+    type: operation
+    operation: POST /v1/tax/registrations
+    operation_id: PostTaxRegistrations
+    location: request.body
+    pointer: /country_options/at/igic
+    sdk_symbols: {}
+  fixability: assisted
+  summary: The `country_options.at.igic` field for Austria tax registrations was removed; IGIC is a Canary
+    Islands (Spain) tax type, not Austrian.
+  migration:
+    transforms:
+    - manual:
+        guidance: Remove any code that sets `country_options.at.igic` for Austria tax registrations. IGIC
+          (Canary Islands General Indirect Tax) applies to Spain (country code ES), not Austria (AT).
+          Use the appropriate tax type for Austria registrations.
+    guidance: 'This appears to be a correction: IGIC was incorrectly available under Austria (AT) and
+      Belgium (BE) in the old spec. IGIC is specific to the Canary Islands (Spain). The changelog mentions
+      ''Adds IGIC registrations for the Canary Islands'' which would be under Spain.'
+    confidence_hint: medium
+  verification:
+    contract: true
+    fixture_from_spec: false
+  evidence:
+  - https://docs.stripe.com/changelog/endive
+- id: stripe/2026-09-30.endive/request-property-removed-v1-tax-registrations-country-2
+  kind: request-property-removed
+  category: breaking
+  severity: warn
+  target:
+    type: operation
+    operation: POST /v1/tax/registrations
+    operation_id: PostTaxRegistrations
+    location: request.body
+    pointer: /country_options/be/igic
+    sdk_symbols: {}
+  fixability: assisted
+  summary: The `country_options.be.igic` field for Belgium tax registrations was removed; IGIC is a Canary
+    Islands (Spain) tax type, not Belgian.
+  migration:
+    transforms:
+    - manual:
+        guidance: Remove any code that sets `country_options.be.igic` for Belgium tax registrations. IGIC
+          (Canary Islands General Indirect Tax) applies to Spain (country code ES), not Belgium (BE).
+          Use the appropriate tax type for Belgium registrations.
+    guidance: 'Same correction as Austria: IGIC was incorrectly available under Belgium. IGIC is specific
+      to the Canary Islands (Spain).'
+    confidence_hint: medium
+  verification:
+    contract: true
+    fixture_from_spec: false
+  evidence:
+  - https://docs.stripe.com/changelog/endive
+- id: stripe/2026-09-30.endive/request-property-removed-v1-tax-registrations-country-3
+  kind: request-property-removed
+  category: breaking
+  severity: warn
+  target:
+    type: operation
+    operation: POST /v1/tax/registrations
+    operation_id: PostTaxRegistrations
+    location: request.body
+    pointer: /country_options/bg/igic
+    sdk_symbols: {}
+  fixability: assisted
+  summary: The IGIC registration type has been removed for Bulgaria (BG) in tax registrations.
+  migration:
+    transforms:
+    - manual:
+        guidance: The `igic` registration type under `country_options.bg` is no longer supported. Use
+          one of the remaining registration types (`standard`, `ioss`, `oss_union`, `oss_non_union`) with
+          the appropriate `place_of_supply_scheme` instead. IGIC is a Canary Islands-specific tax and
+          was incorrectly available for other EU countries.
+    guidance: Check if your integration sends `country_options.bg.igic` when creating tax registrations
+      for Bulgaria. Replace it with a valid registration type configuration. The `standard` type also
+      accepts `place_of_supply_scheme` with values `inbound_goods`, `small_seller`, or `standard`.
+    confidence_hint: medium
+  verification:
+    contract: true
+    fixture_from_spec: false
+  evidence:
+  - https://docs.stripe.com/changelog/endive
+- id: stripe/2026-09-30.endive/request-property-removed-v1-tax-registrations-country-4
+  kind: request-property-removed
+  category: breaking
+  severity: warn
+  target:
+    type: operation
+    operation: POST /v1/tax/registrations
+    operation_id: PostTaxRegistrations
+    location: request.body
+    pointer: /country_options/cy/igic
+    sdk_symbols: {}
+  fixability: assisted
+  summary: The IGIC registration type has been removed for Cyprus (CY) in tax registrations.
+  migration:
+    transforms:
+    - manual:
+        guidance: The `igic` registration type under `country_options.cy` is no longer supported. Use
+          one of the remaining registration types (`standard`, `ioss`, `oss_union`, `oss_non_union`) with
+          the appropriate `place_of_supply_scheme` instead. IGIC is a Canary Islands-specific tax and
+          was incorrectly available for other EU countries.
+    guidance: Check if your integration sends `country_options.cy.igic` when creating tax registrations
+      for Cyprus. Replace it with a valid registration type configuration. The `standard` type also accepts
+      `place_of_supply_scheme` with values `inbound_goods`, `small_seller`, or `standard`.
+    confidence_hint: medium
+  verification:
+    contract: true
+    fixture_from_spec: false
+  evidence:
+  - https://docs.stripe.com/changelog/endive
+- id: stripe/2026-09-30.endive/request-property-removed-v1-tax-registrations-country-5
+  kind: request-property-removed
+  category: breaking
+  severity: warn
+  target:
+    type: operation
+    operation: POST /v1/tax/registrations
+    operation_id: PostTaxRegistrations
+    location: request.body
+    pointer: /country_options/cz/igic
+    sdk_symbols: {}
+  fixability: assisted
+  summary: The IGIC registration type has been removed for Czech Republic (CZ) in tax registrations.
+  migration:
+    transforms:
+    - manual:
+        guidance: The `igic` registration type under `country_options.cz` is no longer supported. Use
+          one of the remaining registration types (`standard`, `ioss`, `oss_union`, `oss_non_union`) with
+          the appropriate `place_of_supply_scheme` instead. IGIC is a Canary Islands-specific tax and
+          was incorrectly available for other EU countries.
+    guidance: Check if your integration sends `country_options.cz.igic` when creating tax registrations
+      for Czech Republic. Replace it with a valid registration type configuration. The `standard` type
+      also accepts `place_of_supply_scheme` with values `inbound_goods`, `small_seller`, or `standard`.
+    confidence_hint: medium
+  verification:
+    contract: true
+    fixture_from_spec: false
+  evidence:
+  - https://docs.stripe.com/changelog/endive
+- id: stripe/2026-09-30.endive/request-property-removed-v1-tax-registrations-country-6
+  kind: request-property-removed
+  category: breaking
+  severity: warn
+  target:
+    type: operation
+    operation: POST /v1/tax/registrations
+    operation_id: PostTaxRegistrations
+    location: request.body
+    pointer: /country_options/de/igic
+    sdk_symbols: {}
+  fixability: assisted
+  summary: The IGIC registration type has been removed for Germany (DE) in tax registrations.
+  migration:
+    transforms:
+    - manual:
+        guidance: The `igic` registration type under `country_options.de` is no longer supported. Use
+          one of the remaining registration types (`standard`, `ioss`, `oss_union`, `oss_non_union`) with
+          the appropriate `place_of_supply_scheme` instead. IGIC is a Canary Islands-specific tax and
+          was incorrectly available for other EU countries.
+    guidance: Check if your integration sends `country_options.de.igic` when creating tax registrations
+      for Germany. Replace it with a valid registration type configuration. The `standard` type also accepts
+      `place_of_supply_scheme` with values `inbound_goods`, `small_seller`, or `standard`.
+    confidence_hint: medium
+  verification:
+    contract: true
+    fixture_from_spec: false
+  evidence:
+  - https://docs.stripe.com/changelog/endive
+- id: stripe/2026-09-30.endive/request-property-removed-v1-tax-registrations-country-7
+  kind: request-property-removed
+  category: breaking
+  severity: warn
+  target:
+    type: operation
+    operation: POST /v1/tax/registrations
+    operation_id: PostTaxRegistrations
+    location: request.body
+    pointer: /country_options/dk/igic
+    sdk_symbols: {}
+  fixability: assisted
+  summary: The IGIC registration type has been removed for Denmark (DK) in tax registrations.
+  migration:
+    transforms:
+    - manual:
+        guidance: The `igic` registration type under `country_options.dk` is no longer supported. Use
+          one of the remaining registration types (`standard`, `ioss`, `oss_union`, `oss_non_union`) with
+          the appropriate `place_of_supply_scheme` instead. IGIC is a Canary Islands-specific tax and
+          was incorrectly available for other EU countries.
+    guidance: Check if your integration sends `country_options.dk.igic` when creating tax registrations
+      for Denmark. Replace it with a valid registration type configuration. The `standard` type also accepts
+      `place_of_supply_scheme` with values `inbound_goods`, `small_seller`, or `standard`.
+    confidence_hint: medium
+  verification:
+    contract: true
+    fixture_from_spec: false
+  evidence:
+  - https://docs.stripe.com/changelog/endive
+- id: stripe/2026-09-30.endive/request-property-removed-v1-tax-registrations-country-8
+  kind: request-property-removed
+  category: breaking
+  severity: warn
+  target:
+    type: operation
+    operation: POST /v1/tax/registrations
+    operation_id: PostTaxRegistrations
+    location: request.body
+    pointer: /country_options/ee/igic
+    sdk_symbols: {}
+  fixability: assisted
+  summary: The IGIC registration type has been removed for Estonia (EE) in tax registrations.
+  migration:
+    transforms:
+    - manual:
+        guidance: The `igic` registration type under `country_options.ee` is no longer supported. Use
+          one of the remaining registration types (`standard`, `ioss`, `oss_union`, `oss_non_union`) with
+          the appropriate `place_of_supply_scheme` instead. IGIC is a Canary Islands-specific tax and
+          was incorrectly available for other EU countries.
+    guidance: Check if your integration sends `country_options.ee.igic` when creating tax registrations
+      for Estonia. Replace it with a valid registration type configuration. The `standard` type also accepts
+      `place_of_supply_scheme` with values `inbound_goods`, `small_seller`, or `standard`.
+    confidence_hint: medium
+  verification:
+    contract: true
+    fixture_from_spec: false
+  evidence:
+  - https://docs.stripe.com/changelog/endive
+- id: stripe/2026-09-30.endive/request-property-removed-v1-tax-registrations-country-9
+  kind: request-property-removed
+  category: breaking
+  severity: warn
+  target:
+    type: operation
+    operation: POST /v1/tax/registrations
+    operation_id: PostTaxRegistrations
+    location: request.body
+    pointer: /country_options/es/igic
+    sdk_symbols: {}
+  fixability: assisted
+  summary: The IGIC registration type has been removed for Spain (ES) in tax registrations.
+  migration:
+    transforms:
+    - manual:
+        guidance: 'The `igic` registration type under `country_options.es` is no longer supported. Use
+          one of the remaining registration types (`standard`, `ioss`, `oss_union`, `oss_non_union`) with
+          the appropriate `place_of_supply_scheme` instead. Note: IGIC support for the Canary Islands
+          is being added in a later release (2026-11-18.endive) with a corrected implementation.'
+    guidance: Check if your integration sends `country_options.es.igic` when creating tax registrations
+      for Spain. Replace it with a valid registration type configuration. The `standard` type also accepts
+      `place_of_supply_scheme` with values `inbound_goods`, `small_seller`, or `standard`. Proper IGIC
+      support for the Canary Islands arrives in the 2026-11-18.endive release.
+    confidence_hint: medium
+  verification:
+    contract: true
+    fixture_from_spec: false
+  evidence:
+  - https://docs.stripe.com/changelog/endive
+- id: stripe/2026-09-30.endive/request-property-removed-v1-tax-registrations-country-10
+  kind: request-property-removed
+  category: breaking
+  severity: warn
+  target:
+    type: operation
+    operation: POST /v1/tax/registrations
+    operation_id: PostTaxRegistrations
+    location: request.body
+    pointer: /country_options/fi/igic
+    sdk_symbols: {}
+  fixability: assisted
+  summary: The IGIC registration type has been removed for Finland (FI) in tax registrations.
+  migration:
+    transforms:
+    - manual:
+        guidance: The `igic` registration type under `country_options.fi` is no longer supported. Use
+          one of the remaining registration types (`standard`, `ioss`, `oss_union`, `oss_non_union`) with
+          the appropriate `place_of_supply_scheme` instead. IGIC is a Canary Islands-specific tax and
+          was incorrectly available for other EU countries.
+    guidance: Check if your integration sends `country_options.fi.igic` when creating tax registrations
+      for Finland. Replace it with a valid registration type configuration. The `standard` type also accepts
+      `place_of_supply_scheme` with values `inbound_goods`, `small_seller`, or `standard`.
+    confidence_hint: medium
+  verification:
+    contract: true
+    fixture_from_spec: false
+  evidence:
+  - https://docs.stripe.com/changelog/endive
+- id: stripe/2026-09-30.endive/request-property-removed-v1-tax-registrations-country-11
+  kind: request-property-removed
+  category: breaking
+  severity: warn
+  target:
+    type: operation
+    operation: POST /v1/tax/registrations
+    operation_id: PostTaxRegistrations
+    location: request.body
+    pointer: /country_options/fr/igic
+    sdk_symbols: {}
+  fixability: assisted
+  summary: The IGIC registration type has been removed for France (FR) in tax registrations.
+  migration:
+    transforms:
+    - manual:
+        guidance: The `igic` registration type under `country_options.fr` is no longer supported. Use
+          one of the remaining registration types (`standard`, `ioss`, `oss_union`, `oss_non_union`) with
+          the appropriate `place_of_supply_scheme` instead. IGIC is a Canary Islands-specific tax and
+          was incorrectly available for other EU countries.
+    guidance: Check if your integration sends `country_options.fr.igic` when creating tax registrations
+      for France. Replace it with a valid registration type configuration. The `standard` type also accepts
+      `place_of_supply_scheme` with values `inbound_goods`, `small_seller`, or `standard`.
+    confidence_hint: medium
+  verification:
+    contract: true
+    fixture_from_spec: false
+  evidence:
+  - https://docs.stripe.com/changelog/endive
+- id: stripe/2026-09-30.endive/request-property-removed-v1-tax-registrations-country-12
+  kind: request-property-removed
+  category: breaking
+  severity: warn
+  target:
+    type: operation
+    operation: POST /v1/tax/registrations
+    operation_id: PostTaxRegistrations
+    location: request.body
+    pointer: /country_options/gr/igic
+    sdk_symbols: {}
+  fixability: assisted
+  summary: The IGIC registration type has been removed for Greece (GR) in tax registrations.
+  migration:
+    transforms:
+    - manual:
+        guidance: The `igic` registration type under `country_options.gr` is no longer supported. Use
+          one of the remaining registration types (`standard`, `ioss`, `oss_union`, `oss_non_union`) with
+          the appropriate `place_of_supply_scheme` instead. IGIC is a Canary Islands-specific tax and
+          was incorrectly available for other EU countries.
+    guidance: Check if your integration sends `country_options.gr.igic` when creating tax registrations
+      for Greece. Replace it with a valid registration type configuration. The `standard` type also accepts
+      `place_of_supply_scheme` with values `inbound_goods`, `small_seller`, or `standard`.
+    confidence_hint: medium
+  verification:
+    contract: true
+    fixture_from_spec: false
+  evidence:
+  - https://docs.stripe.com/changelog/endive
+- id: stripe/2026-09-30.endive/request-property-removed-v1-tax-registrations-country-13
+  kind: request-property-removed
+  category: breaking
+  severity: warn
+  target:
+    type: operation
+    operation: POST /v1/tax/registrations
+    operation_id: PostTaxRegistrations
+    location: request.body
+    pointer: /country_options/hr/igic
+    sdk_symbols: {}
+  fixability: assisted
+  summary: The IGIC registration type has been removed for Croatia (HR) in tax registrations.
+  migration:
+    transforms:
+    - manual:
+        guidance: The `igic` registration type under `country_options.hr` is no longer supported. Use
+          one of the remaining registration types (`standard`, `ioss`, `oss_union`, `oss_non_union`) with
+          the appropriate `place_of_supply_scheme` instead. IGIC is a Canary Islands-specific tax and
+          was incorrectly available for other EU countries.
+    guidance: Check if your integration sends `country_options.hr.igic` when creating tax registrations
+      for Croatia. Replace it with a valid registration type configuration. The `standard` type also accepts
+      `place_of_supply_scheme` with values `inbound_goods`, `small_seller`, or `standard`.
+    confidence_hint: medium
+  verification:
+    contract: true
+    fixture_from_spec: false
+  evidence:
+  - https://docs.stripe.com/changelog/endive
+- id: stripe/2026-09-30.endive/request-property-removed-v1-tax-registrations-country-14
+  kind: request-property-removed
+  category: breaking
+  severity: warn
+  target:
+    type: operation
+    operation: POST /v1/tax/registrations
+    operation_id: PostTaxRegistrations
+    location: request.body
+    pointer: /country_options/hu/igic
+    sdk_symbols: {}
+  fixability: assisted
+  summary: The IGIC registration type has been removed for Hungary (HU) in tax registrations.
+  migration:
+    transforms:
+    - manual:
+        guidance: The `igic` registration type under `country_options.hu` is no longer supported. Use
+          one of the remaining registration types (`standard`, `ioss`, `oss_union`, `oss_non_union`) with
+          the appropriate `place_of_supply_scheme` instead. IGIC is a Canary Islands-specific tax and
+          was incorrectly available for other EU countries.
+    guidance: Check if your integration sends `country_options.hu.igic` when creating tax registrations
+      for Hungary. Replace it with a valid registration type configuration. The `standard` type also accepts
+      `place_of_supply_scheme` with values `inbound_goods`, `small_seller`, or `standard`.
+    confidence_hint: medium
+  verification:
+    contract: true
+    fixture_from_spec: false
+  evidence:
+  - https://docs.stripe.com/changelog/endive
+- id: stripe/2026-09-30.endive/request-property-removed-v1-tax-registrations-country-15
+  kind: request-property-removed
+  category: breaking
+  severity: warn
+  target:
+    type: operation
+    operation: POST /v1/tax/registrations
+    operation_id: PostTaxRegistrations
+    location: request.body
+    pointer: /country_options/ie/igic
+    sdk_symbols: {}
+  fixability: assisted
+  summary: The IGIC registration type has been removed for Ireland (IE) in tax registrations.
+  migration:
+    transforms:
+    - manual:
+        guidance: The `igic` registration type under `country_options.ie` is no longer supported. Use
+          one of the remaining registration types (`standard`, `ioss`, `oss_union`, `oss_non_union`) with
+          the appropriate `place_of_supply_scheme` instead. IGIC is a Canary Islands-specific tax and
+          was incorrectly available for other EU countries.
+    guidance: Check if your integration sends `country_options.ie.igic` when creating tax registrations
+      for Ireland. Replace it with a valid registration type configuration. The `standard` type also accepts
+      `place_of_supply_scheme` with values `inbound_goods`, `small_seller`, or `standard`.
+    confidence_hint: medium
+  verification:
+    contract: true
+    fixture_from_spec: false
+  evidence:
+  - https://docs.stripe.com/changelog/endive
+- id: stripe/2026-09-30.endive/request-property-removed-v1-tax-registrations-country-16
+  kind: request-property-removed
+  category: breaking
+  severity: warn
+  target:
+    type: operation
+    operation: POST /v1/tax/registrations
+    operation_id: PostTaxRegistrations
+    location: request.body
+    pointer: /country_options/it/igic
+    sdk_symbols: {}
+  fixability: assisted
+  summary: The IGIC registration type has been removed for Italy (IT) in tax registrations.
+  migration:
+    transforms:
+    - manual:
+        guidance: The `igic` registration type under `country_options.it` is no longer supported. Use
+          one of the remaining registration types (`standard`, `ioss`, `oss_union`, `oss_non_union`) with
+          the appropriate `place_of_supply_scheme` instead. IGIC is a Canary Islands-specific tax and
+          was incorrectly available for other EU countries.
+    guidance: Check if your integration sends `country_options.it.igic` when creating tax registrations
+      for Italy. Replace it with a valid registration type configuration. The `standard` type also accepts
+      `place_of_supply_scheme` with values `inbound_goods`, `small_seller`, or `standard`.
+    confidence_hint: medium
+  verification:
+    contract: true
+    fixture_from_spec: false
+  evidence:
+  - https://docs.stripe.com/changelog/endive
+- id: stripe/2026-09-30.endive/request-property-removed-v1-tax-registrations-country-17
+  kind: request-property-removed
+  category: breaking
+  severity: warn
+  target:
+    type: operation
+    operation: POST /v1/tax/registrations
+    operation_id: PostTaxRegistrations
+    location: request.body
+    pointer: /country_options/lt/igic
+    sdk_symbols: {}
+  fixability: assisted
+  summary: The IGIC registration type has been removed for Lithuania (LT) in tax registrations.
+  migration:
+    transforms:
+    - manual:
+        guidance: The `igic` registration type under `country_options.lt` is no longer supported. Use
+          one of the remaining registration types (`standard`, `ioss`, `oss_union`, `oss_non_union`) with
+          the appropriate `place_of_supply_scheme` instead. IGIC is a Canary Islands-specific tax and
+          was incorrectly available for other EU countries.
+    guidance: Check if your integration sends `country_options.lt.igic` when creating tax registrations
+      for Lithuania. Replace it with a valid registration type configuration. The `standard` type also
+      accepts `place_of_supply_scheme` with values `inbound_goods`, `small_seller`, or `standard`.
+    confidence_hint: medium
+  verification:
+    contract: true
+    fixture_from_spec: false
+  evidence:
+  - https://docs.stripe.com/changelog/endive
+- id: stripe/2026-09-30.endive/request-property-removed-v1-tax-registrations-country-18
+  kind: request-property-removed
+  category: breaking
+  severity: warn
+  target:
+    type: operation
+    operation: POST /v1/tax/registrations
+    operation_id: PostTaxRegistrations
+    location: request.body
+    pointer: /country_options/lu/igic
+    sdk_symbols: {}
+  fixability: assisted
+  summary: The IGIC registration type has been removed for Luxembourg (LU) in tax registrations.
+  migration:
+    transforms:
+    - manual:
+        guidance: The `igic` registration type under `country_options.lu` is no longer supported. Use
+          one of the remaining registration types (`standard`, `ioss`, `oss_union`, `oss_non_union`) with
+          the appropriate `place_of_supply_scheme` instead. IGIC is a Canary Islands-specific tax and
+          was incorrectly available for other EU countries.
+    guidance: Check if your integration sends `country_options.lu.igic` when creating tax registrations
+      for Luxembourg. Replace it with a valid registration type configuration. The `standard` type also
+      accepts `place_of_supply_scheme` with values `inbound_goods`, `small_seller`, or `standard`.
+    confidence_hint: medium
+  verification:
+    contract: true
+    fixture_from_spec: false
+  evidence:
+  - https://docs.stripe.com/changelog/endive
+- id: stripe/2026-09-30.endive/request-property-removed-v1-tax-registrations-country-19
+  kind: request-property-removed
+  category: breaking
+  severity: warn
+  target:
+    type: operation
+    operation: POST /v1/tax/registrations
+    operation_id: PostTaxRegistrations
+    location: request.body
+    pointer: /country_options/lv/igic
+    sdk_symbols: {}
+  fixability: assisted
+  summary: The IGIC registration type has been removed for Latvia (LV) in tax registrations.
+  migration:
+    transforms:
+    - manual:
+        guidance: The `igic` registration type under `country_options.lv` is no longer supported. Use
+          one of the remaining registration types (`standard`, `ioss`, `oss_union`, `oss_non_union`) with
+          the appropriate `place_of_supply_scheme` instead. IGIC is a Canary Islands-specific tax and
+          was incorrectly available for other EU countries.
+    guidance: Check if your integration sends `country_options.lv.igic` when creating tax registrations
+      for Latvia. Replace it with a valid registration type configuration. The `standard` type also accepts
+      `place_of_supply_scheme` with values `inbound_goods`, `small_seller`, or `standard`.
+    confidence_hint: medium
+  verification:
+    contract: true
+    fixture_from_spec: false
+  evidence:
+  - https://docs.stripe.com/changelog/endive
+- id: stripe/2026-09-30.endive/request-property-removed-v1-tax-registrations-country-20
+  kind: request-property-removed
+  category: breaking
+  severity: warn
+  target:
+    type: operation
+    operation: POST /v1/tax/registrations
+    operation_id: PostTaxRegistrations
+    location: request.body
+    pointer: /country_options/mt/igic
+    sdk_symbols: {}
+  fixability: assisted
+  summary: The IGIC registration type has been removed for Malta (MT) in tax registrations.
+  migration:
+    transforms:
+    - manual:
+        guidance: The `igic` registration type under `country_options.mt` is no longer supported. Use
+          one of the remaining registration types (`standard`, `ioss`, `oss_union`, `oss_non_union`) with
+          the appropriate `place_of_supply_scheme` instead. IGIC is a Canary Islands-specific tax and
+          was incorrectly available for other EU countries.
+    guidance: Check if your integration sends `country_options.mt.igic` when creating tax registrations
+      for Malta. Replace it with a valid registration type configuration. The `standard` type also accepts
+      `place_of_supply_scheme` with values `inbound_goods`, `small_seller`, or `standard`.
+    confidence_hint: medium
+  verification:
+    contract: true
+    fixture_from_spec: false
+  evidence:
+  - https://docs.stripe.com/changelog/endive
+- id: stripe/2026-09-30.endive/request-property-removed-v1-tax-registrations-country-21
+  kind: request-property-removed
+  category: breaking
+  severity: warn
+  target:
+    type: operation
+    operation: POST /v1/tax/registrations
+    operation_id: PostTaxRegistrations
+    location: request.body
+    pointer: /country_options/nl/igic
+    sdk_symbols: {}
+  fixability: assisted
+  summary: The IGIC registration type has been removed for Netherlands (NL) in tax registrations.
+  migration:
+    transforms:
+    - manual:
+        guidance: The `igic` registration type under `country_options.nl` is no longer supported. Use
+          one of the remaining registration types (`standard`, `ioss`, `oss_union`, `oss_non_union`) with
+          the appropriate `place_of_supply_scheme` instead. IGIC is a Canary Islands-specific tax and
+          was incorrectly available for other EU countries.
+    guidance: Check if your integration sends `country_options.nl.igic` when creating tax registrations
+      for Netherlands. Replace it with a valid registration type configuration. The `standard` type also
+      accepts `place_of_supply_scheme` with values `inbound_goods`, `small_seller`, or `standard`.
+    confidence_hint: medium
+  verification:
+    contract: true
+    fixture_from_spec: false
+  evidence:
+  - https://docs.stripe.com/changelog/endive
+- id: stripe/2026-09-30.endive/request-property-removed-v1-tax-registrations-country-22
+  kind: request-property-removed
+  category: breaking
+  severity: warn
+  target:
+    type: operation
+    operation: POST /v1/tax/registrations
+    operation_id: PostTaxRegistrations
+    location: request.body
+    pointer: /country_options/pl/igic
+    sdk_symbols: {}
+  fixability: assisted
+  summary: The IGIC registration type has been removed for Poland (PL) in tax registrations.
+  migration:
+    transforms:
+    - manual:
+        guidance: The `igic` registration type under `country_options.pl` is no longer supported. Use
+          one of the remaining registration types (`standard`, `ioss`, `oss_union`, `oss_non_union`) with
+          the appropriate `place_of_supply_scheme` instead. IGIC is a Canary Islands-specific tax and
+          was incorrectly available for other EU countries.
+    guidance: Check if your integration sends `country_options.pl.igic` when creating tax registrations
+      for Poland. Replace it with a valid registration type configuration. The `standard` type also accepts
+      `place_of_supply_scheme` with values `inbound_goods`, `small_seller`, or `standard`.
+    confidence_hint: medium
+  verification:
+    contract: true
+    fixture_from_spec: false
+  evidence:
+  - https://docs.stripe.com/changelog/endive
+- id: stripe/2026-09-30.endive/request-property-removed-v1-tax-registrations-country-23
+  kind: request-property-removed
+  category: breaking
+  severity: warn
+  target:
+    type: operation
+    operation: POST /v1/tax/registrations
+    operation_id: PostTaxRegistrations
+    location: request.body
+    pointer: /country_options/pt/igic
+    sdk_symbols: {}
+  fixability: assisted
+  summary: IGIC tax registration type removed for Portugal (pt); it was incorrectly available and now
+    only applies to the Canary Islands (Spain).
+  migration:
+    transforms:
+    - manual:
+        guidance: Remove the `country_options.pt.igic` field from your tax registration requests for Portugal.
+          Use the `standard` registration type instead. If you need IGIC for the Canary Islands, register
+          for Spain (es) with the appropriate Canary Islands configuration.
+    guidance: IGIC (Impuesto General Indirecto Canario) is a tax specific to the Canary Islands. It was
+      incorrectly exposed as an option for Portugal and other EU countries. For Portugal tax registrations,
+      use the `standard` type under `country_options.pt.standard` with a `place_of_supply_scheme` value.
+    confidence_hint: medium
+  verification:
+    contract: true
+    fixture_from_spec: false
+  evidence:
+  - https://docs.stripe.com/changelog/endive
+  - https://raw.githubusercontent.com/stripe/openapi/8d12c1715867dab2f61552d8735b4cf0d4571676/openapi/spec3.json
+  - https://raw.githubusercontent.com/stripe/openapi/3ecf9b6dc6393a115c1e3170b62a448467387f7d/openapi/spec3.json
+- id: stripe/2026-09-30.endive/request-property-removed-v1-tax-registrations-country-24
+  kind: request-property-removed
+  category: breaking
+  severity: warn
+  target:
+    type: operation
+    operation: POST /v1/tax/registrations
+    operation_id: PostTaxRegistrations
+    location: request.body
+    pointer: /country_options/ro/igic
+    sdk_symbols: {}
+  fixability: assisted
+  summary: IGIC tax registration type removed for Romania (ro); it was incorrectly available and now only
+    applies to the Canary Islands (Spain).
+  migration:
+    transforms:
+    - manual:
+        guidance: Remove the `country_options.ro.igic` field from your tax registration requests for Romania.
+          Use the `standard` registration type instead. If you need IGIC for the Canary Islands, register
+          for Spain (es) with the appropriate Canary Islands configuration.
+    guidance: IGIC (Impuesto General Indirecto Canario) is a tax specific to the Canary Islands. It was
+      incorrectly exposed as an option for Romania and other EU countries. For Romania tax registrations,
+      use the `standard` type under `country_options.ro.standard` with a `place_of_supply_scheme` value.
+    confidence_hint: medium
+  verification:
+    contract: true
+    fixture_from_spec: false
+  evidence:
+  - https://docs.stripe.com/changelog/endive
+  - https://raw.githubusercontent.com/stripe/openapi/8d12c1715867dab2f61552d8735b4cf0d4571676/openapi/spec3.json
+  - https://raw.githubusercontent.com/stripe/openapi/3ecf9b6dc6393a115c1e3170b62a448467387f7d/openapi/spec3.json
+- id: stripe/2026-09-30.endive/request-property-removed-v1-tax-registrations-country-25
+  kind: request-property-removed
+  category: breaking
+  severity: warn
+  target:
+    type: operation
+    operation: POST /v1/tax/registrations
+    operation_id: PostTaxRegistrations
+    location: request.body
+    pointer: /country_options/se/igic
+    sdk_symbols: {}
+  fixability: assisted
+  summary: IGIC tax registration type removed for Sweden (se); it was incorrectly available and now only
+    applies to the Canary Islands (Spain).
+  migration:
+    transforms:
+    - manual:
+        guidance: Remove the `country_options.se.igic` field from your tax registration requests for Sweden.
+          Use the `standard` registration type instead. If you need IGIC for the Canary Islands, register
+          for Spain (es) with the appropriate Canary Islands configuration.
+    guidance: IGIC (Impuesto General Indirecto Canario) is a tax specific to the Canary Islands. It was
+      incorrectly exposed as an option for Sweden and other EU countries. For Sweden tax registrations,
+      use the `standard` type under `country_options.se.standard` with a `place_of_supply_scheme` value.
+    confidence_hint: medium
+  verification:
+    contract: true
+    fixture_from_spec: false
+  evidence:
+  - https://docs.stripe.com/changelog/endive
+  - https://raw.githubusercontent.com/stripe/openapi/8d12c1715867dab2f61552d8735b4cf0d4571676/openapi/spec3.json
+  - https://raw.githubusercontent.com/stripe/openapi/3ecf9b6dc6393a115c1e3170b62a448467387f7d/openapi/spec3.json
+- id: stripe/2026-09-30.endive/request-property-removed-v1-tax-registrations-country-26
+  kind: request-property-removed
+  category: breaking
+  severity: warn
+  target:
+    type: operation
+    operation: POST /v1/tax/registrations
+    operation_id: PostTaxRegistrations
+    location: request.body
+    pointer: /country_options/si/igic
+    sdk_symbols: {}
+  fixability: assisted
+  summary: IGIC tax registration type removed for Slovenia (si); it was incorrectly available and now
+    only applies to the Canary Islands (Spain).
+  migration:
+    transforms:
+    - manual:
+        guidance: Remove the `country_options.si.igic` field from your tax registration requests for Slovenia.
+          Use the `standard` registration type instead. If you need IGIC for the Canary Islands, register
+          for Spain (es) with the appropriate Canary Islands configuration.
+    guidance: IGIC (Impuesto General Indirecto Canario) is a tax specific to the Canary Islands. It was
+      incorrectly exposed as an option for Slovenia and other EU countries. For Slovenia tax registrations,
+      use the `standard` type under `country_options.si.standard` with a `place_of_supply_scheme` value.
+    confidence_hint: medium
+  verification:
+    contract: true
+    fixture_from_spec: false
+  evidence:
+  - https://docs.stripe.com/changelog/endive
+  - https://raw.githubusercontent.com/stripe/openapi/8d12c1715867dab2f61552d8735b4cf0d4571676/openapi/spec3.json
+  - https://raw.githubusercontent.com/stripe/openapi/3ecf9b6dc6393a115c1e3170b62a448467387f7d/openapi/spec3.json
+- id: stripe/2026-09-30.endive/request-property-removed-v1-tax-registrations-country-27
+  kind: request-property-removed
+  category: breaking
+  severity: warn
+  target:
+    type: operation
+    operation: POST /v1/tax/registrations
+    operation_id: PostTaxRegistrations
+    location: request.body
+    pointer: /country_options/sk/igic
+    sdk_symbols: {}
+  fixability: assisted
+  summary: IGIC tax registration type removed for Slovakia (sk); it was incorrectly available and now
+    only applies to the Canary Islands (Spain).
+  migration:
+    transforms:
+    - manual:
+        guidance: Remove the `country_options.sk.igic` field from your tax registration requests for Slovakia.
+          Use the `standard` registration type instead. If you need IGIC for the Canary Islands, register
+          for Spain (es) with the appropriate Canary Islands configuration.
+    guidance: IGIC (Impuesto General Indirecto Canario) is a tax specific to the Canary Islands. It was
+      incorrectly exposed as an option for Slovakia and other EU countries. For Slovakia tax registrations,
+      use the `standard` type under `country_options.sk.standard` with a `place_of_supply_scheme` value.
+    confidence_hint: medium
+  verification:
+    contract: true
+    fixture_from_spec: false
+  evidence:
+  - https://docs.stripe.com/changelog/endive
+  - https://raw.githubusercontent.com/stripe/openapi/8d12c1715867dab2f61552d8735b4cf0d4571676/openapi/spec3.json
+  - https://raw.githubusercontent.com/stripe/openapi/3ecf9b6dc6393a115c1e3170b62a448467387f7d/openapi/spec3.json

@@ -2,7 +2,7 @@
 
 Dependabot for APIs: an open-source, model-agnostic agentic engine that turns API changes into verified pull requests.
 
-> Status: pre-alpha (slice S5). `scan` reports call sites affected by a hand-written manifest; with a model it also finds the ones static rules miss (wrapper clients, URLs built across functions, base URLs from settings), each with a confidence and a reason, and every site the model claims is checked against the source. `fix --local` rewrites them, runs the repo's tests while checking every outgoing request against the new OpenAPI spec, and commits a local branch only if that passes. `run` does the same in GitHub mode: it opens a draft PR with the evidence, or an issue, or only a job summary, and never opens a second one for a change it already handled. With a model, `fix` and `run` also handle `assisted` changes: an LLM Planner, Fixer and Critic edit the code, a repair loop feeds failed checks back to the Fixer, and LLM work is never more than a draft PR.
+> Status: pre-alpha (slice S6). `scan` reports call sites affected by a hand-written manifest; with a model it also finds the ones static rules miss (wrapper clients, URLs built across functions, base URLs from settings), each with a confidence and a reason, and every site the model claims is checked against the source. `fix --local` rewrites them, runs the repo's tests while checking every outgoing request against the new OpenAPI spec, and commits a local branch only if that passes. `run` does the same in GitHub mode: it opens a draft PR with the evidence, or an issue, or only a job summary, and never opens a second one for a change it already handled. With a model, `fix` and `run` also handle `assisted` changes: an LLM Planner, Fixer and Critic edit the code, a repair loop feeds failed checks back to the Fixer, and LLM work is never more than a draft PR. `registry draft` diffs two real Stripe, GitHub or OpenAI spec versions with oasdiff and drafts a `generated` manifest for review; `registry check` runs registry CI.
 
 ```bash
 uv sync
@@ -50,16 +50,28 @@ uv run python -m evals.run --suite fix --model <model>   # see evals/README.md
 
 `fix --local` takes models only from `--model` / `--config`, like `scan`; `run` (GitHub mode) reads the repository's own `.apimend.yml`, since there it is the owner's config. `--static` turns every model off.
 
+### Drafting manifests (S6)
+
+```bash
+brew install oasdiff              # 1.41.0; CI installs the pinned release tarball
+uv run apimend registry draft stripe \
+  --from 2026-08-26.dahlia@v2500 --to 2026-09-30.endive@v2603 \
+  --only /v1/payment_intents --model <provider:model>   # without a model: oasdiff facts only
+uv run apimend registry check registry-drafts/stripe/stripe-2026-09-30.endive.yaml
+```
+
+A version is the provider's API version (Stripe `info.version`, GitHub's API date, OpenAI's spec snapshot date), optionally `@<tag or commit>`; the draft pins both specs by commit permalink and sha256, so `scan`, `fix` and `run` need no `--spec` for it. Review a draft, delete the changes you did not check, then set `provenance: community` and `reviewed_by`.
+
 ## GitHub Action
 
-Copy [`examples/workflows/apimend.yml`](examples/workflows/apimend.yml) to `.github/workflows/` in the repository to keep current, and put the manifest and both specs in the repository (specs are inputs until apimend fetches them itself). Enable *Settings → Actions → General → Allow GitHub Actions to create and approve pull requests*. Optional `.apimend.yml`:
+Copy [`examples/workflows/apimend.yml`](examples/workflows/apimend.yml) to `.github/workflows/` in the repository to keep current, and put the manifest in the repository, plus both specs unless the manifest pins them (`spec` / `to-spec` inputs). Enable *Settings → Actions → General → Allow GitHub Actions to create and approve pull requests*. Optional `.apimend.yml`:
 
 ```yaml
 version: 1
 autonomy: draft_pr   # report | issue | draft_pr | pr  (apimend never merges)
 ```
 
-Locally, the same thing: `GITHUB_TOKEN=… uv run apimend run <repo> --github-repo OWNER/NAME --manifest … --spec … --to-spec …`.
+Locally, the same thing: `GITHUB_TOKEN=… uv run apimend run <repo> --github-repo OWNER/NAME --manifest … [--spec … --to-spec …]`.
 
 Design: [`docs/design-doc.md`](docs/design-doc.md) · Manifest format: [`docs/manifest-spec.md`](docs/manifest-spec.md) · Build plan: [`IMPLEMENTATION_PLAN.md`](IMPLEMENTATION_PLAN.md)
 

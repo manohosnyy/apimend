@@ -1,7 +1,8 @@
 """Migration-manifest schema (docs/manifest-spec.md), the source of truth for the format.
 
-Supported so far: `operation` targets and the transforms `rename_field`,
-`add_required_field`, `replace_operation`, `bump_version` and `manual`. Later slices
+Supported so far: `operation` targets; the transforms `rename_field`,
+`add_required_field`, `replace_operation`, `bump_version` and `manual`; spec pins
+(`release.from_spec` / `to_spec`) and `adoption` on feature changes. Later slices
 widen `Target` (webhooks in S7) and `Transform`. Unknown keys are rejected, so a
 manifest using a feature this version doesn't support fails loudly instead of being
 half-understood.
@@ -46,6 +47,13 @@ class Provider(_Strict):
     versioning: Versioning
 
 
+class SpecPin(_Strict):
+    """An immutable spec location and the sha256 of its bytes (manifest spec §2)."""
+
+    url: str = Field(pattern=r"^https://\S+$")
+    sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+
+
 class Release(_Strict):
     id: str = Field(min_length=1)
     from_version: str = Field(min_length=1)
@@ -54,6 +62,8 @@ class Release(_Strict):
     provenance: Provenance
     reviewed_by: list[str] = Field(default_factory=list[str])
     sources: list[str] = Field(default_factory=list[str])
+    from_spec: SpecPin | None = None
+    to_spec: SpecPin | None = None
 
     @field_validator("from_version", "to_version", mode="before")
     @classmethod
@@ -191,6 +201,14 @@ class Verification(_Strict):
     fixture_from_spec: bool = False
 
 
+class Adoption(_Strict):
+    """When to suggest adopting a new feature (manifest spec §5); feature changes only."""
+
+    suggest_when: str = Field(min_length=1)
+    benefit: str = Field(min_length=1)
+    replaces: str | None = Field(default=None, pattern=_CHANGE_ID)
+
+
 class Change(_Strict):
     id: str = Field(pattern=_CHANGE_ID)
     kind: str = Field(pattern=r"^[a-z0-9]+(-[a-z0-9]+)*$")
@@ -203,6 +221,13 @@ class Change(_Strict):
     migration: Migration
     verification: Verification = Field(default_factory=Verification)
     evidence: list[str] = Field(default_factory=list[str])
+    adoption: Adoption | None = None
+
+    @model_validator(mode="after")
+    def _adoption_only_on_features(self) -> Self:
+        if self.adoption is not None and self.category != "feature":
+            raise ValueError("adoption is allowed only on category: feature")
+        return self
 
     @model_validator(mode="after")
     def _report_only_is_manual(self) -> Self:

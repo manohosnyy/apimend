@@ -1,0 +1,125 @@
+# Registry-defined kinds v1 (manifest spec §10). Used only for changes an OpenAPI diff
+# can't see; when oasdiff has a check for a change, its id is the kind instead.
+# Never rename or delete a kind: mark it `deprecated: true` with `replaced_by`.
+kinds:
+  # Behavioral
+  - kind: default-value-changed
+    group: behavioral
+    description: "A parameter's or field's default value changed."
+    default_category: behavioral
+    max_fixability: auto
+  - kind: error-code-added
+    group: behavioral
+    description: "The API can return a new error code that callers may need to handle."
+    default_category: behavioral
+    max_fixability: assisted
+  - kind: error-code-removed
+    group: behavioral
+    description: "An error code callers may handle is no longer returned."
+    default_category: behavioral
+    max_fixability: assisted
+  - kind: error-semantics-changed
+    group: behavioral
+    description: "An existing error code now means something different or fires in other cases."
+    default_category: behavioral
+    max_fixability: assisted
+  - kind: rate-limit-changed
+    group: behavioral
+    description: "Request rate or concurrency limits changed."
+    default_category: behavioral
+    max_fixability: report_only
+  - kind: ordering-changed
+    group: behavioral
+    description: "The order of returned items changed."
+    default_category: behavioral
+    max_fixability: report_only
+  - kind: pagination-changed
+    group: behavioral
+    description: "A list endpoint now paginates, or paginates differently."
+    default_category: behavioral
+    max_fixability: assisted
+    example_ref: acmepay/2027-03-01/list-charges-paginated
+  # Webhooks
+  - kind: webhook-payload-changed
+    group: webhooks
+    description: "The payload of a webhook event changed shape."
+    default_category: breaking
+    max_fixability: auto
+  - kind: webhook-event-renamed
+    group: webhooks
+    description: "A webhook event type was renamed."
+    default_category: breaking
+    max_fixability: auto
+  - kind: webhook-event-removed
+    group: webhooks
+    description: "A webhook event type is no longer sent."
+    default_category: breaking
+    max_fixability: assisted
+  - kind: webhook-event-added
+    group: webhooks
+    description: "A new webhook event type is available (adoption only)."
+    default_category: feature
+    max_fixability: null
+  - kind: webhook-signature-changed
+    group: webhooks
+    description: "How webhook payloads are signed or verified changed."
+    default_category: breaking
+    max_fixability: assisted
+  # Auth
+  - kind: auth-header-format-changed
+    group: auth
+    description: "The format of the header that carries the credential changed."
+    default_category: breaking
+    max_fixability: auto
+  - kind: auth-scope-required
+    group: auth
+    description: "A call now needs a credential scope or permission it did not need before."
+    default_category: breaking
+    max_fixability: report_only
+  - kind: credential-format-changed
+    group: auth
+    description: "The format of credentials changed (for example a new key prefix)."
+    default_category: breaking
+    max_fixability: assisted
+  - kind: auth-flow-changed
+    group: auth
+    description: "The authentication flow or token endpoint changed."
+    default_category: breaking
+    max_fixability: assisted
+  # Lifecycle
+  - kind: api-version-released
+    group: lifecycle
+    description: "A new API version was released (bump_version)."
+    default_category: feature
+    max_fixability: auto
+  - kind: api-version-sunset
+    group: lifecycle
+    description: "An API version has a sunset date or was retired."
+    default_category: deprecation
+    max_fixability: assisted
+  - kind: base-url-changed
+    group: lifecycle
+    description: "The API's base URL or host changed."
+    default_category: breaking
+    max_fixability: auto
+  # SDK
+  - kind: sdk-symbol-renamed
+    group: sdk
+    description: "An official SDK class, method or function was renamed."
+    default_category: breaking
+    max_fixability: auto
+  - kind: sdk-symbol-removed
+    group: sdk
+    description: "An official SDK class, method or function was removed."
+    default_category: breaking
+    max_fixability: assisted
+  - kind: sdk-signature-changed
+    group: sdk
+    description: "An official SDK call's parameters or return type changed."
+    default_category: breaking
+    max_fixability: assisted
+  - kind: sdk-package-renamed
+    group: sdk
+    description: "An official SDK package or import path was renamed."
+    default_category: breaking
+    max_fixability: auto

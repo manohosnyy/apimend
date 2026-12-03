@@ -1,8 +1,9 @@
-# apimend: Design Doc (v0.8)
+# apimend: Design Doc (v0.9)
 
 *Open-source, model-agnostic agentic engine that turns API changes into verified Pull Requests. "Dependabot for APIs."*
 
 **Changelog**
+- v0.9: S6 decisions: manifest versions are provider API versions pinned to spec permalinks, spec fetching and cache, oasdiff 1.41.0 pinned with its check list, check-id mapping and noise control, deterministic skeleton + LLM enrichment, promotion by `--only` and trimming, registry CI split offline/network, `--spec` optional with pins (§13); layout adds `registry/kinds.py`, `registry/oasdiff-checks.yaml`, `registry/ci.py`, `orchestrator/drafting.py`; `tools/sources.py` and `tools/openapi_diff.py` are real.
 - v0.8: S5 decisions: secret guard on ASTs, LLM stages in `fix`/`run`, draft PR as the ceiling for LLM work, per-site grouping, Fixer edit scope, repair loop, codemod fallback, budget stop, `bump_version`, the Critic, fix evals (§13); layout adds `tools/workspace.py`, `tools/operation_transforms.py`, `agents/repo_tools.py`, `orchestrator/stages.py`, `orchestrator/repair.py`, `evals/fix_cases/` and the fix-eval repos.
 - v0.7: S4 decisions: agent factory, model resolution and budget, provider extras, SDK call sites, verified LLM Analyst sites, Analyst scope (§13); layout adds `tools/repo_files.py`, `evals/` (cases, repos, scoring, runner), `examples/sample-repo-wrapped/`.
 - v0.6: S3 decisions: GitHub mode (`apimend run`), action routing caps, dedup, delivery grouping, PR body safety, token handling in the Action (§13); layout adds `models/delivery.py`, `orchestrator/github_run.py`, `action/entrypoint.sh`.
@@ -105,7 +106,7 @@ Rejected for now: **LangGraph** (heavier, durability not needed for ephemeral ru
 apimend/
 ├── pyproject.toml
 ├── src/apimend/
-│   ├── cli.py                  # `apimend scan | fix | run`
+│   ├── cli.py                  # `apimend scan | fix | run | registry draft | registry check`
 │   ├── config.py               # loads + validates .apimend.yml
 │   ├── errors.py               # exception hierarchy (ApimendError and subclasses)
 │   ├── log.py                  # structlog setup; redacts headers, bodies, tokens
@@ -126,12 +127,12 @@ apimend/
 │   │   ├── repo_tools.py       # read-only tools shared by the LLM agents
 │   │   └── prompts/            # system prompts as .md files
 │   ├── tools/                  # deterministic tools — never call an LLM
-│   │   ├── openapi_diff.py     # oasdiff wrapper
-│   │   ├── sources.py          # spec / release / changelog fetchers
+│   │   ├── openapi_diff.py     # oasdiff wrapper (pinned 1.41.0), check id → manifest fields
+│   │   ├── sources.py          # provider versions → pinned spec permalinks; fetch + cache specs and changelogs
 │   │   ├── code_search.py      # tree-sitter, ast-grep, semgrep
 │   │   ├── repo_files.py       # read-only repo access for agents (list, read, search)
 │   │   ├── http_resolver.py    # resolve URLs, wrappers, env base URLs
-│   │   ├── openapi_spec.py     # index of a spec's servers and operations
+│   │   ├── openapi_spec.py     # index of a spec's servers and operations; request fields
 │   │   ├── webhook_resolver.py # find handlers via event-type dispatch
 │   │   ├── sandbox.py          # git worktree + subprocess isolation
 │   │   ├── transforms.py       # deterministic manifest transforms (libcst)
@@ -146,14 +147,18 @@ apimend/
 │   │   ├── interface.py        # Orchestrator + stage protocols (swap points)
 │   │   ├── pipeline.py         # explicit state machine
 │   │   ├── github_run.py       # GitHub mode: dedup → pipeline → push + PR / issue
+│   │   ├── drafting.py         # registry draft: specs → oasdiff → skeleton → LLM Watcher → checks
 │   │   ├── stages.py           # which implementation runs each stage (static or LLM)
 │   │   ├── repair.py           # Verifier report → RepairFeedback for the Fixer
 │   │   └── policy.py           # action routing (§4), autonomy, adoption, budgets
 │   ├── registry/
 │   │   ├── schema.py           # migration-manifest spec (Pydantic → JSON Schema)
 │   │   ├── kinds.yaml          # registry-defined change kinds beyond oasdiff
+│   │   ├── oasdiff-checks.yaml # oasdiff's check ids, pinned at the version apimend uses
+│   │   ├── kinds.py            # loads both; collision check
 │   │   ├── loader.py           # local + remote registry
-│   │   ├── validation.py       # cross-checks manifests against specs
+│   │   ├── validation.py       # manifest spec §9 checks (kinds, fixability, adoption, targets, fields)
+│   │   ├── ci.py               # registry CI: every manifest against its pinned or local specs
 │   │   └── providers/          # stripe/, github/, openai/ manifests
 │   └── memory/
 │       ├── store.py            # MemoryStore protocol
@@ -260,7 +265,7 @@ Problem: every GitHub Action run starts on a fresh machine, but agents must reme
 | Registry-defined kinds | v1 list + governance | Manifest spec §10 |
 | Auth changes | `change_auth_header` transform + secret-safety policy | Manifest spec §11 |
 | pydantic-ai distribution | `pydantic-ai-slim`; provider extras added per need, so installs don't pull every provider SDK | §5, §6 |
-| Spec source for `scan` before S6 | `--spec <file>`: the OpenAPI spec of the manifest's `from_version`; `scan` refuses a spec that lacks a manifest target or has no absolute, variable-free server URL (it would otherwise report a false all-clear). Replaced by `tools/sources.py` fetching in S6 | §7, plan S1 |
+| Spec source for `scan` before S6 | `--spec <file>`: the OpenAPI spec of the manifest's `from_version`; `scan` refuses a spec that lacks a manifest target or has no absolute, variable-free server URL (it would otherwise report a false all-clear). Since S6, optional when the manifest pins its specs (`release.from_spec` / `to_spec`): they are fetched, cached and sha256-checked | §7, plan S1 |
 | Stage interfaces | `Watcher` / `Analyst` protocols in `orchestrator/interface.py`; deterministic `StaticWatcher` / `StaticAnalyst` in `agents/` (S1); LLM agents implement the same protocols from S4. Agents satisfy them structurally and never import `orchestrator/` | §4, §7 |
 | `ChangeEvent` contents | Flattened manifest change (target, lifecycle, fixability, provenance, evidence); transforms are added when the Planner needs them (S2) | §4 |
 | Static scan file safety | `code_search` never follows symlinks, skips virtualenvs (any dir with `pyvenv.cfg`), hidden and build dirs, and files over 2 MiB: scanned repos may be untrusted PR contents | §7 |
@@ -270,12 +275,12 @@ Problem: every GitHub Action run starts on a fresh machine, but agents must reme
 | External `$ref`s | Specs whose `$ref`s, `$dynamicRef`s or `$recursiveRef`s are not in-document (`#...`), or that set a schema `$id`, are refused before validation: resolving them would read files or fetch URLs named by a possibly untrusted spec (`$id` moves the base URI, so even `"#"` beneath it resolves to the named document). `discriminator.mapping` values count as references too (the validator resolves the matched one as a `$ref`). That denylist only gives a clear error up front: the guarantee is that the validator's resolver is built with handlers that refuse every URI scheme (jsonschema_path falls back to `urlopen` for schemes it has no handler for), so a reference keyword the denylist misses still cannot load anything. Inlining comes with S6 if a provider needs it | §7 |
 | Consumer interpreter | `--python`, else `<repo>/.venv`. The worktree (and its `src/`) go first on `PYTHONPATH`, so they shadow an editable install of the original checkout | §7 |
 | Sandbox environment | Subprocesses get an allowlisted environment (`PATH`, `HOME`, locale, temp dirs) plus explicit additions: apimend's own credentials never reach the repo's tests. `--pass-env NAME` passes a variable the user names (by name; an unset name is an error). Timeouts kill the whole process group. Not yet: a baseline run at `HEAD`, generated or gitignored files, submodules. Those fail closed as "Not verified" | §3, §7 |
-| Spec source for `fix` before S6 | `--spec` (from_version) and `--to-spec` (to_version) files, like `scan` | plan S2 |
+| Spec source for `fix` before S6 | `--spec` (from_version) and `--to-spec` (to_version) files, like `scan`; since S6 optional with pins | plan S2 |
 | Local fix delivery | The fix runs in a detached worktree of `HEAD` in a temp dir, so the user's working tree is never touched. Branch `apimend/<release-id>` is committed only when verification passes, and holds only the files the Fixer changed, staged as literal paths. The staged diff must equal the verified diff, or nothing is committed: the repo's tests ran in the same worktree and could have changed the files after verification and the secret guard. The commit is made on the worktree's detached `HEAD` and the branch created afterwards with `update-ref` (refusing an existing ref), so a failed commit leaves no branch. The repo's commit hooks and signing are skipped: hooks could change verified files, and signing agents aren't passed into the sandbox. The branch name and the to-spec are checked before any test runs. The report is written to `apimend-report.md` | §10 |
 | `secret_guard` rules | Diff-based: literal credentials on added lines; per-file env/secret names on removed vs added lines (non-literal access counts as its own name); secret config paths (old and new names, case-insensitive). Binary or malformed diffs fail closed (`uninspectable_change`). The per-line gaps (a renamed name on the middle line of a multi-line call, an alias, `settings.X`) are closed in S5 by the AST comparison below | §7 rule 6 |
 | Lint and types in verification | ruff / mypy / pyright run only if the repo configures them, only on changed files, and are skipped when not installed in its environment | §4 |
 | `ChangeEvent` transforms | `ChangeEvent` now carries the manifest's `transforms` (as `RenameFieldSpec`) and `guidance`. `rename_field` rewrites dict literals, `dict(...)` calls and once-bound local names passed as `json=` / `data=` / `params=`. A local name is followed only when all its uses are visible: passed to a helper, aliased, used in a method call or a nested scope, read by the old/new key, or in a lambda makes the site `unresolved` | §4, manifest spec §6 |
-| Spec source for `run` before S6 | `--spec` / `--to-spec` files (Action inputs `spec` / `to-spec`), like `fix` | plan S3 |
+| Spec source for `run` before S6 | `--spec` / `--to-spec` files (Action inputs `spec` / `to-spec`), like `fix`; since S6 both flags and both inputs are optional with pins | plan S3 |
 | GitHub mode entry point | `apimend run` (the design's `scan \| fix \| run`). `fix` without `--local` is an error that points to `run` | §10 |
 | Routing caps in S3 | `auto` → `pr`, `assisted` → `issue` until the LLM Fixer (S5), `report_only` → `issue`; `generated` tier → `draft_pr`; Verifier: a change with no applied site, or an unverified patch → `issue`, applied but with unresolved sites → `draft_pr`; no call sites → `skip`. The action is the most conservative cap; `pr` is ready for review, never merged | §4, manifest spec §3, §7 |
 | Delivery grouping | One release → at most one PR (changes routed `draft_pr`/`pr`; draft unless all are `pr`) and one issue (changes routed `issue`). `skip` and `report` appear only in the job summary. The branch is `apimend/<release-id>` | §4 |
@@ -309,5 +314,15 @@ Problem: every GitHub Action run starts on a fresh machine, but agents must reme
 | Finding an LLM-edited call (S5) | The Fixer re-locates a claimed site through the edit: an unchanged line maps 1:1; a line inside a replaced block maps to the call to the same function that starts in the replacement (`tools/workspace.relocate_call`), else to the call on the block's first line. Found on the fix evals, where reflowing the `def` or wrapping the call in a loop dropped verified fixes | §4 |
 | Agent failure messages (S5) | `AgentError` names the tool when a run ends because one tool kept failing (`tool edit_file failed 3 times in a row`); other invalid output stays `no valid structured output after retries`. Only a plain identifier is taken from the library's message | §6 |
 | Eval model endpoints (S5) | Any OpenAI-compatible endpoint runs the evals without code: `openai-chat:<model>` plus `OPENAI_BASE_URL` / `OPENAI_API_KEY` in a separate env file. The S5 target was measured this way (NVIDIA's free endpoint), since Groq's free tier allows about 2.5 fix cases per model per day | §6, `evals/RESULTS.md` |
+| Manifest versions (S6) | A manifest's `from_version` / `to_version` are the provider's API versions (what consumer code pins): Stripe's `info.version` (e.g. `2026-09-30.endive`), GitHub's API date, OpenAI's spec snapshot date (its `info.version` stays `2.3.0` across weeks, so the last commit touching `openapi.yaml` on or before that day). On the CLI a version is `<version>[@<git ref>]`; the ref resolves to a commit and the spec URL is that commit's raw permalink. Versions and refs are validated before any URL or path is built | Manifest spec §2, `tools/sources.py` |
+| Spec pins (S6) | `release.from_spec` / `to_spec: {url, sha256}` in the manifest itself (no separate pins file). Registry CI and `scan`/`fix`/`run` fetch exactly those bytes and refuse a mismatch. Fetching is https-only to `api.github.com`, `raw.githubusercontent.com` and each provider's changelog hosts, every redirect re-checked, at most 5 redirects, spec ≤ 64 MiB, page ≤ 8 MiB, no credential sent. Cache at `$APIMEND_CACHE_DIR` → `$XDG_CACHE_HOME/apimend` → `~/.cache/apimend`, verified on read, atomic writes | §7 |
+| oasdiff (S6) | Pinned to 1.41.0 (`OASDIFF_VERSION`); `oasdiff changelog --format json --allow-external-refs=false`, level ≥ 2 kept in Python (a superset of `breaking`). Its 792 check ids are committed in `registry/oasdiff-checks.yaml`; an integration test compares them with the installed binary. A different installed version is a draft note; ids missing from the pinned list are skipped with a note. `sandbox.run_command` takes `max_output_bytes` (oasdiff: 512 MiB) since a full Stripe changelog is tens of MB | §7 |
+| Check id → manifest fields (S6) | `kind` = check id; severity from level; category `deprecation` for ids containing `deprecated`/`sunset`, else `breaking`; location from the id family (`request-property`/`request-body` → body, `request-parameter` → query/path/header by its `in`, `response-*` → response). The pointer is parsed from the backticked name in oasdiff's text and kept only when every segment is a plain name. Webhooks, cookie parameters, security changes and entries without an operation are skipped and counted in the notes | `tools/openapi_diff.py` |
+| Noise control (S6) | Response-side checks are drafted only when the id contains `removed` or `became-optional` (Stripe 2026-08-26 → 2026-09-30: 19,999 of 22,869 entries are `response-property-enum-value-added`). Entries with the same (kind, operation, pointer) merge. A draft over 200 changes is refused with a hint to narrow it with `--only <path-prefix>` | `agents/watcher.py` |
+| Drafting (S6) | A deterministic skeleton from oasdiff (targets, kinds, evidence = the to-spec permalink, `manual` transforms, `provenance: generated`); the LLM Watcher may only enrich it (summary, transforms, guidance, fixability, evidence) or add changelog-only changes with registry kinds. Every item is re-validated (evidence ⊆ fetched changelog URLs ∪ spec permalinks, `auto` only with deterministic transforms, §9 checks against both specs); a failing item is dropped with a note and the skeleton change stays. Batches of 20, at most 100 changes sent; provider text and spec excerpts sit in `<provider-data>` the model is told never to obey. Without a model the draft is the skeleton | §4 |
+| Promotion (S6) | Filter when drafting (`--only`), trim before promoting: the reviewer deletes every change they did not check, then sets `provenance: community` and `reviewed_by`. Unpromoted drafts may be committed as `generated` (policy caps them at a draft PR) | Manifest spec §7 |
+| Registry CI (S6) | `apimend registry check`: every §9 rule, as a library function, a command and a CI job. Unit tests check every packaged manifest offline (AcmePay against its fixture specs); the `registry` job installs oasdiff 1.41.0 (sha256-pinned tarball), caches fetched specs and checks pinned manifests over the network. A change's own target must exist in from_version; only `replace_operation` targets must exist in to_version (a removal is a valid change) | Manifest spec §9 |
+| Removed operations in `fix`/`run` (S6) | A change whose own operation is gone from to_version (and not moved by `replace_operation`) runs as `report_only`: reported in the issue or summary, never edited, since no code edit migrates a removal. The run no longer refuses the whole manifest for it. A missing `replace_operation` destination still refuses it. If the repo's tests still call the removed operation, the contract check fails and the run ends as an issue with that evidence (found in the S6 final review; the owner left the call to Claude) | `orchestrator/pipeline.check_fix_inputs` |
+| Feature drafts (S6) | Not in S6: drafts hold level ≥ 2 entries only. Feature targets exist only in the to-spec and adoption is S8 | plan S8 |
 
 New questions go here as they arise.

@@ -1,8 +1,9 @@
-# apimend Migration Manifest Spec (draft v0.3)
+# apimend Migration Manifest Spec (draft v0.4)
 
 *A machine-readable description of one API release's changes, written so an agent can find affected consumer code and fix it. Consumed by the Watcher and Planner; stored in `registry/providers/<provider>/`.*
 
 **Changelog**
+- v0.4: `release.from_spec` / `to_spec` spec pins (§2, §5, §9); `adoption` implemented in the schema and its §9 checks; field-level target checks and the to_version rule made precise in §9; kinds governance names `registry/oasdiff-checks.yaml` (§10). Manifest version `0.3.1` (new fields are optional; `0.3.0` files stay valid).
 - v0.3: Closed all open questions. Added registry-defined kinds v1 + governance (§10), auth-change policy and `change_auth_header` transform (§11). Example kinds aligned with the kinds list.
 - v0.2: Added `fixability` routing field, `change_default` and `error_contract_change` transforms, `webhook` target type, and the feature-adoption policy.
 - v0.1: Initial draft.
@@ -26,7 +27,7 @@
 ```
 Manifest
 ├── provider          who + how the API is versioned
-├── release           from/to version, date, sources, trust tier
+├── release           from/to version, date, sources, trust tier, pinned specs (from_spec / to_spec)
 └── changes[]
     ├── target        where in the API: operation or webhook, location, pointer, SDK symbols
     ├── lifecycle     deprecated_at / sunset_at
@@ -99,6 +100,14 @@ release:
   provenance: community       # provider | community | generated
   reviewed_by: ["@alice"]
   sources: [https://docs.acmepay.example/changelog#2026-11-01]
+  # Optional: the exact spec bytes each version means. Versions are the provider's API
+  # versions; a pin is a commit permalink plus the sha256 of its bytes.
+  from_spec:
+    url: https://raw.githubusercontent.com/acmepay/openapi/<commit>/openapi.json
+    sha256: <64 hex>
+  to_spec:
+    url: https://raw.githubusercontent.com/acmepay/openapi/<commit>/openapi.json
+    sha256: <64 hex>
 changes:
   # 1. Breaking request change — fully automatable
   - id: acmepay/2026-11-01/charges-source-renamed
@@ -282,11 +291,16 @@ Config (see design doc §8): `adoption: off | digest | pr`.
   - schema check;
   - `kind` exists in the pinned oasdiff check list or in `kinds.yaml`;
   - `sunset_at ≥ deprecated_at`;
-  - every `operation` target exists in the `from_version` spec (`"*"` allowed only for auth kinds); renamed/added targets exist in `to_version`;
+  - pinned specs (`release.from_spec` / `to_spec`) match their `sha256`; a manifest without pins is checked against local spec files (`apimend registry check --spec-dir`);
+  - every `operation` target exists in the `from_version` spec (`"*"` allowed only for auth kinds); `replace_operation` targets exist in `to_version` (a change's own target may be gone from `to_version`: removals are changes too);
+  - field level: a `rename_field`'s `from` is a request field of the target operation in the `from_version` spec and its `to` one in `to_version`; an `add_required_field`'s `pointer` is a request field in `to_version` (parameters by location; body properties through local `$ref`s and `allOf`/`anyOf`/`oneOf`). `rename_field` and `add_required_field` never apply to `response.*` targets;
   - every `webhook` target exists under `webhooks` (OpenAPI 3.1), or has `evidence` if the spec is 3.0;
   - `report_only` changes contain only `manual` transforms;
   - `fixability` doesn't exceed the kind's `max_fixability` (§10);
-  - `adoption` appears only on `category: feature`; `adoption.replaces` must reference an existing change id.
+  - `adoption` appears only on `category: feature`; `adoption.replaces` must reference an existing change id; a kind whose `max_fixability` is null (adoption only) appears only with `category: feature` and `adoption`;
+  - `provenance: generated` changes carry at least one `evidence` URL;
+  - the file is `<provider id>/<release id>.yaml`.
+- Implemented in `registry/validation.py` and `registry/ci.py`; run with `apimend registry check`.
 - Change `id` format: `<provider>/<release>/<slug>`; stable forever (used for dedup and repo memory).
 
 ## 10. Registry-defined kinds (v1)
@@ -332,7 +346,7 @@ Used **only** when a change can't be seen in an OpenAPI diff. If oasdiff has a c
 **Governance**
 - Adding a kind = PR to `kinds.yaml` with a description, defaults, and at least one real manifest using it.
 - Kinds are never renamed or deleted, only marked `deprecated: true` with a `replaced_by`.
-- Each oasdiff upgrade re-runs the collision check; if oasdiff adds an equivalent check, the registry kind is deprecated in favor of it.
+- oasdiff's check ids are pinned in `registry/oasdiff-checks.yaml` (regenerated on each oasdiff upgrade, with the command in its header). Each upgrade re-runs the collision check; if oasdiff adds an equivalent check, the registry kind is deprecated in favor of it.
 
 ## 11. Auth changes
 

@@ -11,7 +11,7 @@ import yaml
 from pydantic import BaseModel, ConfigDict
 
 from apimend.errors import ToolError
-from apimend.models import OperationRef
+from apimend.models import Location, OperationRef
 
 HTTP_METHODS = frozenset({"get", "put", "post", "delete", "options", "head", "patch", "trace"})
 
@@ -139,3 +139,132 @@ def operation_excerpt(
     inlined = _inline(excerpt, document, 0, [_MAX_NODES])
     text = json.dumps(inlined, separators=(",", ":"), ensure_ascii=False)
     return text if len(text) <= limit else text[: limit - 1] + "…"
+
+
+_MAX_FIELD_DEPTH = 8
+_PARAMETER_LOCATIONS: Mapping[str, str] = {
+    "request.query": "query",
+    "request.path": "path",
+    "request.header": "header",
+}
+
+
+def normalize_pointer(pointer: str, location: Location) -> str:
+    """A target pointer in the form `request_fields` returns: a leading `/` (manifests
+    write query pointers both as `limit` and `/limit`), header names lowercased. The
+    empty pointer (the whole operation) stays empty."""
+    if not pointer:
+        return ""
+    out = pointer if pointer.startswith("/") else f"/{pointer}"
+    return out.lower() if location == "request.header" else out
+
+
+def _operation(
+    document: Mapping[str, Any], operation: OperationRef
+) -> tuple[Mapping[str, Any], Mapping[str, Any]] | None:
+    paths = document.get("paths")
+    item = (
+        cast(Mapping[str, Any], paths).get(operation.path) if isinstance(paths, Mapping) else None
+    )
+    if not isinstance(item, Mapping):
+        return None
+    path_item = cast(Mapping[str, Any], item)
+    op = path_item.get(operation.method.lower())
+    if not isinstance(op, Mapping):
+        return None
+    return path_item, cast(Mapping[str, Any], op)
+
+
+def _resolve(node: object, document: Mapping[str, Any], seen: frozenset[str]) -> object:
+    """Follow local `$ref`s; a cycle or an external/unresolved ref gives None."""
+    while isinstance(node, Mapping):
+        mapping = cast(Mapping[str, Any], node)
+        ref = mapping.get("$ref")
+        if not isinstance(ref, str):
+            return mapping
+        if not ref.startswith("#/") or ref in seen:
+            return None
+        seen = seen | {ref}
+        node = _pointer(document, ref)
+    return node
+
+
+def _body_fields(
+    schema: object,
+    document: Mapping[str, Any],
+    prefix: str,
+    depth: int,
+    seen: frozenset[str],
+    budget: list[int],
+    out: set[str],
+) -> None:
+    budget[0] -= 1
+    if budget[0] < 0 or depth > _MAX_FIELD_DEPTH:
+        return
+    if not isinstance(schema, Mapping):
+        return
+    ref = cast(Mapping[str, Any], schema).get("$ref")
+    if isinstance(ref, str):
+        if not ref.startswith("#/") or ref in seen:
+            return
+        seen = seen | {ref}
+    node = _resolve(cast(Mapping[str, Any], schema), document, frozenset())
+    if not isinstance(node, Mapping):
+        return
+    mapping = cast(Mapping[str, Any], node)
+    for combinator in ("allOf", "anyOf", "oneOf"):
+        for part in _as_list(mapping.get(combinator)):
+            _body_fields(part, document, prefix, depth, seen, budget, out)
+    properties = mapping.get("properties")
+    if not isinstance(properties, Mapping):
+        return
+    for name, child in cast(Mapping[Any, Any], properties).items():
+        if budget[0] <= 0:
+            return
+        if not isinstance(name, str):
+            continue
+        pointer = f"{prefix}/{name.replace('~', '~0').replace('/', '~1')}"
+        out.add(pointer)
+        _body_fields(child, document, pointer, depth + 1, seen, budget, out)
+
+
+def request_fields(
+    document: Mapping[str, Any], operation: OperationRef, location: Location
+) -> frozenset[str] | None:
+    """Pointers of the fields a consumer can send to `operation` at `location`.
+
+    `request.body`: object properties under every media type of the request body,
+    through local `$ref`s and `allOf`/`anyOf`/`oneOf`, nested objects to depth 8 (not
+    into array `items`). `request.query|path|header`: `/<name>` of the parameters with
+    that `in` (header names lowercased). `response.*`: empty. None if the spec has no
+    such operation."""
+    found = _operation(document, operation)
+    if found is None:
+        return None
+    path_item, op = found
+    if location == "request.body":
+        out: set[str] = set()
+        budget = [_MAX_NODES]
+        body = _resolve(op.get("requestBody"), document, frozenset())
+        content = (
+            cast(Mapping[str, Any], body).get("content") if isinstance(body, Mapping) else None
+        )
+        if isinstance(content, Mapping):
+            for media in cast(Mapping[str, Any], content).values():
+                if isinstance(media, Mapping):
+                    schema = cast(Mapping[str, Any], media).get("schema")
+                    _body_fields(schema, document, "", 0, frozenset(), budget, out)
+        return frozenset(out)
+    where = _PARAMETER_LOCATIONS.get(location)
+    if where is None:
+        return frozenset()
+    names: set[str] = set()
+    for raw in [*_as_list(path_item.get("parameters")), *_as_list(op.get("parameters"))]:
+        param = _resolve(raw, document, frozenset())
+        if not isinstance(param, Mapping):
+            continue
+        mapping = cast(Mapping[str, Any], param)
+        name = mapping.get("name")
+        if mapping.get("in") == where and isinstance(name, str):
+            names.add(normalize_pointer(name, location))
+    return frozenset(names)

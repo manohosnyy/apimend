@@ -6,9 +6,14 @@ set -euo pipefail
 args=(
   run "$INPUT_WORKING_DIRECTORY"
   --manifest "$INPUT_MANIFEST"
-  --spec "$INPUT_SPEC"
-  --to-spec "$INPUT_TO_SPEC"
 )
+# Empty spec inputs: apimend fetches the specs the manifest pins.
+if [[ -n "$INPUT_SPEC" ]]; then
+  args+=(--spec "$INPUT_SPEC")
+fi
+if [[ -n "$INPUT_TO_SPEC" ]]; then
+  args+=(--to-spec "$INPUT_TO_SPEC")
+fi
 if [[ -n "$INPUT_CONFIG" ]]; then
   args+=(--config "$INPUT_CONFIG")
 fi

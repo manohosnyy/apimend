@@ -10,11 +10,15 @@ inputs:
     description: Migration manifest (YAML) for the API release.
     required: true
   spec:
-    description: OpenAPI spec of the manifest's from_version.
-    required: true
+    description: >
+      OpenAPI spec of the manifest's from_version (default: the spec the manifest pins).
+    required: false
+    default: ""
   to-spec:
-    description: OpenAPI spec of the manifest's to_version.
-    required: true
+    description: >
+      OpenAPI spec of the manifest's to_version (default: the spec the manifest pins).
+    required: false
+    default: ""
   config:
     description: Config file (default .apimend.yml in working-directory, if present).
     required: false

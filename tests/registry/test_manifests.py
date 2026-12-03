@@ -1,4 +1,4 @@
-"""Every manifest in the registry loads, and its targets exist in its `from_version` spec."""
+"""Every manifest in the registry loads and passes registry CI (manifest spec §9)."""
 
 from __future__ import annotations
 
@@ -8,9 +8,15 @@ import pytest
 
 from apimend.errors import ManifestError
 from apimend.models import OperationRef
+from apimend.registry.kinds import load_kinds
 from apimend.registry.loader import load_manifest
-from apimend.registry.validation import missing_operation_targets
-from apimend.tools.openapi_spec import load_spec
+from apimend.registry.validation import (
+    SpecPair,
+    layout_problems,
+    missing_operation_targets,
+    validate_manifest,
+)
+from apimend.tools.openapi_spec import load_spec_document
 
 PROVIDERS = Path(__file__).resolve().parents[2] / "src" / "apimend" / "registry" / "providers"
 MANIFESTS = sorted(PROVIDERS.rglob("*.yaml"))
@@ -29,15 +35,33 @@ def test_manifest_loads(path: Path) -> None:
     assert path.parent.name == manifest.provider.id
 
 
-@pytest.mark.parametrize("path", MANIFESTS, ids=lambda p: p.name)
-def test_targets_exist_in_from_version_spec(path: Path, fixtures_dir: Path) -> None:
-    manifest = load_manifest(path)
-    # Until S6 fetches real specs, each provider's specs are checked-in fixtures.
-    spec_path = (
-        fixtures_dir / manifest.provider.id / f"openapi-{manifest.release.from_version}.json"
+def _fixture_specs(fixtures_dir: Path, provider: str, versions: list[str]) -> SpecPair | None:
+    paths = [fixtures_dir / provider / f"openapi-{v}.json" for v in versions]
+    if not all(p.is_file() for p in paths):
+        return None  # real-provider manifests check targets in the network job
+    return SpecPair(
+        from_document=load_spec_document(paths[0]), to_document=load_spec_document(paths[1])
     )
 
-    assert missing_operation_targets(manifest, load_spec(spec_path).operations) == []
+
+@pytest.mark.parametrize("path", MANIFESTS, ids=lambda p: p.name)
+def test_registry_ci_passes(path: Path, fixtures_dir: Path) -> None:
+    manifest = load_manifest(path)
+    known = {change.id for other in MANIFESTS for change in load_manifest(other).changes}
+    specs = _fixture_specs(
+        fixtures_dir,
+        manifest.provider.id,
+        [manifest.release.from_version, manifest.release.to_version],
+    )
+
+    problems = validate_manifest(manifest, kinds=load_kinds(), specs=specs, known_change_ids=known)
+
+    assert problems == []
+    assert layout_problems(path, manifest) == []
+
+
+def test_acmepay_is_checked_against_its_fixture_specs(fixtures_dir: Path) -> None:
+    assert _fixture_specs(fixtures_dir, "acmepay", ["2026-05-01", "2026-11-01"]) is not None
 
 
 def test_missing_target_is_reported() -> None:

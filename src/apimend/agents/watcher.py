@@ -1,31 +1,68 @@
-"""Watcher: decides which API changes are real and relevant.
+"""Watcher: decides which API changes are real and relevant, and drafts manifests.
 
-`StaticWatcher` is the deterministic version used until S6: every change in a
-hand-written manifest becomes a `ChangeEvent`. It implements the `Watcher` protocol
-from `apimend.orchestrator.interface` structurally (agents never import the orchestrator).
+`StaticWatcher` turns every change of a manifest into a `ChangeEvent`. It implements
+the `Watcher` protocol from `apimend.orchestrator.interface` structurally (agents never
+import the orchestrator).
+
+Drafting (design §9): `draft_skeleton` builds a `generated` manifest from oasdiff's
+facts alone; `LLMWatcher` may only enrich it, and everything it adds is re-validated.
 """
 
 from __future__ import annotations
 
+import re
+from collections import Counter
+from collections.abc import Collection, Mapping, Sequence
+from dataclasses import dataclass
+from datetime import date
+from typing import Any, Literal
+
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pydantic_ai import ModelRetry, RunContext, Tool
+
+from apimend.agents.base import ModelSpec, RunBudget, load_prompt, make_agent, run_structured
+from apimend.agents.repo_tools import sanitize
+from apimend.errors import AgentError, BudgetExceededError, ManifestError
+from apimend.log import get_logger
 from apimend.models import (
     AddRequiredFieldSpec,
     BumpVersionSpec,
+    Category,
     ChangeEvent,
+    Fixability,
+    Location,
     ManualSpec,
+    OperationRef,
     RenameFieldSpec,
     ReplaceOperationSpec,
     RunState,
+    Severity,
     TransformSpec,
 )
+from apimend.registry.kinds import KindRegistry
 from apimend.registry.schema import (
     AddRequiredFieldTransform,
     BumpVersionTransform,
     Change,
     Manifest,
+    Manual,
+    ManualTransform,
+    Migration,
+    OperationTarget,
+    Provider,
+    Release,
     RenameFieldTransform,
     ReplaceOperationTransform,
+    SpecPin,
     Transform,
+    Versioning,
 )
+from apimend.registry.validation import SpecPair, change_problems
+from apimend.tools.openapi_diff import MappedChange, OasdiffChange, map_change
+from apimend.tools.openapi_spec import SpecIndex, operation_excerpt
+from apimend.tools.sources import ProviderSource, ResolvedSpec
+
+_log = get_logger("apimend.agents.watcher")
 
 
 class StaticWatcher:
@@ -79,3 +116,533 @@ def _spec(transform: Transform) -> TransformSpec:
         b = transform.bump_version
         return BumpVersionSpec(header=b.header, path=b.path, from_version=b.from_, to_version=b.to)
     return ManualSpec(guidance=transform.manual.guidance)
+
+
+# --- drafting: the deterministic skeleton ------------------------------------------
+
+MAX_DRAFT_CHANGES = 200
+SUMMARY_CHARS = 300
+GUIDANCE_CHARS = 1_000
+MANIFEST_VERSION = "0.3.1"
+_SLUG_CHARS = 60
+
+
+@dataclass(frozen=True)
+class DraftInputs:
+    source: ProviderSource
+    from_spec: ResolvedSpec
+    to_spec: ResolvedSpec
+    changelog_urls: tuple[str, ...]  # the pages that were fetched
+    published: date
+    only: tuple[str, ...]  # path prefixes; empty = every path
+
+
+def slug(kind: str, path: str, pointer: str) -> str:
+    """A change id's last segment: lowercase, `[a-z0-9-]`, at most 60 characters."""
+    raw = re.sub(r"[^a-z0-9]+", "-", f"{kind}-{path}-{pointer}".lower()).strip("-")
+    if len(raw) > _SLUG_CHARS:
+        cut = raw[:_SLUG_CHARS]
+        raw = cut.rsplit("-", 1)[0] if "-" in cut else cut
+    return raw.strip("-") or "change"
+
+
+def _in_scope(path: str | None, only: Sequence[str]) -> bool:
+    return not only or (path is not None and any(path.startswith(p) for p in only))
+
+
+def _change(
+    inputs: DraftInputs, mapped: MappedChange, change_slug: str, kinds: KindRegistry
+) -> Change:
+    kind = kinds.registry_kind(mapped.kind)
+    fixability = "report_only" if kind and kind.max_fixability == "report_only" else "assisted"
+    return Change(
+        id=f"{inputs.source.id}/{inputs.to_spec.version}/{change_slug}",
+        kind=mapped.kind,
+        category=mapped.category,
+        severity=mapped.severity,
+        target=OperationTarget(
+            type="operation",
+            operation=str(mapped.operation),
+            operation_id=mapped.operation_id,
+            location=mapped.location,
+            pointer=mapped.pointer,
+        ),
+        fixability=fixability,
+        summary=sanitize(mapped.text, SUMMARY_CHARS),
+        migration=Migration(
+            transforms=[
+                ManualTransform(manual=Manual(guidance=sanitize(mapped.text, GUIDANCE_CHARS)))
+            ]
+        ),
+        evidence=[inputs.to_spec.url],
+    )
+
+
+def draft_skeleton(
+    inputs: DraftInputs, entries: Sequence[OasdiffChange], kinds: KindRegistry
+) -> tuple[Manifest, list[str]]:
+    """A `generated` manifest from oasdiff's breaking and deprecation entries (level >= 2)
+    under `inputs.only`, one change per (kind, operation, pointer), plus notes on what
+    was left out. Raises `ManifestError` when the draft would be empty or too large."""
+    skipped: Counter[tuple[str, str]] = Counter()
+    unknown: Counter[str] = Counter()
+    merged = 0
+    seen: set[tuple[str, str, str]] = set()
+    mapped_changes: list[MappedChange] = []
+    for entry in entries:
+        if entry.level < 2 or not _in_scope(entry.path, inputs.only):
+            continue
+        mapped = map_change(entry)
+        if not isinstance(mapped, MappedChange):
+            skipped[(mapped.kind, mapped.reason)] += 1
+            continue
+        if not kinds.is_known(mapped.kind):
+            unknown[mapped.kind] += 1
+            continue
+        key = (mapped.kind, str(mapped.operation), mapped.pointer)
+        if key in seen:
+            merged += 1
+            continue
+        seen.add(key)
+        mapped_changes.append(mapped)
+
+    from_version, to_version = inputs.from_spec.version, inputs.to_spec.version
+    if not mapped_changes:
+        raise ManifestError(
+            f"no breaking or deprecation changes between {from_version} and {to_version}"
+            + (f" under {', '.join(inputs.only)}" if inputs.only else "")
+            + " that a manifest can target"
+        )
+    if len(mapped_changes) > MAX_DRAFT_CHANGES:
+        raise ManifestError(
+            f"the draft would hold {len(mapped_changes)} changes (at most {MAX_DRAFT_CHANGES}); "
+            "narrow it with --only <path-prefix>"
+        )
+
+    used: Counter[str] = Counter()
+    changes: list[Change] = []
+    for mapped in mapped_changes:
+        base = slug(mapped.kind, mapped.operation.path, mapped.pointer)
+        used[base] += 1
+        change_slug = base if used[base] == 1 else f"{base}-{used[base]}"
+        changes.append(_change(inputs, mapped, change_slug, kinds))
+
+    source = inputs.source
+    manifest = Manifest(
+        manifest=MANIFEST_VERSION,
+        provider=Provider(
+            id=source.id,
+            name=source.name,
+            spec=source.spec_home,
+            versioning=Versioning(scheme=source.versioning_scheme, header=source.versioning_header),
+        ),
+        release=Release(
+            id=f"{source.id}-{to_version}",
+            from_version=from_version,
+            to_version=to_version,
+            published=inputs.published,
+            provenance="generated",
+            reviewed_by=[],
+            sources=list(inputs.changelog_urls),
+            from_spec=SpecPin(url=inputs.from_spec.url, sha256=inputs.from_spec.sha256),
+            to_spec=SpecPin(url=inputs.to_spec.url, sha256=inputs.to_spec.sha256),
+        ),
+        changes=changes,
+    )
+    notes = [f"skipped {n} x {kind} ({reason})" for (kind, reason), n in skipped.items()]
+    notes += [
+        f"skipped {n} x {kind} (not in the pinned oasdiff {kinds.oasdiff_version} check list)"
+        for kind, n in unknown.items()
+    ]
+    if merged:
+        notes.append(f"merged {merged} duplicate oasdiff entries (same kind, operation, pointer)")
+    return manifest, notes
+
+
+# --- drafting: LLM enrichment --------------------------------------------------------
+
+BATCH_SIZE = 20
+MAX_ENRICHED = 100
+CHANGELOG_CHARS = 60_000
+SCHEMA_CHARS = 6_000
+WATCHER_REQUEST_LIMIT = 15
+_OPERATION = r"^(GET|PUT|POST|DELETE|OPTIONS|HEAD|PATCH|TRACE) /[!-~]*$"
+_NOTE_ID_CHARS = 120
+
+
+class Enrichment(BaseModel):
+    """The model's improvement of one draft change, before validation."""
+
+    change_id: str = Field(description="Exact id of a draft change in this batch")
+    summary: str
+    transforms: list[Transform] = Field(min_length=1)
+    guidance: str | None = None
+    fixability: Fixability
+    confidence_hint: Literal["low", "medium", "high"] | None = None
+    evidence: list[str] = Field(description="URLs from the evidence list only")
+
+
+class AddedChange(BaseModel):
+    """A change the changelog states and the spec diff cannot show."""
+
+    slug: str = Field(pattern=r"^[a-z0-9][a-z0-9-]{0,59}$")
+    kind: str = Field(description="A registry kind from the list given")
+    category: Category
+    severity: Severity
+    operation: str = Field(pattern=_OPERATION, description='e.g. "POST /v1/charges"')
+    location: Location
+    pointer: str
+    fixability: Fixability
+    summary: str
+    transforms: list[Transform] = Field(min_length=1)
+    guidance: str | None = None
+    evidence: list[str] = Field(min_length=1, description="Changelog URLs only")
+
+
+class WatcherOutput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    enrichments: list[Enrichment] = Field(default_factory=list[Enrichment])
+    added: list[AddedChange] = Field(default_factory=list[AddedChange])
+
+
+@dataclass(frozen=True)
+class WatcherDeps:
+    specs: SpecPair
+
+
+_OPERATION_RE = re.compile(_OPERATION)
+_CLOSING_TAG = re.compile(r"<(?=\s*/\s*provider-data)", re.IGNORECASE)
+
+
+def provider_data(text: str) -> str:
+    """Provider text for a prompt: it must not be able to close the data block."""
+    return _CLOSING_TAG.sub("<\\\\", text)
+
+
+def operation_schema(
+    ctx: RunContext[WatcherDeps], spec: Literal["from", "to"], operation: str
+) -> str:
+    """Parameters and request body of `operation` (e.g. "POST /v1/charges") in the old
+    (`from`) or new (`to`) spec, `$ref`s inlined."""
+    if not _OPERATION_RE.match(operation):
+        raise ModelRetry('operation must look like "POST /v1/charges"')
+    method, path = operation.split(" ", 1)
+    document = ctx.deps.specs.from_document if spec == "from" else ctx.deps.specs.to_document
+    excerpt = operation_excerpt(
+        document, OperationRef(method=method, path=path), limit=SCHEMA_CHARS
+    )
+    if not excerpt:
+        raise ModelRetry(f"{operation} is not in the {spec} spec")
+    return f"<provider-data>{provider_data(excerpt)}</provider-data>"
+
+
+def _deterministic(transform: Transform) -> bool:
+    if isinstance(transform, RenameFieldTransform | ReplaceOperationTransform):
+        return True
+    return isinstance(transform, BumpVersionTransform) and transform.bump_version.header is not None
+
+
+def _clean_transform(transform: Transform) -> dict[str, Any]:
+    data = transform.model_dump(mode="json", by_alias=True, exclude_none=True)
+    if isinstance(transform, ManualTransform):
+        data["manual"]["guidance"] = sanitize(transform.manual.guidance, GUIDANCE_CHARS)
+    elif isinstance(transform, AddRequiredFieldTransform):
+        data["add_required_field"]["type"] = sanitize(transform.add_required_field.type, 40)
+        data["add_required_field"]["value_hint"] = sanitize(
+            transform.add_required_field.value_hint, SUMMARY_CHARS
+        )
+    return data
+
+
+def _migration(
+    transforms: Sequence[Transform], guidance: str | None, hint: str | None
+) -> dict[str, Any]:
+    clean = sanitize(guidance, GUIDANCE_CHARS) if guidance else None
+    return {
+        "transforms": [_clean_transform(t) for t in transforms],
+        "guidance": clean or None,
+        "confidence_hint": hint,
+    }
+
+
+def _fixability(
+    wanted: Fixability, transforms: Sequence[Transform], label: str, notes: list[str]
+) -> Fixability:
+    if wanted == "auto" and not all(_deterministic(t) for t in transforms):
+        notes.append(f"{label}: fixability clamped to assisted (a transform is not deterministic)")
+        return "assisted"
+    return wanted
+
+
+def _label(text: str) -> str:
+    return sanitize(text, _NOTE_ID_CHARS)
+
+
+_PATH_PARAM = re.compile(r"\{([^{}]+)\}")
+
+
+def _fact_problems(change: Change, manifest: Manifest) -> list[str]:
+    """Facts a model may write into deterministic transforms, checked against the
+    manifest: a version bump is this release's, an operation move starts at this change's
+    operation and maps only path parameters. Anything else is a guess (spec anti-goal)."""
+    problems: list[str] = []
+    versioning, release = manifest.provider.versioning, manifest.release
+    for transform in change.migration.transforms:
+        if isinstance(transform, BumpVersionTransform):
+            bump = transform.bump_version
+            header = versioning.header
+            if (
+                bump.header is None
+                or header is None
+                or bump.header.lower() != header.lower()
+                or bump.from_ != release.from_version
+                or bump.to != release.to_version
+            ):
+                problems.append(
+                    f"bump_version must set {header or 'the version header'} "
+                    f"from {release.from_version} to {release.to_version}"
+                )
+        elif isinstance(transform, ReplaceOperationTransform):
+            move = transform.replace_operation
+            if move.from_ != change.target.operation:
+                problems.append("replace_operation must start at the change's own operation")
+                continue
+            old = set(_PATH_PARAM.findall(move.from_ref.path))
+            new = set(_PATH_PARAM.findall(move.to_ref.path))
+            mapping = move.param_mapping
+            if not set(mapping) <= old or not set(mapping.values()) <= new:
+                problems.append("replace_operation.param_mapping must map path parameters")
+    return problems
+
+
+def _validated(
+    data: dict[str, Any],
+    manifest: Manifest,
+    label: str,
+    *,
+    kinds: KindRegistry,
+    specs: SpecPair,
+    notes: list[str],
+) -> Change | None:
+    try:
+        change = Change.model_validate(data)
+    except ValidationError as exc:
+        notes.append(f"{label}: dropped, invalid change ({exc.errors()[0]['msg']})")
+        return None
+    problems = _fact_problems(change, manifest) + change_problems(
+        change, manifest, kinds=kinds, specs=specs, known_change_ids=()
+    )
+    if problems:
+        shown = "; ".join(p.split(": ", 1)[-1] for p in problems[:2])
+        notes.append(f"{label}: dropped ({shown})")
+        return None
+    return change
+
+
+def apply_output(
+    manifest: Manifest,
+    output: WatcherOutput,
+    *,
+    kinds: KindRegistry,
+    specs: SpecPair,
+    changelog_urls: Collection[str],
+    only: Sequence[str],
+    batch_ids: Collection[str],
+) -> tuple[Manifest, list[str]]:
+    """`manifest` with every enrichment and added change that passes validation; the
+    rest are dropped with a note and the skeleton change stays (design §9)."""
+    notes: list[str] = []
+    pins = [pin.url for pin in (manifest.release.from_spec, manifest.release.to_spec) if pin]
+    allowed = set(changelog_urls) | set(pins)
+    changes = {change.id: change for change in manifest.changes}
+    done: set[str] = set()
+
+    for item in output.enrichments:
+        label = f"enrichment for {_label(item.change_id)}"
+        if item.change_id not in batch_ids or item.change_id not in changes:
+            notes.append(f"{label}: dropped, not a draft change of this batch")
+            continue
+        if item.change_id in done:
+            notes.append(f"{label}: dropped, duplicate")
+            continue
+        if not item.evidence or not set(item.evidence) <= allowed:
+            notes.append(f"{label}: dropped, evidence must be fetched changelog or spec URLs")
+            continue
+        skeleton = changes[item.change_id]
+        data = skeleton.model_dump(mode="json", by_alias=True, exclude_none=True)
+        data.update(
+            summary=sanitize(item.summary, SUMMARY_CHARS) or skeleton.summary,
+            fixability=_fixability(item.fixability, item.transforms, label, notes),
+            migration=_migration(item.transforms, item.guidance, item.confidence_hint),
+            evidence=list(dict.fromkeys(item.evidence)),
+        )
+        change = _validated(data, manifest, label, kinds=kinds, specs=specs, notes=notes)
+        if change is not None:
+            changes[item.change_id] = change
+            done.add(item.change_id)
+
+    from_operations = SpecIndex.from_document(specs.from_document).operations
+    provider, release = manifest.provider.id, manifest.release.to_version
+    for added in output.added:
+        change_id = f"{provider}/{release}/{added.slug}"
+        label = f"added change {_label(change_id)}"
+        kind = kinds.registry_kind(added.kind)
+        method, path = added.operation.split(" ", 1)
+        if kind is None:
+            reason = (
+                "oasdiff kinds come only from the spec diff"
+                if kinds.is_known(added.kind)
+                else f"unknown kind {_label(added.kind)}"
+            )
+            notes.append(f"{label}: dropped, {reason}")
+        elif kind.deprecated:
+            notes.append(f"{label}: dropped, kind {added.kind} is deprecated")
+        elif OperationRef(method=method, path=path) not in from_operations:
+            notes.append(
+                f"{label}: dropped, {_label(added.operation)} is not in the from_version spec"
+            )
+        elif only and not any(path.startswith(prefix) for prefix in only):
+            notes.append(f"{label}: dropped, {_label(added.operation)} is outside --only")
+        elif change_id in changes:
+            notes.append(f"{label}: dropped, the id is taken")
+        elif not set(added.evidence) <= set(changelog_urls):
+            notes.append(f"{label}: dropped, evidence must be fetched changelog URLs")
+        else:
+            data = {
+                "id": change_id,
+                "kind": added.kind,
+                "category": added.category,
+                "severity": added.severity,
+                "target": {
+                    "type": "operation",
+                    "operation": added.operation,
+                    "location": added.location,
+                    "pointer": added.pointer,
+                },
+                "fixability": _fixability(added.fixability, added.transforms, label, notes),
+                "summary": sanitize(added.summary, SUMMARY_CHARS),
+                "migration": _migration(added.transforms, added.guidance, "low"),
+                "evidence": list(dict.fromkeys(added.evidence)),
+            }
+            change = _validated(data, manifest, label, kinds=kinds, specs=specs, notes=notes)
+            if change is not None:
+                changes[change_id] = change
+
+    updated = Manifest.model_validate(
+        {
+            **manifest.model_dump(mode="json", by_alias=True, exclude_none=True),
+            "changes": [
+                c.model_dump(mode="json", by_alias=True, exclude_none=True)
+                for c in changes.values()
+            ],
+        }
+    )
+    return updated, notes
+
+
+def build_prompt(
+    batch: Sequence[Change],
+    changelogs: Mapping[str, str],
+    evidence_urls: Sequence[str],
+    kinds: KindRegistry,
+    *,
+    allow_added: bool,
+) -> str:
+    """The prompt for one batch: draft changes, the registry kinds, the URLs the model
+    may cite, and every changelog page, provider text inside `<provider-data>`."""
+    changes = "\n".join(
+        f"- change_id: {c.id}\n  kind: {c.kind}\n  operation: {c.target.operation}\n"
+        f"  location: {c.target.location}\n  pointer: {c.target.pointer or '(whole operation)'}\n"
+        f"  diff: {c.summary}"
+        for c in batch
+    )
+    registry = "\n".join(
+        f"- {k.kind} (max fixability: {k.max_fixability or 'adoption only'}): {k.description}"
+        for k in kinds.registry_kinds.values()
+        if not k.deprecated and k.max_fixability is not None
+    )
+    share = CHANGELOG_CHARS // max(1, len(changelogs))
+    pages = "\n\n".join(
+        f'<provider-data source="{url}">\n{provider_data(text[:share])}\n</provider-data>'
+        for url, text in changelogs.items()
+    )
+    added = (
+        "You may also return changelog-only changes in `added` (see the instructions)."
+        if allow_added
+        else "Return no `added` changes for this batch."
+    )
+    return (
+        f"## Draft changes ({len(batch)})\n\n<provider-data>\n{provider_data(changes)}\n"
+        f"</provider-data>\n\n## Evidence URLs you may cite\n\n"
+        + "\n".join(f"- {u}" for u in evidence_urls)
+        + f"\n\n## Registry kinds (for added changes)\n\n{registry}\n\n## {added}\n\n"
+        f"## Changelog\n\n{pages or '(no changelog page could be fetched)'}\n"
+    )
+
+
+class LLMWatcher:
+    """Enriches a draft skeleton within facts it can verify (design §9)."""
+
+    def __init__(self, *, model: ModelSpec, budget: RunBudget, kinds: KindRegistry) -> None:
+        self._budget = budget
+        self._kinds = kinds
+        self._agent = make_agent(
+            role="watcher",
+            model=model,
+            output_type=WatcherOutput,
+            deps_type=WatcherDeps,
+            instructions=load_prompt("watcher"),
+            tools=[Tool(operation_schema, takes_ctx=True)],
+        )
+
+    async def enrich(
+        self,
+        manifest: Manifest,
+        *,
+        specs: SpecPair,
+        changelogs: Mapping[str, str],
+        only: Sequence[str],
+    ) -> tuple[Manifest, list[str]]:
+        """The first `MAX_ENRICHED` changes in batches of `BATCH_SIZE`; a failed batch
+        keeps its skeleton changes, an exhausted budget stops the run."""
+        notes: list[str] = []
+        todo = manifest.changes[:MAX_ENRICHED]
+        left_out = len(manifest.changes) - len(todo)
+        pins = [p.url for p in (manifest.release.from_spec, manifest.release.to_spec) if p]
+        evidence_urls = [*changelogs, *pins]
+        batches = [todo[i : i + BATCH_SIZE] for i in range(0, len(todo), BATCH_SIZE)]
+        for number, batch in enumerate(batches, start=1):
+            first = number == 1
+            prompt = build_prompt(batch, changelogs, evidence_urls, self._kinds, allow_added=first)
+            try:
+                output = await run_structured(
+                    self._agent,
+                    prompt,
+                    deps=WatcherDeps(specs),
+                    budget=self._budget,
+                    request_limit=WATCHER_REQUEST_LIMIT,
+                )
+            except BudgetExceededError as exc:
+                notes.append(f"batch {number}: stopped, {exc}; the rest stays as drafted")
+                break
+            except AgentError as exc:
+                _log.warning("watcher.batch_failed", batch=number, error=type(exc).__name__)
+                notes.append(f"batch {number}: the model failed ({exc}); kept as drafted")
+                continue
+            if not first and output.added:
+                notes.append(f"batch {number}: ignored {len(output.added)} added changes")
+                output = output.model_copy(update={"added": []})
+            manifest, batch_notes = apply_output(
+                manifest,
+                output,
+                kinds=self._kinds,
+                specs=specs,
+                changelog_urls=list(changelogs),
+                only=only,
+                batch_ids={c.id for c in batch},
+            )
+            notes += batch_notes
+        if left_out:
+            notes.append(f"{left_out} changes were not enriched (limit {MAX_ENRICHED})")
+        return manifest, notes

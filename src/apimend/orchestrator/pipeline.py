@@ -50,8 +50,12 @@ from apimend.orchestrator.interface import (
 )
 from apimend.orchestrator.repair import feedback_from
 from apimend.orchestrator.stages import Stages, build_stages
-from apimend.registry.schema import Manifest
-from apimend.registry.validation import missing_operation_targets, missing_to_version_targets
+from apimend.registry.schema import Change, Manifest
+from apimend.registry.validation import (
+    missing_operation_targets,
+    missing_to_version_targets,
+    removed_targets,
+)
 from apimend.tools import sandbox
 from apimend.tools.checks import find_python
 from apimend.tools.contract_check import check_spec
@@ -310,15 +314,39 @@ def _preflight(manifest: Manifest, spec: SpecIndex) -> None:
         raise ToolError("the OpenAPI spec has no absolute server URL; cannot resolve call sites")
 
 
-def check_fix_inputs(manifest: Manifest, from_spec: SpecIndex, to_spec: Mapping[str, Any]) -> None:
-    """Everything a fix run can check up front, so it never fails after the tests ran."""
+def check_fix_inputs(
+    manifest: Manifest, from_spec: SpecIndex, to_spec: Mapping[str, Any]
+) -> Manifest:
+    """Everything a fix run can check up front, so it never fails after the tests ran.
+    Returns the manifest to run: a change whose operation is gone from to_version runs as
+    `report_only` (reported, never edited), since no code edit migrates a removal."""
     _preflight(manifest, from_spec)
-    missing = missing_to_version_targets(manifest, SpecIndex.from_document(to_spec).operations)
+    operations = SpecIndex.from_document(to_spec).operations
+    missing = missing_to_version_targets(manifest, operations)
     if missing:
         raise ManifestError(
             "manifest targets are missing from the to_version spec: " + "; ".join(missing)
         )
     check_spec(to_spec)
+    removed = removed_targets(manifest, operations)
+    if not removed:
+        return manifest
+    changes = [
+        _removal(change, manifest.release.to_version) if change.id in removed else change
+        for change in manifest.changes
+    ]
+    return manifest.model_copy(update={"changes": changes})
+
+
+def _removal(change: Change, to_version: str) -> Change:
+    guidance = (
+        f"{change.target.operation} is not in the {to_version} spec: the operation was "
+        "removed. Move these calls to its replacement by hand; apimend does not edit them."
+    )
+    data = change.model_dump(mode="json", by_alias=True, exclude_none=True)
+    data["fixability"] = "report_only"
+    data["migration"] = {**data["migration"], "transforms": [{"manual": {"guidance": guidance}}]}
+    return Change.model_validate(data)
 
 
 def commit_message(manifest: Manifest, patch: Patch) -> str:
@@ -368,7 +396,7 @@ async def fix(
     The repo's tests get an allowlisted environment plus `test_env`. Without `stages`
     the run is fully deterministic.
     """
-    check_fix_inputs(manifest, from_spec, to_spec)
+    manifest = check_fix_inputs(manifest, from_spec, to_spec)
     interpreter = find_python(repo, python)
     branch_name = branch or f"apimend/{manifest.release.id}"
     await sandbox.check_new_branch(repo, branch_name)

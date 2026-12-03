@@ -233,3 +233,27 @@ def test_check_fix_inputs_rejects_replace_operation_target_missing_from_to_spec(
 
     with pytest.raises(ManifestError, match=r"GET /v2/charges/\{charge_id\}"):
         check_fix_inputs(manifest, from_spec, to_spec)
+
+
+def test_check_fix_inputs_reports_a_removed_target() -> None:
+    """An operation gone from to_version is a change only a human can handle: it runs
+    as report_only instead of refusing the whole manifest."""
+    manifest = load_manifest(MANIFEST)
+    from_spec = load_spec(ROOT / "tests/fixtures/acmepay/openapi-2026-05-01.json")
+    to_spec = load_spec_document(ROOT / "tests/fixtures/acmepay/openapi-2026-11-01.json")
+    del to_spec["paths"]["/v1/charges"]["post"]
+
+    checked = check_fix_inputs(manifest, from_spec, to_spec)
+
+    (change,) = checked.changes
+    assert change.fixability == "report_only"
+    assert [type(t).__name__ for t in change.migration.transforms] == ["ManualTransform"]
+    assert "POST /v1/charges" in change.migration.transforms[0].manual.guidance  # type: ignore[union-attr]
+
+
+def test_check_fix_inputs_keeps_present_targets() -> None:
+    manifest = load_manifest(MANIFEST)
+    from_spec = load_spec(ROOT / "tests/fixtures/acmepay/openapi-2026-05-01.json")
+    to_spec = load_spec_document(ROOT / "tests/fixtures/acmepay/openapi-2026-11-01.json")
+
+    assert check_fix_inputs(manifest, from_spec, to_spec) == manifest

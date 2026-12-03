@@ -18,6 +18,7 @@ from apimend.registry.schema import (
     Change,
     Manifest,
     RenameFieldTransform,
+    ReplaceOperation,
     ReplaceOperationTransform,
 )
 from apimend.tools.openapi_spec import SpecIndex, normalize_pointer, request_fields
@@ -39,20 +40,31 @@ def _missing_from(change: Change, operations: Collection[OperationRef]) -> list[
     return [f"{change.id}: {change.target.ref} not in spec"]
 
 
-def _missing_to(change: Change, operations: Collection[OperationRef]) -> list[str]:
-    replacements = [
+def _replacements(change: Change) -> list[ReplaceOperation]:
+    return [
         t.replace_operation
         for t in change.migration.transforms
         if isinstance(t, ReplaceOperationTransform)
     ]
-    moved = any(r.from_ref == change.target.ref for r in replacements)
-    missing: list[str] = []
-    if change.target.ref not in operations and not moved:
-        missing.append(f"{change.id}: {change.target.ref} not in spec")
-    missing += [
-        f"{change.id}: {r.to_ref} not in spec" for r in replacements if r.to_ref not in operations
+
+
+def _missing_to(change: Change, operations: Collection[OperationRef]) -> list[str]:
+    return [
+        f"{change.id}: {r.to_ref} not in spec"
+        for r in _replacements(change)
+        if r.to_ref not in operations
     ]
-    return missing
+
+
+def removed_targets(manifest: Manifest, operations: Collection[OperationRef]) -> set[str]:
+    """Ids of changes whose own operation is gone from to_version and not moved by a
+    `replace_operation`: a removal, which no code edit can migrate."""
+    return {
+        change.id
+        for change in manifest.changes
+        if change.target.ref not in operations
+        and not any(r.from_ref == change.target.ref for r in _replacements(change))
+    }
 
 
 def missing_operation_targets(
@@ -65,9 +77,8 @@ def missing_operation_targets(
 def missing_to_version_targets(
     manifest: Manifest, operations: Collection[OperationRef]
 ) -> list[str]:
-    """Like `missing_operation_targets`, for the to_version spec's `operations`: a change
-    whose `replace_operation` moves its target away may lose it, but every replacement
-    operation must exist."""
+    """One message per `replace_operation` whose replacement is not among the to_version
+    spec's `operations`. A change's own target may be gone (see `removed_targets`)."""
     return [line for change in manifest.changes for line in _missing_to(change, operations)]
 
 

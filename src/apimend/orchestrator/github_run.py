@@ -73,7 +73,7 @@ async def run_github(
     stages: Stages | None = None,
     use_llm: bool = False,
 ) -> RunResult:
-    check_fix_inputs(manifest, from_spec, to_spec)
+    manifest = check_fix_inputs(manifest, from_spec, to_spec)
     check_repo_name(target.repo)
     release = manifest.release.id
     if config.providers and manifest.provider.id not in config.providers:

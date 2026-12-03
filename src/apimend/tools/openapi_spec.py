@@ -206,6 +206,11 @@ def _resolve(node: object, document: Mapping[str, Any], seen: frozenset[str]) ->
     return node
 
 
+def resolve_ref(node: object, document: Mapping[str, Any]) -> object:
+    """Follow local `$ref`s in `node`; a cycle or an external/unresolved ref gives None."""
+    return _resolve(node, document, frozenset())
+
+
 def _body_fields(
     schema: object,
     document: Mapping[str, Any],

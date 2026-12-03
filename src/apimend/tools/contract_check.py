@@ -119,7 +119,7 @@ def _to_openapi(request: RecordedRequest) -> _OpenAPIRequest:
     )
 
 
-def _message(error: BaseException) -> str:
+def error_message(error: BaseException) -> str:
     """The most specific text along the error's cause chain (jsonschema messages),
     prefixed with the parameter it concerns, e.g. `query parameter limit: ...`."""
     prefix = ""
@@ -414,7 +414,7 @@ def validate_requests(
         for error in openapi.unmarshal_request(_to_openapi(request)).errors:
             violations.append(
                 ContractViolation(
-                    method=method, path=path, operation=operation, message=_message(error)
+                    method=method, path=path, operation=operation, message=error_message(error)
                 )
             )
     return ContractResult(

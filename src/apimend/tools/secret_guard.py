@@ -463,17 +463,8 @@ class _SecretReferences:
         self.names = Counter(self.sequence)
         # Each read with where its value goes, so swapping two reads is a change.
         self.flows = Counter(f"{name} -> {flow}" for _, _, name, flow in self._found)
-        # Only compared when an access can't be named: then any change to a string,
-        # attribute name or identifier counts.
-        surface: list[str] = []
-        for node in ast.walk(tree):
-            if isinstance(node, ast.Constant) and isinstance(node.value, str | bytes):
-                surface.append(repr(node.value))
-            elif isinstance(node, ast.Attribute):
-                surface.append("." + node.attr)
-            elif isinstance(node, ast.Name):
-                surface.append(node.id)
-        self.strings = Counter(surface)
+        # Only compared when an access can't be named: then any change to the code counts.
+        self.dump = ast.dump(tree, include_attributes=False)
 
     def _aliases(self, tree: ast.Module, assigned: list[tuple[str, ast.expr]]) -> None:
         for node in ast.walk(tree):
@@ -637,8 +628,8 @@ def find_python_violations(
 
     Fails closed: a read whose value now goes elsewhere (another keyword, dict key or
     variable) or that changes place with another read counts as a change, and when
-    either side has an access whose name can't be resolved, any change to a string,
-    attribute name or identifier in the file counts too."""
+    either side has an access whose name can't be resolved, any change to the file's
+    code counts too."""
     try:
         old = _SecretReferences(ast.parse(before)) if before is not None else None
         new = _SecretReferences(ast.parse(after)) if after is not None else None
@@ -665,11 +656,9 @@ def find_python_violations(
     if old and new and old.sequence != new.sequence:
         return violation("secret references changed order: " + ", ".join(new.sequence))
     dynamic = {_NON_LITERAL, _NON_LITERAL_STORE} & (old_names.keys() | new_names.keys())
-    old_strings = old.strings if old else Counter[str]()
-    new_strings = new.strings if new else Counter[str]()
-    if dynamic and old_strings != new_strings:
+    if dynamic and (old.dump if old else None) != (new.dump if new else None):
         return violation(
-            "the file reads secrets by computed names and its strings or names changed; "
+            "the file reads secrets by computed names and its code changed; "
             "a human must check which secret is read"
         )
     return []

@@ -523,3 +523,10 @@ def test_ast_guard_dynamic_file_fails_closed_on_renamed_attribute() -> None:
     after = "import os\nenv = os.environ\nk = cfg.test_key\n"
 
     assert len(find_python_violations("app.py", before, after)) == 1
+
+
+def test_ast_guard_dynamic_file_fails_closed_on_any_ast_change() -> None:
+    before = "import os\ndef k(p, n=1):\n    return os.environ[p * n]\nk('A_', n=1)\n"
+    after = before.replace("n=1)\n", "n=2)\n")
+
+    assert len(find_python_violations("app.py", before, after)) == 1

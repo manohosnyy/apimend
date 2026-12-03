@@ -29,7 +29,14 @@ from apimend.agents.base import (
 from apimend.agents.repo_tools import READ_TOOLS, repo_data, sanitize
 from apimend.errors import AgentError, BudgetExceededError
 from apimend.log import get_logger
-from apimend.models import CallSite, ChangeEvent, ImpactReport, OperationRef, RunState
+from apimend.models import (
+    CallSite,
+    ChangeEvent,
+    ImpactReport,
+    OperationRef,
+    RunState,
+    WebhookRef,
+)
 from apimend.tools.code_search import (
     HttpCall,
     SdkCall,
@@ -40,6 +47,7 @@ from apimend.tools.code_search import (
 from apimend.tools.http_resolver import ResolvedCall, resolve_call
 from apimend.tools.openapi_spec import SpecIndex
 from apimend.tools.repo_files import Mention, RepoFiles
+from apimend.tools.webhook_resolver import WebhookHandler, find_webhook_handlers
 
 _log = get_logger("apimend.agents.analyst")
 
@@ -49,8 +57,11 @@ class StaticAnalyst:
         self._spec = spec
         self._calls: dict[Path, tuple[list[HttpCall], list[ResolvedCall]]] = {}
         self._sdk: dict[tuple[Path, tuple[str, ...]], list[SdkCall]] = {}
+        self._webhooks: dict[tuple[Path, str], tuple[list[WebhookHandler], list[str]]] = {}
 
     async def analyze(self, event: ChangeEvent, state: RunState) -> ImpactReport:
+        if isinstance(event.operation, WebhookRef):
+            return await self._analyze_webhook(event, event.operation, state.source_dir)
         resolved = await self._resolved_calls(state.source_dir)
         sites = [
             CallSite(
@@ -80,6 +91,29 @@ class StaticAnalyst:
         )
         sites.sort(key=lambda s: (s.file, s.line, s.column))
         return ImpactReport(change_id=event.change_id, call_sites=sites)
+
+    async def _analyze_webhook(
+        self, event: ChangeEvent, webhook: WebhookRef, root: Path
+    ) -> ImpactReport:
+        key = (root, webhook.event)
+        if key not in self._webhooks:
+            self._webhooks[key] = await asyncio.to_thread(
+                find_webhook_handlers, root, webhook.event
+            )
+        handlers, notes = self._webhooks[key]
+        sites = [
+            CallSite(
+                file=h.file,
+                line=h.line,
+                column=h.column,
+                client=h.client,
+                operation=event.operation,
+                confidence=1.0,
+                found_by="static",
+            )
+            for h in handlers
+        ]
+        return ImpactReport(change_id=event.change_id, call_sites=sites, notes=list(notes))
 
     async def _resolved_calls(self, repo: Path) -> list[ResolvedCall]:
         return (await self._scan(repo))[1]
@@ -262,6 +296,8 @@ class LLMAnalyst:
 
     async def analyze(self, event: ChangeEvent, state: RunState) -> ImpactReport:
         static = await self._static.analyze(event, state)
+        if isinstance(event.operation, WebhookRef):
+            return static  # decision 8: webhook handlers never reach a model
         root = state.source_dir
         files = self._files.setdefault(root, RepoFiles(root))
         unresolved = await self._static.unresolved_calls(root)

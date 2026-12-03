@@ -9,6 +9,7 @@ from apimend.agents.watcher import StaticWatcher
 from apimend.models import (
     AddRequiredFieldSpec,
     BumpVersionSpec,
+    ChangeEvent,
     ManualSpec,
     OperationRef,
     RenameFieldSpec,
@@ -193,3 +194,53 @@ def test_static_watcher_maps_a_webhook_change(tmp_path: Path) -> None:
             to_pointer="/payment_method",
         )
     ]
+
+
+WEBHOOK_APP = (
+    "def on_succeeded(event):\n"
+    '    charge = event["data"]["object"]\n'
+    '    return charge["source"]\n'
+    "\n\n"
+    'TABLE = {"charge.succeeded": on_succeeded}\n'
+)
+
+
+def webhook_event(**update: object) -> ChangeEvent:
+    from apimend.models import PayloadShapeChangeSpec, WebhookRef
+
+    event = ChangeEvent(
+        change_id="acmepay/2026-11-01/webhook-charge-source-renamed",
+        provider="acmepay",
+        release="acmepay-2026-11-01",
+        from_version="2026-05-01",
+        to_version="2026-11-01",
+        kind="webhook-payload-changed",
+        category="breaking",
+        severity="error",
+        operation=WebhookRef(event="charge.succeeded"),
+        location="payload",
+        pointer="/data/object/source",
+        fixability="auto",
+        provenance="community",
+        summary="s",
+        transforms=[
+            PayloadShapeChangeSpec(
+                transform="payload_shape_change",
+                pointer="/data/object",
+                from_pointer="/source",
+                to_pointer="/payment_method",
+            )
+        ],
+    )
+    return event.model_copy(update=update)
+
+
+def test_static_analyst_finds_webhook_handlers(tmp_path: Path) -> None:
+    (tmp_path / "hooks.py").write_text(WEBHOOK_APP, encoding="utf-8")
+    event = webhook_event(sdk_symbols=["acmepay.Charge.create"])
+
+    report = asyncio.run(StaticAnalyst(load_spec(OLD_SPEC)).analyze(event, RunState(repo=tmp_path)))
+
+    [site] = report.call_sites
+    assert (site.file, site.line, site.client) == ("hooks.py", 1, "webhook:table")
+    assert (site.operation, site.confidence, site.found_by) == (event.operation, 1.0, "static")

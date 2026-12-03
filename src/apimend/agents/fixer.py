@@ -33,17 +33,20 @@ from apimend.models import (
     ChangeEvent,
     MigrationPlan,
     Patch,
+    PayloadShapeChangeSpec,
     RenameFieldSpec,
     RepairFeedback,
     ReplaceOperationSpec,
     RunState,
     SiteOutcome,
     SiteStatus,
+    WebhookRef,
 )
 from apimend.tools import sandbox
 from apimend.tools.code_search import HTTP_CLIENTS
 from apimend.tools.openapi_spec import operation_excerpt
 from apimend.tools.operation_transforms import apply_bump_version, apply_replace_operation
+from apimend.tools.payload_transforms import apply_payload_shape_change
 from apimend.tools.repo_files import RepoFiles
 from apimend.tools.transforms import SiteEdit, apply_rename_field
 from apimend.tools.workspace import Workspace, relocate_call
@@ -70,6 +73,8 @@ class StaticFixer:
 
     def apply(self, plan: MigrationPlan, state: RunState) -> list[SiteOutcome]:
         """Apply every transform of one plan; one outcome per site."""
+        if isinstance(plan.operation, WebhookRef):
+            return self._apply_webhook(plan, plan.operation, state)
         results: dict[Key, tuple[SiteStatus, str]] = {}
 
         def record(key: Key, status: SiteStatus, detail: str) -> None:
@@ -106,6 +111,56 @@ class StaticFixer:
                         "unresolved",
                         f"`{transform.transform}` needs an LLM edit",
                     )
+        return [
+            SiteOutcome(
+                change_id=plan.change_id,
+                file=file,
+                line=line,
+                column=column,
+                status=status,
+                detail=detail,
+            )
+            for (file, line, column), (status, detail) in sorted(results.items())
+        ]
+
+    @staticmethod
+    def _apply_webhook(
+        plan: MigrationPlan, webhook: WebhookRef, state: RunState
+    ) -> list[SiteOutcome]:
+        """Webhook plans: `payload_shape_change` per file, nothing else (decision 8)."""
+        by_file: dict[str, list[CallSite]] = defaultdict(list)
+        for site in plan.sites:
+            by_file[site.file].append(site)
+        results: dict[Key, tuple[SiteStatus, str]] = {}
+
+        def record(key: Key, status: SiteStatus, detail: str) -> None:
+            previous = results.get(key)
+            if previous is None or _PRECEDENCE[status] > _PRECEDENCE[previous[0]]:
+                results[key] = (status, detail)
+
+        for transform in plan.transforms:
+            if not isinstance(transform, PayloadShapeChangeSpec):
+                detail = f"`{transform.transform}` is not supported for webhook handlers"
+                for site in plan.sites:
+                    record((site.file, site.line, site.column), "unresolved", detail)
+                continue
+            for file, sites in sorted(by_file.items()):
+                try:
+                    edits = apply_payload_shape_change(
+                        state.source_dir,
+                        file,
+                        event=webhook.event,
+                        sites=[(s.line, s.column) for s in sites],
+                        pointer=transform.pointer,
+                        from_pointer=transform.from_pointer,
+                        to_pointer=transform.to_pointer,
+                    )
+                except ToolError as exc:
+                    for site in sites:
+                        record((file, site.line, site.column), "unresolved", str(exc))
+                    continue
+                for edit in edits:
+                    record((file, edit.line, edit.column), edit.status, edit.detail)
         return [
             SiteOutcome(
                 change_id=plan.change_id,

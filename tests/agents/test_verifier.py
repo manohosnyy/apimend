@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -181,3 +182,36 @@ def test_contract_fails_when_a_rewritten_call_site_is_never_reached(
         "no test request came from acme_shop/checkout.py:33:26" in line
         for line in [contract.summary, *contract.details]
     )
+
+
+def test_verifier_blocks_multiline_env_rename_via_ast(tmp_path: Path) -> None:
+    """The diff guard compares lines; a key renamed on the middle line of a call
+    has no env access on its changed line. The AST comparison still sees it."""
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    (repo / "app.py").write_text(
+        'import os\nKEY = os.environ.get(\n    "ACME_KEY",\n    "",\n)\n', encoding="utf-8"
+    )
+
+    async def setup() -> Patch:
+        await run_git(["init", "-q", "-b", "main"], cwd=repo)
+        await run_git(["add", "-A"], cwd=repo)
+        await run_git(
+            ["-c", "user.name=t", "-c", "user.email=t@e.com", "commit", "-q", "-m", "i"],
+            cwd=repo,
+        )
+        text = (repo / "app.py").read_text(encoding="utf-8")
+        (repo / "app.py").write_text(text.replace('"ACME_KEY"', '"ACME_KEY_V2"'), "utf-8")
+        return Patch(diff=await diff(repo), files=await changed_files(repo))
+
+    patch = asyncio.run(setup())
+    state = RunState(repo=repo, workspace=repo)
+    verifier = StaticVerifier(_new_spec(), python=Path(sys.executable))
+
+    report = asyncio.run(verifier.verify(patch, state))
+
+    assert _status(report, "secret_guard") == "failed"
+    assert _status(report, "tests") == "skipped"
+    guard = report.check("secret_guard")
+    assert guard is not None
+    assert any("ACME_KEY_V2" in d for d in guard.details)

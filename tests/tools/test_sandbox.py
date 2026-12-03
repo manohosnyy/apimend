@@ -14,6 +14,7 @@ from apimend.tools.sandbox import (
     commit_branch,
     create_worktree,
     diff,
+    file_at_head,
     run_command,
     run_git,
     worktree,
@@ -312,3 +313,12 @@ def test_commit_reads_file_names_literally_not_as_pathspec_magic(git_repo: Path)
 
     shown = asyncio.run(run_git(["show", "--name-only", "--format=", "apimend/x"], cwd=git_repo))
     assert shown.strip() == "sub/*.py"
+
+
+def test_file_at_head_returns_committed_text_and_none_for_new_file(git_repo: Path) -> None:
+    sub = git_repo / "sub"
+    (sub / "a.py").write_text("x = 2\n", encoding="utf-8")
+    (sub / "new.py").write_text("y = 1\n", encoding="utf-8")
+
+    assert asyncio.run(file_at_head(sub, "a.py")) == "x = 1\n"
+    assert asyncio.run(file_at_head(sub, "new.py")) is None

@@ -190,6 +190,18 @@ async def diff(repo_dir: Path) -> str:
     return await run_git(["diff", *_DIFF_OPTIONS], cwd=repo_dir)
 
 
+async def file_at_head(repo_dir: Path, file: str) -> str | None:
+    """`file` (relative to `repo_dir`) as committed at `HEAD`; None if it isn't there.
+
+    Read as UTF-8 with replacement: callers compare sources, they never write them."""
+    result = await run_command(
+        ["git", "--literal-pathspecs", "show", f"HEAD:./{file}"], cwd=repo_dir
+    )
+    if result.returncode != 0:
+        return None
+    return result.stdout
+
+
 async def changed_files(repo_dir: Path) -> list[str]:
     # -z: raw paths, not C-quoted (which `git add` would not understand).
     out = await run_git(["diff", "--name-only", "--relative", "-z"], cwd=repo_dir)

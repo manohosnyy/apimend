@@ -8,17 +8,23 @@ The guard reads a unified diff and rejects one that:
   unchanged `os.environ["K"]` into a new header format is fine,
 - touches secret configuration (`secret_config_touched`).
 
+The diff is compared per line, so it misses a name changed on the middle line of a
+multi-line call, through an alias (`E = os.environ`), or via `settings.X` / `config(...)`.
+`find_python_violations` closes those gaps for Python files by comparing the secret
+references of the whole file before and after, read from its AST.
+
 Violation details name files, line numbers, rules and env-var *names*; never a value.
 """
 
 from __future__ import annotations
 
+import ast
 import re
 from collections import Counter
 from dataclasses import dataclass, field
 from fnmatch import fnmatchcase
 from pathlib import PurePosixPath
-from typing import Literal
+from typing import Literal, cast
 
 from pydantic import BaseModel, ConfigDict
 
@@ -341,3 +347,167 @@ def ensure_safe(diff: str) -> None:
             "diff touches secrets: "
             + "; ".join(f"{v.file}: {v.rule}: {v.detail}" for v in violations)
         )
+
+
+# --- Python files, compared on their ASTs ---------------------------------------------
+
+_SECRET_STORES = re.compile(r"(?i)^(settings|config|conf|secrets|vault|env)$")
+_SECRET_NAME = re.compile(r"(?i)(api_?key|secret|password|passwd|token|credential|private_?key)")
+_ENV_OBJECTS = frozenset({"environ", "environb"})
+_ENV_GETTERS = frozenset({"getenv", "getenvb"})
+_ENV_OBJECT_METHODS = frozenset({"get", "setdefault", "pop"})
+
+
+def _last_name(node: ast.expr) -> str | None:
+    if isinstance(node, ast.Name):
+        return node.id
+    if isinstance(node, ast.Attribute):
+        return node.attr
+    return None
+
+
+def _string(node: ast.expr | None) -> str | None:
+    if isinstance(node, ast.Constant) and isinstance(node.value, str):
+        return node.value
+    return None
+
+
+class _SecretReferences:
+    """Secret references in one module: environment accesses (by name, or
+    `_NON_LITERAL`) and secret-named keys read from a settings-like store."""
+
+    def __init__(self, tree: ast.Module) -> None:
+        self.names: Counter[str] = Counter()
+        self._os = {"os"}
+        self._env_objects = set(_ENV_OBJECTS)
+        self._env_getters = set(_ENV_GETTERS)
+        self._consumed: set[int] = set()
+        self._aliases(tree)
+        self._collect(tree)
+
+    def _aliases(self, tree: ast.Module) -> None:
+        # Repeat until stable, so `E = os.environ; get = E.get` resolves in any order.
+        changed = True
+        while changed:
+            changed = False
+            for node in ast.walk(tree):
+                if isinstance(node, ast.Import):
+                    for alias in node.names:
+                        if alias.name == "os" and alias.asname and alias.asname not in self._os:
+                            self._os.add(alias.asname)
+                            changed = True
+                elif isinstance(node, ast.ImportFrom) and node.module == "os":
+                    for alias in node.names:
+                        bound = alias.asname or alias.name
+                        if alias.name in _ENV_OBJECTS and bound not in self._env_objects:
+                            self._env_objects.add(bound)
+                            changed = True
+                        elif alias.name in _ENV_GETTERS and bound not in self._env_getters:
+                            self._env_getters.add(bound)
+                            changed = True
+                elif isinstance(node, ast.Assign | ast.AnnAssign):
+                    targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+                    if node.value is None:
+                        continue
+                    for target in targets:
+                        if not isinstance(target, ast.Name):
+                            continue
+                        if self._is_env_object(node.value):
+                            pool = self._env_objects
+                        elif self._is_env_getter(node.value):
+                            pool = self._env_getters
+                        else:
+                            continue
+                        if target.id not in pool:
+                            pool.add(target.id)
+                            changed = True
+
+    def _is_env_object(self, node: ast.expr) -> bool:
+        if isinstance(node, ast.Name):
+            return node.id in self._env_objects
+        return (
+            isinstance(node, ast.Attribute)
+            and node.attr in _ENV_OBJECTS
+            and isinstance(node.value, ast.Name)
+            and node.value.id in self._os
+        )
+
+    def _is_env_getter(self, node: ast.expr) -> bool:
+        if isinstance(node, ast.Name):
+            return node.id in self._env_getters
+        if not isinstance(node, ast.Attribute):
+            return False
+        if node.attr in _ENV_GETTERS and isinstance(node.value, ast.Name):
+            return node.value.id in self._os
+        return node.attr in _ENV_OBJECT_METHODS and self._is_env_object(node.value)
+
+    def _env(self, key: ast.expr | None) -> None:
+        literal = _string(key)
+        self.names[literal if literal is not None else _NON_LITERAL] += 1
+
+    def _store(self, base: ast.expr, key: str | None, form: str) -> None:
+        store = _last_name(base)
+        if store and key and _SECRET_STORES.match(store) and _SECRET_NAME.search(key):
+            self.names[form.format(store=store, key=key)] += 1
+
+    def _collect(self, tree: ast.Module) -> None:
+        nodes = list(ast.walk(tree))
+        for node in nodes:
+            if isinstance(node, ast.Subscript) and self._is_env_object(node.value):
+                self._consumed.add(id(node.value))
+                self._env(node.slice)
+            elif isinstance(node, ast.Call) and self._is_env_getter(node.func):
+                self._consumed.add(id(node.func))
+                if isinstance(node.func, ast.Attribute):
+                    self._consumed.add(id(node.func.value))
+                self._env(node.args[0] if node.args else None)
+            elif isinstance(node, ast.Subscript):
+                self._store(node.value, _string(node.slice), "{store}[{key}]")
+            elif isinstance(node, ast.Attribute):
+                self._store(node.value, node.attr, "{store}.{key}")
+            if isinstance(node, ast.Call) and node.args:
+                key = _string(node.args[0])
+                if isinstance(node.func, ast.Attribute):
+                    self._store(node.func.value, key, "{store}(" + "{key})")
+                self._store(node.func, key, "{store}(" + "{key})")
+        # Any other use of the environment object (`dict(os.environ)`, `E = os.environ`)
+        # is an access whose names can't be known.
+        for node in nodes:
+            if (
+                isinstance(node, ast.Name | ast.Attribute)
+                and id(node) not in self._consumed
+                and self._is_env_object(node)
+            ):
+                self.names[_NON_LITERAL] += 1
+
+
+def _python_references(source: str) -> Counter[str]:
+    return _SecretReferences(ast.parse(source)).names
+
+
+def find_python_violations(
+    file: str, before: str | None, after: str | None
+) -> list[SecretViolation]:
+    """Compare the secret references of a whole Python file before and after a change.
+    `None` stands for a file that doesn't exist on that side."""
+    try:
+        old = _python_references(before) if before is not None else Counter[str]()
+        new = _python_references(after) if after is not None else Counter[str]()
+    except (SyntaxError, ValueError) as exc:
+        detail = cast(str, getattr(exc, "msg", None) or "cannot parse the file")
+        return [
+            SecretViolation(
+                file=file, rule="uninspectable_change", detail=f"not valid Python: {detail}"
+            )
+        ]
+    if old == new:
+        return []
+    gone = ", ".join(sorted((old - new).elements())) or "none"
+    added = ", ".join(sorted((new - old).elements())) or "none"
+    return [
+        SecretViolation(
+            file=file,
+            rule="secret_reference_changed",
+            detail=f"secret references removed: {gone}; added: {added}",
+        )
+    ]

@@ -1,0 +1,281 @@
+from __future__ import annotations
+
+import asyncio
+from decimal import Decimal
+
+import pytest
+from pydantic import BaseModel
+from pydantic_ai import Agent, ModelHTTPError, Tool
+from pydantic_ai.messages import ModelMessage, ModelResponse, TextPart, ToolCallPart
+from pydantic_ai.models.function import AgentInfo, FunctionModel
+from pydantic_ai.models.test import TestModel
+from pydantic_ai.usage import RunUsage
+from structlog.testing import capture_logs
+
+from apimend.agents.base import (
+    OUTPUT_RETRIES,
+    RunBudget,
+    build_model,
+    make_agent,
+    resolve_model,
+    run_structured,
+)
+from apimend.config import ApimendConfig
+from apimend.errors import AgentError, BudgetExceededError, ConfigError
+
+
+class Answer(BaseModel):
+    value: int
+
+
+def _output(info: AgentInfo, args: dict[str, object]) -> ModelResponse:
+    return ModelResponse(parts=[ToolCallPart(info.output_tools[0].name, args)])
+
+
+def _config(**models: str) -> ApimendConfig:
+    return ApimendConfig.model_validate({"models": models})
+
+
+def test_resolve_model_precedence() -> None:
+    both = _config(default="openai:a", analyst="anthropic:b")
+    assert resolve_model("analyst", both, override="openai:c") == "openai:c"
+    assert resolve_model("analyst", both) == "anthropic:b"
+    assert resolve_model("fixer", both) == "openai:a"
+    assert resolve_model("analyst", ApimendConfig()) is None
+
+
+def test_resolve_model_rejects_malformed_override() -> None:
+    with pytest.raises(ConfigError, match="provider:model"):
+        resolve_model("analyst", ApimendConfig(), override="gpt-5")
+
+
+def test_build_model_passes_models_through() -> None:
+    model = TestModel()
+    assert build_model(model) is model
+
+
+def test_build_model_unknown_provider_is_a_config_error() -> None:
+    with pytest.raises(ConfigError, match="nope:x"):
+        build_model("nope:x")
+
+
+@pytest.mark.parametrize(
+    ("model", "env"),
+    [
+        ("openai:gpt-5.2", "OPENAI_API_KEY"),
+        ("anthropic:claude-x", "ANTHROPIC_API_KEY"),
+        ("google:gemini-flash", "GOOGLE_API_KEY"),
+        ("groq:openai/gpt-oss-120b", "GROQ_API_KEY"),
+    ],
+)
+def test_build_model_without_api_key_is_a_config_error(
+    monkeypatch: pytest.MonkeyPatch, model: str, env: str
+) -> None:
+    """Every provider extra apimend ships is installed in dev and names its key."""
+    for name in (
+        "OPENAI_API_KEY",
+        "ANTHROPIC_API_KEY",
+        "GOOGLE_API_KEY",
+        "GEMINI_API_KEY",
+        "GROQ_API_KEY",
+    ):
+        monkeypatch.delenv(name, raising=False)
+    with pytest.raises(ConfigError, match=env):
+        build_model(model)
+
+
+def test_make_agent_sets_name_and_retries() -> None:
+    calls = 0
+
+    def invalid(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        nonlocal calls
+        calls += 1
+        return _output(info, {"value": "not a number"})
+
+    agent = make_agent(
+        role="analyst",
+        model=FunctionModel(invalid),
+        output_type=Answer,
+        deps_type=type(None),
+        instructions="answer",
+    )
+    assert agent.name == "apimend-analyst"
+    with pytest.raises(AgentError):
+        asyncio.run(run_structured(agent, "q", deps=None, budget=RunBudget(1)))
+    assert calls == 1 + OUTPUT_RETRIES
+
+
+def test_run_structured_returns_output_and_records_usage() -> None:
+    def answer(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        return _output(info, {"value": 7})
+
+    agent = make_agent(
+        role="analyst",
+        model=FunctionModel(answer),
+        output_type=Answer,
+        deps_type=type(None),
+        instructions="answer",
+    )
+    budget = RunBudget(1)
+    assert asyncio.run(run_structured(agent, "q", deps=None, budget=budget)) == Answer(value=7)
+    assert budget.unpriced_runs == 1  # FunctionModel reports no cost
+
+
+def test_budget_records_known_cost() -> None:
+    budget = RunBudget(Decimal("1.00"))
+    usage = RunUsage(requests=1)
+    usage.cost = Decimal("0.75")
+    budget.record(usage)
+    assert budget.spent == Decimal("0.75")
+    assert budget.remaining() == Decimal("0.25")
+    assert budget.limits(5).cost_limit == Decimal("0.25")
+
+
+def test_budget_counts_unpriced_runs() -> None:
+    budget = RunBudget(1)
+    with capture_logs() as logs:
+        budget.record(RunUsage(requests=2))
+        budget.record(RunUsage(requests=1))
+        budget.record(RunUsage())  # no requests: nothing to price
+    assert budget.unpriced_runs == 2
+    assert budget.spent == 0
+    assert [e["event"] for e in logs].count("budget.cost_unknown") == 1
+
+
+def test_budget_exhausted_before_run_raises() -> None:
+    calls = 0
+
+    def answer(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        nonlocal calls
+        calls += 1
+        return _output(info, {"value": 1})
+
+    agent = make_agent(
+        role="analyst",
+        model=FunctionModel(answer),
+        output_type=Answer,
+        deps_type=type(None),
+        instructions="answer",
+    )
+    with pytest.raises(BudgetExceededError):
+        asyncio.run(run_structured(agent, "q", deps=None, budget=RunBudget(0)))
+    assert calls == 0
+
+
+def test_request_limit_is_an_agent_error() -> None:
+    def ping() -> str:
+        """Ping."""
+        return "pong"
+
+    def loop(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        return ModelResponse(parts=[ToolCallPart("ping", {})])
+
+    agent = make_agent(
+        role="analyst",
+        model=FunctionModel(loop),
+        output_type=Answer,
+        deps_type=type(None),
+        instructions="answer",
+        tools=[Tool(ping, takes_ctx=False)],
+    )
+    with pytest.raises(AgentError, match="request limit"):
+        asyncio.run(run_structured(agent, "q", deps=None, budget=RunBudget(1), request_limit=3))
+
+
+def test_model_http_error_message_has_no_body() -> None:
+    def fail(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        raise ModelHTTPError(status_code=500, model_name="m", body="sk-live-secret")
+
+    agent = make_agent(
+        role="analyst",
+        model=FunctionModel(fail),
+        output_type=Answer,
+        deps_type=type(None),
+        instructions="answer",
+    )
+    with capture_logs() as logs, pytest.raises(AgentError) as info:
+        asyncio.run(run_structured(agent, "q", deps=None, budget=RunBudget(1)))
+    assert "500" in str(info.value)
+    assert "sk-live-secret" not in str(info.value)
+    assert "sk-live-secret" not in repr(logs)
+
+
+def test_plain_text_answer_is_retried_not_accepted() -> None:
+    def text(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        return ModelResponse(parts=[TextPart("value is 3")])
+
+    agent = make_agent(
+        role="analyst",
+        model=FunctionModel(text),
+        output_type=Answer,
+        deps_type=type(None),
+        instructions="answer",
+    )
+    with pytest.raises(AgentError):
+        asyncio.run(run_structured(agent, "q", deps=None, budget=RunBudget(1)))
+
+
+def _parse_failed(text: str = "I think it is five") -> ModelHTTPError:
+    """Groq's 400 when a model answers in prose instead of calling the output tool."""
+    return ModelHTTPError(
+        status_code=400,
+        model_name="m",
+        body={
+            "error": {
+                "message": "Parsing failed. The model generated output that could not be parsed.",
+                "type": "invalid_request_error",
+                "code": "output_parse_failed",
+                "failed_generation": text,
+            }
+        },
+    )
+
+
+def _failing_first(errors: list[ModelHTTPError]) -> tuple[FunctionModel, list[int]]:
+    """Raises `errors` in order, then answers; also counts requests."""
+    pending = list(errors)
+    calls = [0]
+
+    def script(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        calls[0] += 1
+        if pending:
+            raise pending.pop(0)
+        return _output(info, {"value": 5})
+
+    return FunctionModel(script), calls
+
+
+def _agent_for(model: FunctionModel) -> Agent[None, Answer]:
+    return make_agent(
+        role="analyst", model=model, output_type=Answer, deps_type=type(None), instructions="a"
+    )
+
+
+def test_output_parse_failure_is_retried_as_invalid_output() -> None:
+    model, calls = _failing_first([_parse_failed()])
+
+    result = asyncio.run(run_structured(_agent_for(model), "q", deps=None, budget=RunBudget(1)))
+
+    assert result == Answer(value=5)
+    assert calls[0] == 2
+
+
+def test_repeated_output_parse_failures_use_up_output_retries() -> None:
+    model, calls = _failing_first([_parse_failed()] * 10)
+
+    with pytest.raises(AgentError, match="no valid structured output"):
+        asyncio.run(run_structured(_agent_for(model), "q", deps=None, budget=RunBudget(1)))
+    assert calls[0] == 1 + OUTPUT_RETRIES
+
+
+def test_other_bad_requests_are_not_retried() -> None:
+    other = ModelHTTPError(
+        status_code=400,
+        model_name="m",
+        body={"error": {"type": "invalid_request_error", "code": "context_length_exceeded"}},
+    )
+    model, calls = _failing_first([other])
+
+    with pytest.raises(AgentError, match="HTTP 400"):
+        asyncio.run(run_structured(_agent_for(model), "q", deps=None, budget=RunBudget(1)))
+    assert calls[0] == 1

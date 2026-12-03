@@ -1,0 +1,13 @@
+[project]
+name = "acme-ops"
+version = "0.1.0"
+description = "Demo consumer app for apimend's S4 Analyst: AcmePay through a wrapper, URL helpers and the SDK."
+requires-python = ">=3.11"
+dependencies = [
+    "acmepay",  # the fictional AcmePay SDK; this repo is scanned, never installed
+    "httpx>=0.27",
+    "requests>=2.32",
+]
+
+[tool.uv]
+package = false

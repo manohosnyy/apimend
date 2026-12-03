@@ -141,15 +141,15 @@ S0 → S1 → S2 → S3 ─────────────→ S8
 **Scope:** `agents/base.py`, `agents/analyst.py`, `evals/` (first version).
 
 **Tasks**
-- [ ] `agents/base.py`: agent factory, per-role model resolution from config (`provider:model`), retries on structured-output failure, budget tracking.
-- [ ] Analyst agent: takes static candidates plus repo context via tools, returns `ImpactReport` with per-site confidence and reasoning. Static matches stay; the LLM adds and scores ambiguous ones.
-- [ ] Extend `examples/` with `sample-repo-wrapped/` (an internal `AcmeClient` wrapper, env base URL, SDK calls via `sdk_symbols`).
-- [ ] `evals/` v1: cases (repo + manifest + expected call sites), runner, precision/recall scoring, per-model results table.
-- [ ] Unit tests for the agent with `TestModel` / `FunctionModel`.
+- [x] `agents/base.py`: agent factory, per-role model resolution from config (`provider:model`), retries on structured-output failure, budget tracking.
+- [x] Analyst agent: takes static candidates plus repo context via tools, returns `ImpactReport` with per-site confidence and reasoning. Static matches stay; the LLM adds and scores ambiguous ones.
+- [x] Extend `examples/` with `sample-repo-wrapped/` (an internal `AcmeClient` wrapper, env base URL, SDK calls via `sdk_symbols`).
+- [x] `evals/` v1: cases (repo + manifest + expected call sites), runner, precision/recall scoring, per-model results table.
+- [x] Unit tests for the agent with `TestModel` / `FunctionModel`.
 
 **Done when**
-- [ ] Analyst recall ≥ 95% and precision ≥ 90% on the eval set with at least two different model providers.
-- [ ] Unit tests pass with no model calls.
+- [x] Analyst recall ≥ 95% and precision ≥ 90% on the eval set with at least two different model providers. *(2026-12-03: `groq:openai/gpt-oss-120b` and `groq:qwen/qwen3.8-27b` both scored 100% recall and 100% precision; see `evals/RESULTS.md`. Both are on Groq: two model families from one provider, which the project owner accepted for S4. Google's free tier was rate-limited.)*
+- [x] Unit tests pass with no model calls.
 
 **Demo:** `apimend scan examples/sample-repo-wrapped` finds wrapper-based call sites that S1 missed, with confidence scores.
 

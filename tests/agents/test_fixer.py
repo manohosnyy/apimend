@@ -10,6 +10,7 @@ from apimend.agents.watcher import StaticWatcher
 from apimend.models import MigrationPlan, Patch, RenameFieldSpec, RunState
 from apimend.registry.loader import load_manifest
 from apimend.tools.openapi_spec import load_spec
+from apimend.tools.sandbox import run_git
 
 ROOT = Path(__file__).resolve().parents[2]
 MANIFEST = ROOT / "src/apimend/registry/providers/acmepay/acmepay-2026-11-01.yaml"
@@ -68,3 +69,24 @@ def test_fixer_reports_transform_errors_as_unresolved(sample_git_repo: Path) -> 
     assert patch.diff == ""
     assert {o.status for o in patch.outcomes} == {"unresolved"}
     assert all("move_field" in o.detail for o in patch.outcomes)
+
+
+def test_fixer_leaves_sdk_site_unresolved(sample_git_repo: Path) -> None:
+    source = 'import acmepay\n\nacmepay.Charge.create(amount=1, source="tok")\n'
+    (sample_git_repo / "acme_shop" / "sdk.py").write_text(source, encoding="utf-8")
+    asyncio.run(_commit_all(sample_git_repo))
+
+    patch = _fix(sample_git_repo)
+
+    sdk = [(o.line, o.status) for o in patch.outcomes if o.file == "acme_shop/sdk.py"]
+    assert sdk == [(3, "unresolved")]
+    assert "acme_shop/sdk.py" not in patch.files
+    assert (sample_git_repo / "acme_shop" / "sdk.py").read_text(encoding="utf-8") == source
+
+
+async def _commit_all(repo: Path) -> None:
+    await run_git(["add", "-A"], cwd=repo)
+    await run_git(
+        ["-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "-m", "sdk"],
+        cwd=repo,
+    )

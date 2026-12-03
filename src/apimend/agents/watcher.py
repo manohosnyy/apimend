@@ -33,6 +33,7 @@ class StaticWatcher:
             operation=change.target.ref,
             location=change.target.location,
             pointer=change.target.pointer,
+            sdk_symbols=list(change.target.sdk_symbols.get("python", [])),
             fixability=change.fixability,
             provenance=manifest.release.provenance,
             summary=change.summary,

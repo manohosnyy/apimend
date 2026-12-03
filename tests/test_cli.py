@@ -120,3 +120,174 @@ def test_fix_pass_env_requires_the_variable_to_be_set(
 
     assert result.exit_code == 1
     assert "APIMEND_TEST_UNSET_VAR is not set" in result.stderr
+
+
+def _wrapper_repo(tmp_path: Path) -> Path:
+    tmp_path.mkdir(parents=True, exist_ok=True)
+    (tmp_path / "app.py").write_text(
+        "from client import AcmeClient\n\n"
+        'AcmeClient().post("/v1/charges", json={"source": "tok"})\n',
+        encoding="utf-8",
+    )
+    return tmp_path
+
+
+def test_scan_without_model_is_static_with_note(tmp_path: Path) -> None:
+    repo = _wrapper_repo(tmp_path)
+    result = runner.invoke(app, ["scan", str(repo), *SCAN_OPTIONS])
+    static = runner.invoke(app, ["scan", str(repo), "--static", *SCAN_OPTIONS])
+
+    assert result.exit_code == 0, result.stderr
+    assert "note: LLM analysis off: no model chosen; pass --model or --config" in result.stderr
+    assert result.stdout == static.stdout
+    assert result.stdout.endswith("0 affected call sites across 1 change.\n")
+
+
+def test_scan_static_flag_has_no_note(tmp_path: Path) -> None:
+    result = runner.invoke(app, ["scan", str(tmp_path), "--static", *SCAN_OPTIONS])
+
+    assert result.exit_code == 0
+    assert "note:" not in result.stderr
+
+
+def test_scan_model_and_static_conflict(tmp_path: Path) -> None:
+    result = runner.invoke(
+        app, ["scan", str(tmp_path), "--static", "--model", "openai:x", *SCAN_OPTIONS]
+    )
+
+    assert result.exit_code == 1
+    assert "error: --model and --static" in result.stderr
+
+
+def test_scan_bad_model_string_is_a_one_line_error(tmp_path: Path) -> None:
+    result = runner.invoke(app, ["scan", str(tmp_path), "--model", "gpt-5", *SCAN_OPTIONS])
+
+    assert result.exit_code == 1
+    assert result.stderr.startswith("error: model 'gpt-5' must be written as provider:model")
+    assert "Traceback" not in result.stderr
+
+
+def test_scan_table_shows_llm_confidence_and_reason(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from pydantic_ai.messages import ModelMessage, ModelResponse, ToolCallPart
+    from pydantic_ai.models.function import AgentInfo, FunctionModel
+
+    import apimend.cli
+
+    def script(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        site = {
+            "file": "app.py",
+            "line": 3,
+            "client": "AcmeClient.post",
+            "confidence": 0.9,
+            "reasoning": "posts /v1/charges\x1b[31m\nvia the wrapper",
+        }
+        return ModelResponse(parts=[ToolCallPart(info.output_tools[0].name, {"sites": [site]})])
+
+    seen: list[str] = []
+
+    def fake_build_model(spec: str) -> FunctionModel:
+        seen.append(spec)
+        return FunctionModel(script)
+
+    monkeypatch.setattr(apimend.cli, "build_model", fake_build_model)
+    repo = _wrapper_repo(tmp_path / "repo")
+    config = tmp_path / "my-apimend.yml"
+    config.write_text("models:\n  analyst: acme:analyst-1\n", encoding="utf-8")
+
+    result = runner.invoke(app, ["scan", str(repo), "--config", str(config), *SCAN_OPTIONS])
+
+    assert result.exit_code == 0, result.stderr
+    assert seen == ["acme:analyst-1"]
+    lines = result.stdout.splitlines()
+    assert lines[1] == "  app.py:3:1  AcmeClient.post  POST /v1/charges  confidence=0.90 (llm)"
+    assert lines[2] == "    why: posts /v1/charges [31m via the wrapper"
+    assert "\x1b" not in result.stdout
+    assert lines[-1] == "LLM cost: $0.0000 (1 unpriced run)"
+    assert "note:" not in result.stderr
+
+
+def _spy_budget(monkeypatch: pytest.MonkeyPatch) -> list[float]:
+    import apimend.cli
+    from apimend.agents.base import RunBudget
+
+    limits: list[float] = []
+
+    def spy(max_cost_usd: float) -> RunBudget:
+        limits.append(max_cost_usd)
+        return RunBudget(max_cost_usd)
+
+    monkeypatch.setattr(apimend.cli, "RunBudget", spy)
+    return limits
+
+
+def _no_model(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    from pydantic_ai.models.test import TestModel
+
+    import apimend.cli
+
+    built: list[str] = []
+
+    def fake(spec: str) -> TestModel:
+        built.append(spec)
+        return TestModel(call_tools=[])
+
+    monkeypatch.setattr(apimend.cli, "build_model", fake)
+    return built
+
+
+def test_repo_config_alone_does_not_enable_llm(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A scanned repo (maybe untrusted) must not spend the user's model credits."""
+    built = _no_model(monkeypatch)
+    (tmp_path / ".apimend.yml").write_text(
+        "models:\n  default: openai:gpt-5\nbudget:\n  max_llm_cost_per_run: 1000\n",
+        encoding="utf-8",
+    )
+
+    result = runner.invoke(app, ["scan", str(tmp_path), *SCAN_OPTIONS])
+
+    assert result.exit_code == 0, result.stderr
+    assert built == []
+    assert "pass --model or --config" in result.stderr
+    assert "LLM cost" not in result.stdout
+
+
+def test_repo_config_budget_is_ignored_with_model_flag(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    built = _no_model(monkeypatch)
+    limits = _spy_budget(monkeypatch)
+    (tmp_path / ".apimend.yml").write_text(
+        "budget:\n  max_llm_cost_per_run: 1000\n", encoding="utf-8"
+    )
+
+    result = runner.invoke(app, ["scan", str(tmp_path), "--model", "openai:x", *SCAN_OPTIONS])
+
+    assert result.exit_code == 0, result.stderr
+    assert built == ["openai:x"]
+    assert limits == [2.0]
+
+
+def test_explicit_config_budget_and_max_cost(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _no_model(monkeypatch)
+    limits = _spy_budget(monkeypatch)
+    config = tmp_path / "mine.yml"
+    config.write_text(
+        "models:\n  analyst: openai:x\nbudget:\n  max_llm_cost_per_run: 0.5\n",
+        encoding="utf-8",
+    )
+    repo = tmp_path / "repo"
+    repo.mkdir()
+
+    runner.invoke(app, ["scan", str(repo), "--config", str(config), *SCAN_OPTIONS])
+    runner.invoke(
+        app,
+        ["scan", str(repo), "--config", str(config), "--max-cost", "0.1", *SCAN_OPTIONS],
+    )
+
+    assert limits == [0.5, 0.1]

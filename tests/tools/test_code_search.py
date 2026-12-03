@@ -10,6 +10,9 @@ from apimend.tools.code_search import (
     HttpCall,
     find_http_calls,
     find_http_calls_in_source,
+    find_sdk_calls,
+    find_sdk_calls_in_source,
+    locate_call,
 )
 
 SAMPLE_REPO = Path(__file__).resolve().parents[2] / "examples" / "sample-repo"
@@ -198,3 +201,125 @@ def test_hostile_method_argument_does_not_crash() -> None:
 
     assert call.method is None
     assert call.url_source == '"u"'
+
+
+SDK = ["acmepay.Charge.create"]
+
+
+def test_find_sdk_calls_import_styles() -> None:
+    source = dedent(
+        """\
+        import acmepay
+        import acmepay as ap
+        from acmepay import Charge
+        from acmepay import Charge as AcmeCharge
+        from acmepay.Charge import create
+
+        acmepay.Charge.create(amount=1, source="tok")
+        ap.Charge.create(amount=1)
+        Charge.create(amount=1)
+        x = AcmeCharge.create(
+            amount=1,
+        )
+        create(amount=1)
+        """
+    )
+    calls = find_sdk_calls_in_source(source, "app.py", SDK)
+
+    assert [(c.line, c.column, c.symbol) for c in calls] == [
+        (7, 1, "acmepay.Charge.create"),
+        (8, 1, "acmepay.Charge.create"),
+        (9, 1, "acmepay.Charge.create"),
+        (10, 5, "acmepay.Charge.create"),
+        (13, 1, "acmepay.Charge.create"),
+    ]
+    assert {c.file for c in calls} == {"app.py"}
+
+
+def test_find_sdk_calls_ignores_lookalikes() -> None:
+    source = dedent(
+        """\
+        import acmepay
+        import other
+
+        other.Charge.create()
+        acmepay.Charge.retrieve()
+        acmepay.Refund.create()
+        Charge.create()
+        """
+    )
+    assert find_sdk_calls_in_source(source, "app.py", SDK) == []
+
+
+def test_find_sdk_calls_walks_the_repo(tmp_path: Path) -> None:
+    (tmp_path / "pkg").mkdir()
+    (tmp_path / "pkg" / "a.py").write_text("import acmepay\nacmepay.Charge.create()\n")
+    (tmp_path / "b.py").write_text("print(1)\n")
+
+    calls = find_sdk_calls(tmp_path, SDK)
+
+    assert [(c.file, c.line) for c in calls] == [("pkg/a.py", 2)]
+    assert find_sdk_calls(tmp_path, []) == []
+
+
+LOCATE = dedent(
+    """\
+    # a comment
+    response = client.post(
+        "/v1/charges",
+        json={"source": s},
+    )
+
+    data = client.post("/v1/charges").json()
+    x = 1
+    """
+)
+
+
+def test_locate_call_on_start_line() -> None:
+    assert locate_call(LOCATE, 2) == (2, 12)
+
+
+def test_locate_call_inside_multiline_call_normalizes_to_start() -> None:
+    assert locate_call(LOCATE, 3) == (2, 12)
+    assert locate_call(LOCATE, 4) == (2, 12)
+
+
+def test_locate_call_none_for_comment_or_blank_line() -> None:
+    assert locate_call(LOCATE, 1) is None
+    assert locate_call(LOCATE, 6) is None
+    assert locate_call(LOCATE, 8) is None
+    assert locate_call(LOCATE, 99) is None
+
+
+def test_locate_call_chained_call_column() -> None:
+    assert locate_call(LOCATE, 7) == (7, 8)
+
+
+def test_locate_call_in_nested_function_body_is_not_the_def() -> None:
+    source = "run(lambda: 1)\ndef f():\n    pass\n"
+    assert locate_call(source, 3) is None
+
+
+def test_deep_attribute_chain_does_not_crash() -> None:
+    """Scanned repos may be hostile: a very long `a.b.b.b…()` chain must not recurse."""
+    source = "import acmepay\nacmepay" + ".Charge" * 5000 + ".create()\n"
+
+    assert find_sdk_calls_in_source(source, "app.py", SDK) == []
+
+
+def test_locate_call_nested_multiline_reports_inner_call() -> None:
+    source = dedent(
+        """\
+        await gather(
+            client.post(
+                "/v1/charges",
+                json=a,
+            ),
+            other(),
+        )
+        """
+    )
+    assert locate_call(source, 3) == (2, 5)
+    assert locate_call(source, 4) == (2, 5)
+    assert locate_call(source, 1) == (1, 7)

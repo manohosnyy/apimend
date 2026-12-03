@@ -14,6 +14,7 @@ from apimend.errors import ToolError
 from apimend.log import get_logger
 from apimend.models import CallSite, MigrationPlan, Patch, RunState, SiteOutcome
 from apimend.tools import sandbox
+from apimend.tools.code_search import HTTP_CLIENTS
 from apimend.tools.transforms import apply_rename_field
 
 _log = get_logger("apimend.agents.fixer")
@@ -34,9 +35,23 @@ class StaticFixer:
 
     def _apply(self, plan: MigrationPlan, state: RunState) -> list[SiteOutcome]:
         by_file: dict[str, list[CallSite]] = defaultdict(list)
-        for site in plan.sites:
-            by_file[site.file].append(site)
         outcomes: list[SiteOutcome] = []
+        for site in plan.sites:
+            if site.client in HTTP_CLIENTS:
+                by_file[site.file].append(site)
+            else:
+                # SDK calls send their arguments as the payload: the transforms only
+                # understand raw HTTP calls, so these need a human (or the S5 Fixer).
+                outcomes.append(
+                    SiteOutcome(
+                        change_id=plan.change_id,
+                        file=site.file,
+                        line=site.line,
+                        column=site.column,
+                        status="unresolved",
+                        detail=f"`{site.client}` is not a raw HTTP call; rewrite it by hand",
+                    )
+                )
         for file, sites in sorted(by_file.items()):
             for transform in plan.transforms:
                 try:

@@ -1,0 +1,228 @@
+"""Agent factory: per-role model resolution, structured-output retries, run budget.
+
+The only module that turns a `provider:model` string into a model (design doc §6,
+CLAUDE.md hard rule 5). Other modules type model parameters as `ModelSpec` and never
+import `pydantic_ai.models` or a provider SDK.
+"""
+
+from __future__ import annotations
+
+import re
+import warnings
+from collections.abc import Sequence
+from decimal import Decimal
+from importlib import resources
+from typing import TypeVar, cast
+
+from pydantic_ai import (
+    Agent,
+    CostNotFoundWarning,
+    ModelAPIError,
+    ModelHTTPError,
+    Tool,
+    UnexpectedModelBehavior,
+    UsageLimitExceeded,
+    UserError,
+)
+from pydantic_ai.messages import ModelMessage, ModelResponse, TextPart
+from pydantic_ai.models import Model, ModelRequestParameters, infer_model
+from pydantic_ai.models.wrapper import WrapperModel
+from pydantic_ai.settings import ModelSettings
+from pydantic_ai.usage import RunUsage, UsageLimits
+
+from apimend.config import ApimendConfig, ModelRole
+from apimend.errors import AgentError, BudgetExceededError, ConfigError
+from apimend.log import get_logger
+
+_log = get_logger("apimend.agents.base")
+
+ModelSpec = Model | str
+DepsT = TypeVar("DepsT")
+OutputT = TypeVar("OutputT")
+
+OUTPUT_RETRIES = 2
+TOOL_RETRIES = 2
+DEFAULT_REQUEST_LIMIT = 30
+# The cost limit is checked before each request against the cost so far, so a single
+# request must stay bounded too (repo content flows into it).
+MAX_REQUEST_INPUT_TOKENS = 150_000
+_MODEL_STRING = re.compile(r"^[A-Za-z0-9_-]+:\S+$")
+_PROMPT_NAME = re.compile(r"^[a-z_]+$")
+
+
+def resolve_model(
+    role: ModelRole, config: ApimendConfig, override: str | None = None
+) -> str | None:
+    """`override`, else `models.<role>`, else `models.default`, else None (no LLM)."""
+    if override is not None:
+        if not _MODEL_STRING.match(override):
+            raise ConfigError(f"model {override!r} must be written as provider:model")
+        return override
+    return config.models.get(role) or config.models.get("default")
+
+
+def build_model(spec: ModelSpec) -> Model:
+    """A `Model` for `spec`. Every reason a model can't be built is a `ConfigError`."""
+    if isinstance(spec, Model):
+        return spec
+    provider = spec.split(":", 1)[0]
+    try:
+        return infer_model(spec)
+    except ImportError as exc:
+        raise ConfigError(
+            f"model {spec}: the {provider} provider is not installed; install apimend[{provider}]"
+        ) from exc
+    except UserError as exc:  # unknown provider or model, missing API key
+        raise ConfigError(f"model {spec}: {exc}") from exc
+
+
+def _unparsed_output(exc: ModelHTTPError) -> str | None:
+    """The model's text when a provider rejected it as unparseable output, else None.
+
+    Groq answers 400 `output_parse_failed` when a model (e.g. gpt-oss) writes prose
+    instead of calling the output tool. pydantic-ai recovers Groq's `tool_use_failed`
+    this way but not this code, so the run would end on a model's formatting slip.
+    """
+    body = exc.body
+    if exc.status_code != 400 or not isinstance(body, dict):
+        return None
+    error = cast("dict[str, object]", body).get("error")
+    if not isinstance(error, dict):
+        return None
+    fields = cast("dict[str, object]", error)
+    text = fields.get("failed_generation")
+    if fields.get("code") != "output_parse_failed" or not isinstance(text, str):
+        return None
+    return text
+
+
+class _OutputRecoveringModel(WrapperModel):
+    """Turns a provider's "unparseable output" error into a plain-text answer, which the
+    agent treats as invalid output and retries within OUTPUT_RETRIES."""
+
+    async def request(
+        self,
+        messages: list[ModelMessage],
+        model_settings: ModelSettings | None,
+        model_request_parameters: ModelRequestParameters,
+    ) -> ModelResponse:
+        try:
+            return await self.wrapped.request(messages, model_settings, model_request_parameters)
+        except ModelHTTPError as exc:
+            text = _unparsed_output(exc)
+            if text is None:
+                raise
+            _log.warning("model.output_unparsed", model=exc.model_name)
+            return ModelResponse(
+                parts=[TextPart(content=text)], model_name=exc.model_name, finish_reason="error"
+            )
+
+
+def load_prompt(name: str) -> str:
+    """The system prompt `agents/prompts/<name>.md`."""
+    if not _PROMPT_NAME.match(name):
+        raise ValueError(f"invalid prompt name {name!r}")
+    return (resources.files("apimend.agents") / "prompts" / f"{name}.md").read_text(
+        encoding="utf-8"
+    )
+
+
+def make_agent(
+    *,
+    role: str,
+    model: ModelSpec,
+    output_type: type[OutputT],
+    deps_type: type[DepsT],
+    instructions: str,
+    tools: Sequence[Tool[DepsT]] = (),
+) -> Agent[DepsT, OutputT]:
+    """An agent whose output is validated against `output_type`, retried on failure."""
+    return Agent(
+        _OutputRecoveringModel(build_model(model)),
+        output_type=output_type,
+        deps_type=deps_type,
+        instructions=instructions,
+        name=f"apimend-{role}",
+        retries={"output": OUTPUT_RETRIES, "tools": TOOL_RETRIES},
+        tools=list(tools),
+    )
+
+
+class RunBudget:
+    """LLM spend across one apimend run (`budget.max_llm_cost_per_run`, in USD).
+
+    Costs come from the model library's price table. A model it can't price (a local
+    model, say) adds nothing: it is counted in `unpriced_runs` and bounded only by the
+    per-run request limit.
+    """
+
+    def __init__(self, max_cost_usd: float | Decimal) -> None:
+        self._max = Decimal(str(max_cost_usd))
+        self._spent = Decimal(0)
+        self._unpriced = 0
+
+    @property
+    def spent(self) -> Decimal:
+        return self._spent
+
+    @property
+    def unpriced_runs(self) -> int:
+        return self._unpriced
+
+    def remaining(self) -> Decimal:
+        return self._max - self._spent
+
+    def limits(self, request_limit: int) -> UsageLimits:
+        remaining = self.remaining()
+        if remaining <= 0:
+            raise BudgetExceededError(
+                f"LLM budget of ${self._max} for this run is used up (spent ${self._spent})"
+            )
+        return UsageLimits(
+            cost_limit=remaining,
+            request_limit=request_limit,
+            per_request_input_tokens_limit=MAX_REQUEST_INPUT_TOKENS,
+        )
+
+    def record(self, usage: RunUsage) -> None:
+        if usage.cost is not None:
+            self._spent += usage.cost
+        elif usage.requests > 0:
+            if self._unpriced == 0:
+                _log.warning("budget.cost_unknown", requests=usage.requests)
+            self._unpriced += 1
+
+
+async def run_structured(
+    agent: Agent[DepsT, OutputT],
+    prompt: str,
+    *,
+    deps: DepsT,
+    budget: RunBudget,
+    request_limit: int = DEFAULT_REQUEST_LIMIT,
+) -> OutputT:
+    """Run `agent` within `budget`. Failures are `AgentError` / `BudgetExceededError`,
+    with messages that never carry a prompt or a response body."""
+    limits = budget.limits(request_limit)
+    usage = RunUsage()
+    try:
+        with warnings.catch_warnings():
+            # `RunBudget.record` reports an unpriced model once per run; the library
+            # would warn again on stderr for every agent run. Runs are sequential.
+            warnings.simplefilter("ignore", CostNotFoundWarning)
+            result = await agent.run(prompt, deps=deps, usage_limits=limits, usage=usage)
+    except UsageLimitExceeded as exc:
+        if "cost_limit" in str(exc):
+            raise BudgetExceededError(f"LLM budget used up during {agent.name}") from None
+        raise AgentError(
+            f"{agent.name}: request limit reached (or one request grew too large)"
+        ) from None
+    except UnexpectedModelBehavior:
+        raise AgentError(f"{agent.name}: no valid structured output after retries") from None
+    except ModelHTTPError as exc:
+        raise AgentError(f"{agent.name}: model request failed: HTTP {exc.status_code}") from None
+    except ModelAPIError as exc:
+        raise AgentError(f"{agent.name}: model request failed: {type(exc).__name__}") from None
+    finally:
+        budget.record(usage)
+    return result.output

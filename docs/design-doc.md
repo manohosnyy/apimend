@@ -1,8 +1,9 @@
-# apimend: Design Doc (v0.6)
+# apimend: Design Doc (v0.7)
 
 *Open-source, model-agnostic agentic engine that turns API changes into verified Pull Requests. "Dependabot for APIs."*
 
 **Changelog**
+- v0.7: S4 decisions: agent factory, model resolution and budget, provider extras, SDK call sites, verified LLM Analyst sites, Analyst scope (§13); layout adds `tools/repo_files.py`, `evals/` (cases, repos, scoring, runner), `examples/sample-repo-wrapped/`.
 - v0.6: S3 decisions: GitHub mode (`apimend run`), action routing caps, dedup, delivery grouping, PR body safety, token handling in the Action (§13); layout adds `models/delivery.py`, `orchestrator/github_run.py`, `action/entrypoint.sh`.
 - v0.5: S2 decisions: contract recording and coverage, sandbox environment, local fix delivery, `secret_guard` rules (§13); layout adds `models/fix.py`, `tools/transforms.py`, `tools/_contract_recorder.py`, `report.py`.
 - v0.4: Closed all open questions. Name decided (**apimend**); repo-memory persistence designed (§9). Manifest-level questions closed in manifest spec v0.3.
@@ -126,6 +127,7 @@ apimend/
 │   │   ├── openapi_diff.py     # oasdiff wrapper
 │   │   ├── sources.py          # spec / release / changelog fetchers
 │   │   ├── code_search.py      # tree-sitter, ast-grep, semgrep
+│   │   ├── repo_files.py       # read-only repo access for agents (list, read, search)
 │   │   ├── http_resolver.py    # resolve URLs, wrappers, env base URLs
 │   │   ├── openapi_spec.py     # index of a spec's servers and operations
 │   │   ├── webhook_resolver.py # find handlers via event-type dispatch
@@ -153,8 +155,9 @@ apimend/
 │       ├── local_store.py      # .apimend/ backend (CLI)
 │       └── rebuild.py          # reconstruct memory from PR/issue metadata
 ├── action/                     # GitHub Action (composite action.yml + entrypoint.sh)
-├── evals/                      # benchmark cases, runner, scoring
+├── evals/                      # cases/*.yaml, repos/, scoring.py, run.py (python -m evals.run)
 ├── examples/sample-repo/       # demo consumer repo pinned to old API shapes
+├── examples/sample-repo-wrapped/ # S4 demo: wrapper client, URL helpers, env base URL, SDK
 └── tests/
 ```
 
@@ -278,5 +281,12 @@ Problem: every GitHub Action run starts on a fresh machine, but agents must reme
 | Token in the Action | The example workflow checks out with `persist-credentials: false`. The Action writes the token to a private file in `RUNNER_TEMP`; `apimend run` reads and deletes it before any test runs, and an `always()` step removes it, so the process that starts the repo's tests never has it in its environment. `--pass-env` refuses `GITHUB_TOKEN`, `GH_TOKEN`, `ACTIONS_*`, `APIMEND_GITHUB_*`. Not yet: running the tests as another OS user or in a container (they share apimend's user, so e.g. its process memory is reachable where ptrace is allowed) | §3 principle 6 |
 | GitHub API pagination | At most 20 pages; a `Link: next` outside the API host is refused, so the token is never sent elsewhere | §7 |
 | GitHub host | `APIMEND_GITHUB_API_URL` / `APIMEND_GITHUB_SERVER_URL`, else the runner's `GITHUB_API_URL` / `GITHUB_SERVER_URL` (Enterprise Server), else github.com: a GHES token never goes to github.com | §10 |
+| Model resolution | `agents/base.py` only: `--model` override, else `models.<role>`, else `models.default`, else no LLM for that role. A model that can't be built (unknown provider, provider extra not installed, missing API key) is a `ConfigError` naming the fix. `scan` reads models and budget only from `--model` / `--config` / `--max-cost`, never from the scanned repo's own `.apimend.yml`: a repo (possibly untrusted PR contents) must not choose a model or a budget that spends the user's credits | §6, §8 |
+| Budget (S4) | One `RunBudget` per run from `budget.max_llm_cost_per_run`; each agent run gets the remainder as pydantic-ai's `cost_limit` plus a request limit (30). Costs come from the library's price table; a model it can't price (e.g. local) is counted as unpriced, logged once, and bounded only by the request limit. Agent errors never carry prompts or response bodies | §6, §8 |
+| Provider extras | `apimend[openai]`, `apimend[anthropic]`, `apimend[google]` (Gemini via AI Studio) and `apimend[groq]` install `pydantic-ai-slim`'s provider extras; the base install pulls no provider SDK. Google and Groq were added for their free tiers, so the evals can run on two providers at no cost | §6 |
+| Unparseable model output | Every agent's model is wrapped in `agents/base.py` so that a provider's "output could not be parsed" error (Groq's 400 `output_parse_failed`, seen with gpt-oss when it writes prose instead of calling the output tool) becomes a plain-text answer. The agent then retries it as invalid output within the usual 2 output retries. pydantic-ai recovers Groq's `tool_use_failed` the same way but not this code. Any other 4xx/5xx still fails the run. No rate-limit retries: a 429 ends the run with the static sites kept and a note | §6 |
+| SDK call sites | A change's `sdk_symbols.python` are matched deterministically through the module's imports (`import pkg [as p]`, `from pkg import A [as X]`, `from pkg.A import b`); these sites are certain (`confidence=1.0`, `found_by=static`, `url` empty). The S2 transforms only rewrite raw HTTP calls, so the Fixer marks SDK sites `unresolved` until S5 | §4, manifest spec §4.1 |
+| LLM Analyst sites are verified | The LLM Analyst runs the static analysis first; static sites are authoritative (never removed or rescored). The model gets the change, the confirmed sites and leads (unresolved HTTP calls, lines mentioning the path prefix or API host, modules importing an HTTP library) inside a `<repo-data>` block it is told never to obey, and explores through read-only tools (`tools/repo_files.py`: only the files `code_search` scans). A claimed site is kept only if its confidence is ≥ 0.5, its file is one apimend scans, and a call starts on or spans the line (reported at the call's start, column from the source). Model text (`client`, `url`, `reasoning`) has control, format and separator characters replaced and is truncated before it is stored or printed. On a model error or an exhausted budget the static sites are kept and `ImpactReport.notes` says why | §3, §4 |
+| LLM Analyst scope in S4 | `scan` and `evals` only. `fix` and `run` keep `StaticAnalyst` until the LLM Fixer and Critic (S5), so an LLM-found site cannot reach a PR before an LLM-aware Verifier exists | plan S4, S5 |
 
 New questions go here as they arise.

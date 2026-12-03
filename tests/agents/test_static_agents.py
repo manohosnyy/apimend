@@ -77,3 +77,27 @@ def test_static_analyst_reports_only_the_target_operation(tmp_path: Path) -> Non
         ("app.py", 2, "requests", "static")
     ]
     assert report.call_sites[0].url == "https://api.acmepay.example/v1/charges"
+
+
+def test_static_watcher_carries_sdk_symbols(tmp_path: Path) -> None:
+    [event] = asyncio.run(StaticWatcher(load_manifest(MANIFEST)).watch(RunState(repo=tmp_path)))
+
+    assert event.sdk_symbols == ["acmepay.Charge.create"]
+
+
+def test_static_analyst_reports_sdk_calls(tmp_path: Path) -> None:
+    (tmp_path / "app.py").write_text(
+        'import acmepay\n\nacmepay.Charge.create(amount=1, source="tok")\n', encoding="utf-8"
+    )
+    state = RunState(repo=tmp_path)
+    [event] = asyncio.run(StaticWatcher(load_manifest(MANIFEST)).watch(state))
+
+    report = asyncio.run(StaticAnalyst(load_spec(OLD_SPEC)).analyze(event, state))
+
+    [site] = report.call_sites
+    assert (site.file, site.line, site.column) == ("app.py", 3, 1)
+    assert site.client == "acmepay.Charge.create"
+    assert site.url is None
+    assert site.found_by == "static"
+    assert site.confidence == 1.0
+    assert site.operation == event.operation

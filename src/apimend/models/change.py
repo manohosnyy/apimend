@@ -72,6 +72,7 @@ class ChangeEvent(BaseModel):
     operation: OperationRef
     location: Location
     pointer: str
+    sdk_symbols: list[str] = Field(default_factory=list[str])  # Python SDK callables
     fixability: Fixability
     provenance: Provenance
     summary: str

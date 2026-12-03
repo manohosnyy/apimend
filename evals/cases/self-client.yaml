@@ -1,0 +1,8 @@
+# httpx.Client(base_url=...) stored on self; a respx mock of the same URL in tests/.
+repo: evals/repos/self-client
+manifest: src/apimend/registry/providers/acmepay/acmepay-2026-11-01.yaml
+spec: tests/fixtures/acmepay/openapi-2026-05-01.json
+expected:
+  acmepay/2026-11-01/charges-source-renamed:
+    - shop/payments.py:17
+    - shop/payments.py:25

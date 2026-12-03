@@ -1,0 +1,9 @@
+# The S1 demo repo: every site is a literal URL, so the LLM must add nothing.
+repo: examples/sample-repo
+manifest: src/apimend/registry/providers/acmepay/acmepay-2026-11-01.yaml
+spec: tests/fixtures/acmepay/openapi-2026-05-01.json
+expected:
+  acmepay/2026-11-01/charges-source-renamed:
+    - acme_shop/billing.py:15
+    - acme_shop/checkout.py:19
+    - acme_shop/checkout.py:33

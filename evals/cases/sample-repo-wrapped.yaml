@@ -1,0 +1,12 @@
+# The S4 demo repo: wrapper client, URL helper with an env base URL, SDK calls, decoys.
+repo: examples/sample-repo-wrapped
+manifest: src/apimend/registry/providers/acmepay/acmepay-2026-11-01.yaml
+spec: tests/fixtures/acmepay/openapi-2026-05-01.json
+expected:
+  acmepay/2026-11-01/charges-source-renamed:
+    - acme_ops/payments.py:13
+    - acme_ops/payments.py:21
+    - acme_ops/reporting.py:20
+    - acme_ops/sdk_billing.py:12
+    - acme_ops/sdk_billing.py:16
+    - acme_ops/subscriptions.py:23

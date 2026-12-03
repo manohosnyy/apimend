@@ -12,14 +12,12 @@ checked against the source before it is kept (`merge_sites`).
 from __future__ import annotations
 
 import asyncio
-import unicodedata
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import urlsplit
 
 from pydantic import BaseModel, ConfigDict, Field
-from pydantic_ai import ModelRetry, RunContext, Tool
 
 from apimend.agents.base import (
     ModelSpec,
@@ -28,7 +26,8 @@ from apimend.agents.base import (
     make_agent,
     run_structured,
 )
-from apimend.errors import AgentError, BudgetExceededError, ToolError
+from apimend.agents.repo_tools import READ_TOOLS, repo_data, sanitize
+from apimend.errors import AgentError, BudgetExceededError
 from apimend.log import get_logger
 from apimend.models import CallSite, ChangeEvent, ImpactReport, RunState
 from apimend.tools.code_search import (
@@ -108,7 +107,6 @@ class StaticAnalyst:
 
 MIN_CONFIDENCE = 0.5
 CLIENT_CHARS, URL_CHARS, REASONING_CHARS = 100, 500, 300
-MAX_LISTED_FILES = 2000
 MAX_MENTIONS = 50
 MAX_LISTED_CALLS = 100
 _URL_SOURCE_CHARS = 120
@@ -137,50 +135,6 @@ class AnalystFindings(BaseModel):
 @dataclass(frozen=True)
 class AnalystDeps:
     files: RepoFiles
-
-
-def list_files(ctx: RunContext[AnalystDeps]) -> list[str]:
-    """All Python files in the repository, as relative paths."""
-    return ctx.deps.files.files()[:MAX_LISTED_FILES]
-
-
-def read_file(ctx: RunContext[AnalystDeps], path: str, start_line: int, end_line: int) -> str:
-    """Lines `start_line`..`end_line` (1-based, inclusive, at most 200) of a file from
-    `list_files`, each prefixed with its line number."""
-    try:
-        return ctx.deps.files.read(path, start_line, end_line)
-    except ToolError as exc:
-        raise ModelRetry(str(exc)) from None
-
-
-def search_code(ctx: RunContext[AnalystDeps], text: str) -> list[str]:
-    """Lines containing `text` (literal and case-sensitive, 2-200 characters), as
-    `file:line: code`; at most 50 results."""
-    try:
-        return [f"{m.file}:{m.line}: {m.text}" for m in ctx.deps.files.search(text)]
-    except ToolError as exc:
-        raise ModelRetry(str(exc)) from None
-
-
-_TOOLS = [
-    Tool(list_files, takes_ctx=True),
-    Tool(read_file, takes_ctx=True),
-    Tool(search_code, takes_ctx=True),
-]
-
-
-def sanitize(text: str, limit: int) -> str:
-    """Model text made safe to store and print: control, format and separator
-    characters (terminal escapes, bidi overrides, newlines) become spaces, whitespace
-    runs collapse, and the result is cut to `limit` characters."""
-    cleaned = "".join(
-        " "
-        if unicodedata.category(ch)[0] == "C" or unicodedata.category(ch) in ("Zl", "Zp")
-        else ch
-        for ch in text
-    )
-    collapsed = " ".join(cleaned.split())
-    return collapsed if len(collapsed) <= limit else collapsed[: limit - 1] + "…"
 
 
 def merge_sites(
@@ -229,11 +183,6 @@ def _path_prefix(path: str) -> str | None:
     return prefix if len(prefix) >= 2 else None
 
 
-def _data(text: str) -> str:
-    """Repo text for the prompt: it must not be able to close the data block."""
-    return text.replace("</repo-data", "<\\/repo-data")
-
-
 def _capped(lines: Sequence[str]) -> str:
     """At most MAX_LISTED_CALLS lines, saying how many were left out."""
     shown = list(lines[:MAX_LISTED_CALLS])
@@ -272,13 +221,13 @@ def build_prompt(
         "",
         "<repo-data>",
         "HTTP calls whose URL could not be resolved statically:",
-        _data(calls) or "none",
+        repo_data(calls) or "none",
         "",
         "Lines mentioning the operation's path or the API host:",
-        _data("\n".join(f"{m.file}:{m.line}: {m.text}" for m in mentions)) or "none",
+        repo_data("\n".join(f"{m.file}:{m.line}: {m.text}" for m in mentions)) or "none",
         "",
         "Modules importing an HTTP client library:",
-        _data("\n".join(f"{m.file}:{m.line}: {m.text}" for m in http_modules)) or "none",
+        repo_data("\n".join(f"{m.file}:{m.line}: {m.text}" for m in http_modules)) or "none",
         "</repo-data>",
         "",
         "Find every other call site of this operation and return them.",
@@ -308,7 +257,7 @@ class LLMAnalyst:
             output_type=AnalystFindings,
             deps_type=AnalystDeps,
             instructions=load_prompt("analyst"),
-            tools=_TOOLS,
+            tools=READ_TOOLS,
         )
 
     async def analyze(self, event: ChangeEvent, state: RunState) -> ImpactReport:

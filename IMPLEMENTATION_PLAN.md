@@ -193,10 +193,11 @@ S0 → S1 → S2 → S3 ─────────────→ S8
 - [x] `apimend registry draft <provider> --from <v> --to <v>` writes draft manifests for review.
 
 **Done when**
-- [ ] Drafts for one real release per provider pass registry CI.
-- [ ] A human reviews and promotes at least one of them to `community`, and S3's flow uses it on a test repo.
+- [x] Drafts for one real release per provider pass registry CI. (2026-12-03: `stripe-2026-09-30.endive`, `github-2026-03-10`, `openai-2026-12-01`, drafted with `nvidia/nemotron-3-ultra-550b-a55b`)
+- [x] A human reviews and promotes at least one of them to `community`, and S3's flow uses it on a test repo. (2026-12-03: `github-2026-03-10` promoted by @manohosnyy; `apimend run` with no `--spec` opened https://github.com/manohosnyy/apimend-demo/pull/1, contract-verified against the pinned 2026-03-10 spec)
 
 **Demo:** diff two real spec versions of one provider → draft manifest → reviewed → used.
+Recorded 2026-12-03: `uv run apimend registry draft github --from 2022-11-28 --to 2026-03-10 --only '/repos/{owner}/{repo}/issues' --model openai-chat:nvidia/nemotron-3-ultra-550b-a55b` → 23 changes; review kept the two request-side `assignee` removals; `GITHUB_TOKEN=… uv run apimend run <demo> --github-repo manohosnyy/apimend-demo --manifest src/apimend/registry/providers/github/github-2026-03-10.yaml` → draft PR switching `assignee` to `assignees: [login]` (private demo repo).
 
 ---
 

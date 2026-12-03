@@ -444,4 +444,47 @@ def test_ast_guard_catches_swapped_references() -> None:
 
     [violation] = find_python_violations("app.py", before, after)
 
-    assert "order" in violation.detail
+    assert "flow elsewhere" in violation.detail
+
+
+def test_ast_guard_does_not_resolve_a_rebound_name() -> None:
+    before = (
+        "import os\nNAME = 'ACME_KEY'\ndef k(NAME):\n    return os.environ[NAME]\nk('ACME_KEY')\n"
+    )
+    after = before.replace("k('ACME_KEY')", "k('acme_other')")
+
+    assert len(find_python_violations("app.py", before, after)) == 1
+
+
+def test_ast_guard_dynamic_file_fails_closed_on_any_string_change() -> None:
+    before = "import os\ndef k(p):\n    return os.environ[p]\nk('acme_key')\n"
+    after = before.replace("'acme_key'", "'acme_other'")
+
+    assert len(find_python_violations("app.py", before, after)) == 1
+
+
+def test_ast_guard_counts_other_uses_of_a_store_as_dynamic() -> None:
+    before = "x = 1\nv = vars(settings)['ACME_API_KEY']\n"
+    after = "x = 1\nv = vars(settings)['OTHER_API_KEY']\n"
+
+    assert len(find_python_violations("app.py", before, after)) == 1
+
+
+def test_ast_guard_catches_reads_swapped_between_destinations() -> None:
+    before = (
+        "import os\nheaders = {\n"
+        "    'X-Live': os.environ['LIVE_KEY'],\n    'X-Test': os.environ['TEST_KEY'],\n}\n"
+    )
+    after = (
+        "import os\nheaders = {\n"
+        "    'X-Test': os.environ['LIVE_KEY'],\n    'X-Live': os.environ['TEST_KEY'],\n}\n"
+    )
+
+    assert len(find_python_violations("app.py", before, after)) == 1
+
+
+def test_ast_guard_allows_header_format_change_around_same_read() -> None:
+    before = "import os\nh = {'Authorization': f\"token {os.environ['K']}\", 'V': '1'}\n"
+    after = "import os\nh = {'Authorization': f\"Bearer {os.environ['K']}\", 'V': '2'}\n"
+
+    assert find_python_violations("app.py", before, after) == []

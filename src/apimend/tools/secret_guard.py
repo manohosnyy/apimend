@@ -353,8 +353,6 @@ def ensure_safe(diff: str) -> None:
 
 _SECRET_STORES = re.compile(r"(?i)^(settings|config|conf|secrets|vault|env)$")
 _SECRET_NAME = re.compile(r"(?i)(api_?key|secret|password|passwd|token|credential|private_?key)")
-# Strings that could be (part of) an environment variable name.
-_ENV_NAME_PART = re.compile(r"^[A-Z][A-Z0-9_]+$")
 _ENV_OBJECTS = frozenset({"environ", "environb"})
 _ENV_GETTERS = frozenset({"getenv", "getenvb"})
 _ENV_OBJECT_METHODS = frozenset({"get", "setdefault", "pop"})
@@ -373,6 +371,57 @@ def _string(node: ast.expr | None) -> str | None:
     if isinstance(node, ast.Constant) and isinstance(node.value, str):
         return node.value
     return None
+
+
+_NAMED_BINDINGS = (
+    ast.ExceptHandler,
+    ast.FunctionDef,
+    ast.AsyncFunctionDef,
+    ast.ClassDef,
+    ast.MatchAs,
+    ast.MatchStar,
+    ast.MatchMapping,
+)
+
+
+def _bound_names(tree: ast.Module) -> Counter[str]:
+    """How often each name is bound anywhere in the module, in any way."""
+    bound: list[str] = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store | ast.Del):
+            bound.append(node.id)
+        elif isinstance(node, ast.arg):
+            bound.append(node.arg)
+        elif isinstance(node, ast.alias):
+            bound.append((node.asname or node.name).split(".")[0])
+        elif isinstance(node, ast.Global | ast.Nonlocal):
+            bound += node.names
+        elif isinstance(node, _NAMED_BINDINGS):
+            name: object = getattr(node, "name", None) or getattr(node, "rest", None)
+            if isinstance(name, str):
+                bound.append(name)
+    return Counter(bound)
+
+
+def _module_constants(tree: ast.Module) -> dict[str, str]:
+    """Module-level names bound exactly once, to a string, and nowhere else."""
+    bound = _bound_names(tree)
+    constants: dict[str, str] = {}
+    for stmt in tree.body:
+        if isinstance(stmt, ast.Assign) and len(stmt.targets) == 1:
+            target, value = stmt.targets[0], stmt.value
+        elif isinstance(stmt, ast.AnnAssign) and stmt.value is not None:
+            target, value = stmt.target, stmt.value
+        else:
+            continue
+        text = _string(value)
+        if isinstance(target, ast.Name) and text is not None and bound[target.id] == 1:
+            constants[target.id] = text
+    return constants
+
+
+def _parents(tree: ast.Module) -> dict[int, ast.AST]:
+    return {id(child): node for node in ast.walk(tree) for child in ast.iter_child_nodes(node)}
 
 
 def _assignments(tree: ast.Module) -> list[tuple[str, ast.expr]]:
@@ -394,34 +443,29 @@ class _SecretReferences:
     or `_NON_LITERAL`) and secret-named keys read from a settings-like store."""
 
     def __init__(self, tree: ast.Module) -> None:
-        self._found: list[tuple[int, int, str]] = []
+        self._found: list[tuple[int, int, str, str]] = []
         self._os = {"os"}
         self._env_objects = set(_ENV_OBJECTS)
         self._env_getters = set(_ENV_GETTERS)
         self._stores: set[str] = set()
         self._consumed: set[int] = set()
+        self._parents = _parents(tree)
         assigned = _assignments(tree)
-        counts = Counter(name for name, _ in assigned)
-        # Names bound exactly once to a string: `NAME = "ACME_KEY"; os.environ[NAME]`.
-        self._constants = {
-            name: text
-            for name, value in assigned
-            if counts[name] == 1 and (text := _string(value)) is not None
-        }
+        # `NAME = "ACME_KEY"; os.environ[NAME]`, when NAME is bound nowhere else.
+        self._constants = _module_constants(tree)
         self._aliases(tree, assigned)
         self._collect(tree)
         self._found.sort()
-        self.sequence = [name for _, _, name in self._found]
-        self.names = Counter(self.sequence)
-        # Only meaningful when an access can't be named: then any env-like string counts.
-        parts: list[str] = [
-            node.value
+        self.names = Counter(name for _, _, name, _ in self._found)
+        # Each read with where its value goes, so swapping two reads is a change.
+        self.flows = Counter(f"{name} -> {flow}" for _, _, name, flow in self._found)
+        # Only compared when an access can't be named: then any string change counts.
+        strings: list[str] = [
+            repr(node.value)
             for node in ast.walk(tree)
-            if isinstance(node, ast.Constant)
-            and isinstance(node.value, str)
-            and _ENV_NAME_PART.match(node.value)
+            if isinstance(node, ast.Constant) and isinstance(node.value, str | bytes)
         ]
-        self.name_parts = Counter(parts)
+        self.strings = Counter(strings)
 
     def _aliases(self, tree: ast.Module, assigned: list[tuple[str, ast.expr]]) -> None:
         for node in ast.walk(tree):
@@ -479,7 +523,39 @@ class _SecretReferences:
         return name is not None and _SECRET_STORES.match(name) is not None
 
     def _add(self, node: ast.AST, name: str) -> None:
-        self._found.append((getattr(node, "lineno", 0), getattr(node, "col_offset", 0), name))
+        position = (getattr(node, "lineno", 0), getattr(node, "col_offset", 0))
+        self._found.append((*position, name, self._flow(node)))
+
+    def _flow(self, node: ast.AST) -> str:
+        """Where a read's value goes: the keyword, dict key or assignment target it
+        ends up in, within its enclosing function."""
+        child, parent = node, self._parents.get(id(node))
+        destination = "expression"
+        while parent is not None:
+            if isinstance(parent, ast.keyword):
+                destination = f"keyword {parent.arg}"
+                break
+            if isinstance(parent, ast.Dict) and child in parent.values:
+                key = parent.keys[parent.values.index(cast(ast.expr, child))]
+                destination = f"key {ast.unparse(key) if key is not None else '**'}"
+                break
+            if isinstance(parent, ast.Assign | ast.AugAssign | ast.AnnAssign):
+                targets = parent.targets if isinstance(parent, ast.Assign) else [parent.target]
+                destination = "assign " + ", ".join(ast.unparse(t) for t in targets)
+                break
+            if isinstance(parent, ast.Return):
+                destination = "return"
+                break
+            if isinstance(parent, ast.stmt):
+                destination = type(parent).__name__
+                break
+            child, parent = parent, self._parents.get(id(parent))
+        scope = ""
+        while parent is not None:
+            if isinstance(parent, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef):
+                scope = parent.name + "." + scope
+            parent = self._parents.get(id(parent))
+        return scope + destination
 
     def _env(self, node: ast.AST, key: ast.expr | None) -> None:
         literal = _string(key)
@@ -490,6 +566,7 @@ class _SecretReferences:
     def _store(self, node: ast.AST, base: ast.expr, key: ast.expr | str | None, form: str) -> None:
         if not self._is_store(base):
             return
+        self._consumed.add(id(base))
         text = key if isinstance(key, str) else _string(key)
         if text is None and isinstance(key, ast.Name):
             text = self._constants.get(key.id)
@@ -523,14 +600,19 @@ class _SecretReferences:
                     self._store(node, node.func.value, node.args[0], "{store}(" + "{key})")
                 self._store(node, node.func, node.args[0], "{store}(" + "{key})")
         # Any other use of the environment object (`dict(os.environ)`, `E = os.environ`)
-        # is an access whose names can't be known.
+        # or of a settings-like store (`vars(settings)`, passing it on) is an access
+        # whose names can't be known.
         for node in nodes:
-            if (
-                isinstance(node, ast.Name | ast.Attribute)
-                and id(node) not in self._consumed
-                and self._is_env_object(node)
-            ):
+            if not isinstance(node, ast.Name | ast.Attribute) or id(node) in self._consumed:
+                continue
+            if self._is_env_object(node):
                 self._add(node, _NON_LITERAL)
+            elif (
+                isinstance(node, ast.Name)
+                and isinstance(node.ctx, ast.Load)
+                and self._is_store(node)
+            ):
+                self._add(node, _NON_LITERAL_STORE)
 
 
 def find_python_violations(
@@ -539,9 +621,9 @@ def find_python_violations(
     """Compare the secret references of a whole Python file before and after a change.
     `None` stands for a file that doesn't exist on that side.
 
-    Fails closed: references that swap places count as a change, and when either side
-    has an access whose name can't be resolved, any change to an env-name-like string
-    in the file counts too."""
+    Fails closed: a read whose value now goes elsewhere (another keyword, dict key or
+    variable) counts as a change, and when either side has an access whose name can't
+    be resolved, any change to a string constant in the file counts too."""
     try:
         old = _SecretReferences(ast.parse(before)) if before is not None else None
         new = _SecretReferences(ast.parse(after)) if after is not None else None
@@ -562,16 +644,15 @@ def find_python_violations(
         gone = ", ".join(sorted((old_names - new_names).elements())) or "none"
         added = ", ".join(sorted((new_names - old_names).elements())) or "none"
         return violation(f"secret references removed: {gone}; added: {added}")
-    if old and new and old.sequence != new.sequence:
-        return violation("secret references changed order: " + ", ".join(new.sequence))
+    if old and new and old.flows != new.flows:
+        moved = ", ".join(sorted((new.flows - old.flows).elements()))
+        return violation(f"secret references now flow elsewhere: {moved}")
     dynamic = {_NON_LITERAL, _NON_LITERAL_STORE} & (old_names.keys() | new_names.keys())
-    old_parts = old.name_parts if old else Counter[str]()
-    new_parts = new.name_parts if new else Counter[str]()
-    if dynamic and old_parts != new_parts:
-        gone = ", ".join(sorted((old_parts - new_parts).elements())) or "none"
-        added = ", ".join(sorted((new_parts - old_parts).elements())) or "none"
+    old_strings = old.strings if old else Counter[str]()
+    new_strings = new.strings if new else Counter[str]()
+    if dynamic and old_strings != new_strings:
         return violation(
-            "the file reads secrets by computed names, and env-like strings changed: "
-            f"removed {gone}; added {added}"
+            "the file reads secrets by computed names and its string constants changed; "
+            "a human must check which secret is read"
         )
     return []

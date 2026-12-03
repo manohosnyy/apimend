@@ -30,10 +30,12 @@ from apimend.agents.base import ModelSpec, RunBudget, build_model
 from apimend.config import ApimendConfig
 from apimend.errors import ApimendError
 from apimend.log import configure_logging
+from apimend.models import Decision, RunState
 from apimend.orchestrator.pipeline import fix, scan
 from apimend.orchestrator.policy import route_all
 from apimend.orchestrator.stages import build_stages
 from apimend.registry.loader import load_manifest
+from apimend.report import render_report
 from apimend.tools.openapi_spec import SpecIndex, load_spec, load_spec_document
 from apimend.tools.sandbox import run_git
 from evals.cases import EvalCase, load_cases
@@ -119,10 +121,31 @@ async def _git_copy(source: Path, target: Path) -> Path:
     return target
 
 
+def _outcome_notes(case: FixCase, state: RunState, decisions: Sequence[Decision]) -> list[str]:
+    """What happened to each expected change, and why, for reading a failed run."""
+    notes = [
+        f"{case.name}: {d.change_id} -> {d.action} ({'; '.join(d.reasons)})"
+        for d in decisions
+        if d.change_id in case.expect
+    ]
+    report = state.verification
+    if report is not None and not report.passed:
+        failed = [f"{c.name}: {c.summary}" for c in report.checks if c.status != "passed"]
+        notes.append(f"{case.name}: checks not passed: {'; '.join(failed)}")
+    notes += [f"{case.name}: {n}" for r in state.impacts for n in r.notes]
+    return notes + [f"{case.name}: {note}" for note in state.notes]
+
+
 async def evaluate_fix(
-    model: ModelSpec, label: str, cases: Sequence[FixCase], *, max_cost_usd: float
+    model: ModelSpec,
+    label: str,
+    cases: Sequence[FixCase],
+    *,
+    max_cost_usd: float,
+    reports: Path | None = None,
 ) -> FixModelResult:
-    """Fix every case with every LLM role on `model`; the cases share `max_cost_usd`."""
+    """Fix every case with every LLM role on `model`; the cases share `max_cost_usd`.
+    With `reports`, each case's `apimend-report.md` is written there as `<case>.md`."""
     total = FixScore(expected_verified=0, verified=0, expected_issue=0, issues=0, bad_prs=0)
     spent, unpriced, rounds = Decimal(0), 0, 0
     notes: list[str] = []
@@ -161,9 +184,13 @@ async def evaluate_fix(
                     spent += stages.budget.spent
                     unpriced += stages.budget.unpriced_runs
             state = result.state
-            total += score_fix_case(case, route_all(state, "pr"), state.verification)
+            decisions = route_all(state, "pr")
+            total += score_fix_case(case, decisions, state.verification)
             rounds += len(state.repair_rounds)
-            notes += [f"{case.name}: {note}" for note in state.notes]
+            notes += _outcome_notes(case, state, decisions)
+            if reports is not None:
+                reports.mkdir(parents=True, exist_ok=True)
+                (reports / f"{case.name}.md").write_text(render_report(result), encoding="utf-8")
     return FixModelResult(
         model=label,
         cases=len(cases),
@@ -203,7 +230,9 @@ def _pick(cases: list[_Case], names: list[str] | None) -> list[_Case]:
 def _run_fix(args: argparse.Namespace) -> int:
     cases = _pick(load_fix_cases(), args.case)
     results = [
-        asyncio.run(evaluate_fix(build_model(n), n, cases, max_cost_usd=args.max_cost))
+        asyncio.run(
+            evaluate_fix(build_model(n), n, cases, max_cost_usd=args.max_cost, reports=args.reports)
+        )
         for n in args.model
     ]
     table = render_fix_table(results)
@@ -225,6 +254,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--case", action="append", default=None, help="only this case")
     parser.add_argument("--max-cost", type=float, default=2.0, help="USD per model")
     parser.add_argument("--out", type=Path, default=None, help="append the table here")
+    parser.add_argument(
+        "--reports", type=Path, default=None, help="fix suite: write each case's report here"
+    )
     args = parser.parse_args(argv)
     os.environ.setdefault("PYDANTIC_AI_NO_BANNER", "1")
     try:

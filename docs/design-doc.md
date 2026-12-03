@@ -1,8 +1,9 @@
-# apimend: Design Doc (v0.6)
+# apimend: Design Doc (v0.7)
 
 *Open-source, model-agnostic agentic engine that turns API changes into verified Pull Requests. "Dependabot for APIs."*
 
 **Changelog**
+- v0.7: S4 decisions: agent factory, model resolution and budget, provider extras, SDK call sites, verified LLM Analyst sites, Analyst scope (§13); layout adds `tools/repo_files.py`, `evals/` (cases, repos, scoring, runner), `examples/sample-repo-wrapped/`.
 - v0.6: S3 decisions: GitHub mode (`apimend run`), action routing caps, dedup, delivery grouping, PR body safety, token handling in the Action (§13); layout adds `models/delivery.py`, `orchestrator/github_run.py`, `action/entrypoint.sh`.
 - v0.5: S2 decisions: contract recording and coverage, sandbox environment, local fix delivery, `secret_guard` rules (§13); layout adds `models/fix.py`, `tools/transforms.py`, `tools/_contract_recorder.py`, `report.py`.
 - v0.4: Closed all open questions. Name decided (**apimend**); repo-memory persistence designed (§9). Manifest-level questions closed in manifest spec v0.3.
@@ -126,6 +127,7 @@ apimend/
 │   │   ├── openapi_diff.py     # oasdiff wrapper
 │   │   ├── sources.py          # spec / release / changelog fetchers
 │   │   ├── code_search.py      # tree-sitter, ast-grep, semgrep
+│   │   ├── repo_files.py       # read-only repo access for agents (list, read, search)
 │   │   ├── http_resolver.py    # resolve URLs, wrappers, env base URLs
 │   │   ├── openapi_spec.py     # index of a spec's servers and operations
 │   │   ├── webhook_resolver.py # find handlers via event-type dispatch
@@ -153,8 +155,9 @@ apimend/
 │       ├── local_store.py      # .apimend/ backend (CLI)
 │       └── rebuild.py          # reconstruct memory from PR/issue metadata
 ├── action/                     # GitHub Action (composite action.yml + entrypoint.sh)
-├── evals/                      # benchmark cases, runner, scoring
+├── evals/                      # cases/*.yaml, repos/, scoring.py, run.py (python -m evals.run)
 ├── examples/sample-repo/       # demo consumer repo pinned to old API shapes
+├── examples/sample-repo-wrapped/ # S4 demo: wrapper client, URL helpers, env base URL, SDK
 └── tests/
 ```
 

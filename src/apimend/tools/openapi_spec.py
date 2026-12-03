@@ -80,6 +80,7 @@ def load_spec(path: Path) -> SpecIndex:
 
 
 _MAX_REF_DEPTH = 4
+_MAX_NODES = 5_000  # a spec whose refs fan out must not expand without bound
 
 
 def _pointer(document: Mapping[str, Any], ref: str) -> object:
@@ -95,7 +96,10 @@ def _pointer(document: Mapping[str, Any], ref: str) -> object:
     return node
 
 
-def _inline(node: object, document: Mapping[str, Any], depth: int) -> object:
+def _inline(node: object, document: Mapping[str, Any], depth: int, budget: list[int]) -> object:
+    budget[0] -= 1
+    if budget[0] < 0:
+        return "…"
     if isinstance(node, Mapping):
         mapping = cast(Mapping[str, Any], node)
         ref = mapping.get("$ref")
@@ -104,10 +108,10 @@ def _inline(node: object, document: Mapping[str, Any], depth: int) -> object:
                 return "<external $ref>"
             if depth >= _MAX_REF_DEPTH:
                 return "…"
-            return _inline(_pointer(document, ref), document, depth + 1)
-        return {k: _inline(v, document, depth) for k, v in mapping.items()}
+            return _inline(_pointer(document, ref), document, depth + 1, budget)
+        return {k: _inline(v, document, depth, budget) for k, v in mapping.items()}
     if isinstance(node, list):
-        return [_inline(v, document, depth) for v in cast(list[Any], node)]
+        return [_inline(v, document, depth, budget) for v in cast(list[Any], node)]
     return node
 
 
@@ -132,5 +136,6 @@ def operation_excerpt(
     }
     if body.get("requestBody") is not None:
         excerpt["requestBody"] = body["requestBody"]
-    text = json.dumps(_inline(excerpt, document, 0), separators=(",", ":"), ensure_ascii=False)
+    inlined = _inline(excerpt, document, 0, [_MAX_NODES])
+    text = json.dumps(inlined, separators=(",", ":"), ensure_ascii=False)
     return text if len(text) <= limit else text[: limit - 1] + "…"

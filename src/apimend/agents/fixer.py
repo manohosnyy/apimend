@@ -16,7 +16,7 @@ import re
 from collections import defaultdict
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -204,6 +204,7 @@ class FixerReport(BaseModel):
 @dataclass(frozen=True)
 class FixerDeps:
     workspace: Workspace
+    editable: frozenset[str]  # the plan's site files; tests are editable too
 
     @property
     def files(self) -> RepoFiles:
@@ -214,11 +215,26 @@ def edit_file(ctx: RunContext[FixerDeps], path: str, old_text: str, new_text: st
     """Replace `old_text`, which must occur exactly once in the file, with `new_text`.
     `path` is a file from `list_files`; copy `old_text` exactly from `read_file`
     (without the line-number prefixes) and include enough lines to make it unique."""
+    if path not in ctx.deps.editable and not is_test_file(path):
+        raise ModelRetry(
+            f"{path} is outside what this change may edit: the sites' files and test files"
+        )
     try:
         result = ctx.deps.workspace.replace(path, old_text, new_text)
     except ToolError as exc:
         raise ModelRetry(str(exc)) from None
     return f"edited {result.path}: new text at lines {result.first_line}-{result.last_line}"
+
+
+def is_test_file(path: str) -> bool:
+    """A test module the Fixer may update. `conftest.py` is not one: it configures
+    the test run that verification depends on."""
+    parts = PurePosixPath(path).parts
+    name = parts[-1] if parts else ""
+    if name == "conftest.py":
+        return False
+    in_test_dir = any(p in ("tests", "test") for p in parts[:-1])
+    return in_test_dir or name.startswith("test_") or name.endswith("_test.py")
 
 
 _TOOLS: list[Tool[Any]] = [*READ_TOOLS, Tool(edit_file, takes_ctx=True)]
@@ -407,7 +423,10 @@ class LLMFixer:
         prompt = build_fixer_prompt(event, plan, sites, excerpt, self._conventions, feedback, diff)
         try:
             report = await run_structured(
-                self._agent, prompt, deps=FixerDeps(workspace), budget=self._budget
+                self._agent,
+                prompt,
+                deps=FixerDeps(workspace, frozenset(s.file for s in sites)),
+                budget=self._budget,
             )
         except AgentError as exc:
             _log.warning("fixer.llm_failed", change_id=plan.change_id, error=str(exc))

@@ -6,8 +6,9 @@ new contract requires.
 
 Rules:
 
-- Edit only with `edit_file`. Read the code first with `read_file` or `search_code`,
-  and copy the text you replace exactly.
+- Edit only with `edit_file`, and only the listed sites' files and test files (not
+  `conftest.py`). Read the code first with `read_file` or `search_code`, and copy the
+  text you replace exactly.
 - Make the smallest change that fixes each site. Don't refactor, reformat or rename
   anything else.
 - Update the repository's tests that your change breaks: exact request-body

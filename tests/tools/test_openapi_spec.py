@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import time
 from pathlib import Path
 from typing import Any
 
@@ -104,3 +105,32 @@ def test_operation_excerpt_inlines_refs_and_truncates(fixtures_dir: Path) -> Non
     assert len(short) == 50
     assert short.endswith("…")
     assert operation_excerpt(doc, OperationRef(method="GET", path="/nope")) == ""
+
+
+def test_operation_excerpt_stops_expanding_fanned_out_refs() -> None:
+    fan = 40
+    schemas = {
+        f"s{d}": {"type": "array", "items": [{"$ref": f"#/components/schemas/s{d + 1}"}] * fan}
+        for d in range(4)
+    }
+    schemas["s4"] = {"type": "string"}
+    doc: dict[str, Any] = {
+        "paths": {
+            "/x": {
+                "post": {
+                    "requestBody": {
+                        "content": {
+                            "application/json": {"schema": {"$ref": "#/components/schemas/s0"}}
+                        }
+                    }
+                }
+            }
+        },
+        "components": {"schemas": schemas},
+    }
+
+    started = time.perf_counter()
+    excerpt = operation_excerpt(doc, OperationRef(method="POST", path="/x"))
+
+    assert time.perf_counter() - started < 1.0
+    assert len(excerpt) <= 4000

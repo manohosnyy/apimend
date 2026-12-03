@@ -5,7 +5,14 @@ import shutil
 from pathlib import Path
 
 import pytest
-from pydantic_ai.messages import ModelMessage, ModelResponse, ToolCallPart, UserPromptPart
+from pydantic_ai.messages import (
+    ModelMessage,
+    ModelResponse,
+    RetryPromptPart,
+    ToolCallPart,
+    ToolReturnPart,
+    UserPromptPart,
+)
 from pydantic_ai.models.function import AgentInfo, FunctionModel
 
 from apimend.agents.analyst import StaticAnalyst
@@ -366,3 +373,34 @@ def test_llm_fixer_repair_prompt_contains_feedback_and_diff(refunds_repo: Path) 
     assert "test_create_refund_posts_the_charge" in repair
     data = repair[repair.index("<repo-data>") :]
     assert "diff --git a/refunds.py" in data
+
+
+def test_llm_fixer_may_edit_only_site_files_and_tests(refunds_repo: Path) -> None:
+    (refunds_repo / "other.py").write_text("X = 1\n", encoding="utf-8")
+    (refunds_repo / "tests" / "conftest.py").write_text("Y = 1\n", encoding="utf-8")
+    asyncio.run(_commit_all(refunds_repo))
+    edits = [
+        ("other.py", "X = 1", "X = 2"),
+        ("tests/conftest.py", "Y = 1", "Y = 2"),
+        ("tests/test_refunds.py", '{"charge": "ch_1"}', '{"charge": "ch_1", "reason": "x"}'),
+    ]
+    tool_returns: list[str] = []
+
+    def script(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        tool_returns.extend(
+            str(p.content)
+            for m in messages[-1:]
+            for p in m.parts
+            if isinstance(p, ToolReturnPart | RetryPromptPart)
+        )
+        done = sum(isinstance(m, ModelResponse) for m in messages)
+        if done < len(edits):
+            path, old, new = edits[done]
+            args = {"path": path, "old_text": old, "new_text": new}
+            return ModelResponse(parts=[ToolCallPart("edit_file", args)])
+        return ModelResponse(parts=[ToolCallPart(info.output_tools[0].name, {"sites": []})])
+
+    patch = _run_fix(refunds_repo, FunctionModel(script))
+
+    assert patch.files == ["tests/test_refunds.py"]
+    assert sum("outside what this change may edit" in r for r in tool_returns) == 2

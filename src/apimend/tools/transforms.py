@@ -43,21 +43,22 @@ class SiteEdit(BaseModel):
     detail: str = ""
 
 
-def _segments(pointer: str) -> list[str]:
+def pointer_segments(pointer: str) -> list[str]:
     if not pointer.startswith("/") or pointer == "/":
         raise ToolError(f"invalid JSON pointer {pointer!r}")
     return [s.replace("~1", "/").replace("~0", "~") for s in pointer[1:].split("/")]
 
 
 @dataclass
-class _Edits:
+class NodeEdits:
     """Replacements keyed by the id of the original node."""
 
     nodes: dict[int, cst.CSTNode] = field(default_factory=dict[int, cst.CSTNode])
 
 
-class _Outcome(Exception):
-    """Internal: ends the analysis of one site with a status."""
+class SiteDecision(Exception):
+    """Ends the analysis of one site with a status (raised and caught inside the
+    codemods; never escapes their public functions)."""
 
     def __init__(self, status: SiteStatus, detail: str = "") -> None:
         super().__init__(detail)
@@ -72,10 +73,10 @@ def _string_key(node: cst.BaseExpression) -> str | None:
     return None
 
 
-def _renamed_string(node: cst.SimpleString, new: str) -> cst.SimpleString:
+def renamed_string(node: cst.SimpleString, new: str) -> cst.SimpleString:
     quote = node.quote
     if "\\" in new or "\n" in new or quote[0] in new:
-        raise _Outcome("unresolved", f"cannot write key {new!r} as a {quote} string literal")
+        raise SiteDecision("unresolved", f"cannot write key {new!r} as a {quote} string literal")
     return node.with_changes(value=f"{node.prefix}{quote}{new}{quote}")
 
 
@@ -111,17 +112,17 @@ class _RenameAnalysis:
                 calls[key], spans[key] = node, end
         return calls
 
-    def site(self, line: int, column: int, edits: _Edits) -> SiteEdit:
+    def site(self, line: int, column: int, edits: NodeEdits) -> SiteEdit:
         call = self._calls.get((line, column))
         try:
             if call is None:
-                raise _Outcome("unresolved", f"no call at {line}:{column}")
+                raise SiteDecision("unresolved", f"no call at {line}:{column}")
             status, detail = self._call(call, edits)
-        except _Outcome as outcome:
+        except SiteDecision as outcome:
             status, detail = outcome.status, outcome.detail
         return SiteEdit(line=line, column=column, status=status, detail=detail)
 
-    def _call(self, call: cst.Call, edits: _Edits) -> tuple[SiteStatus, str]:
+    def _call(self, call: cst.Call, edits: NodeEdits) -> tuple[SiteStatus, str]:
         args = [
             (a.keyword.value, a.value)
             for a in call.args
@@ -129,9 +130,9 @@ class _RenameAnalysis:
         ]
         if not args:
             if any(a.star == "**" for a in call.args):
-                raise _Outcome("unresolved", "the payload may be passed through **kwargs")
+                raise SiteDecision("unresolved", "the payload may be passed through **kwargs")
             return "not_present", ""
-        pending = _Edits()
+        pending = NodeEdits()
         statuses: list[SiteStatus] = []
         for kwarg, value in args:
             statuses.append(self._argument(kwarg, value, call, pending))
@@ -139,12 +140,12 @@ class _RenameAnalysis:
         return ("applied", "") if "applied" in statuses else ("not_present", "")
 
     def _argument(
-        self, kwarg: str, value: cst.BaseExpression, call: cst.Call, edits: _Edits
+        self, kwarg: str, value: cst.BaseExpression, call: cst.Call, edits: NodeEdits
     ) -> SiteStatus:
         if isinstance(value, cst.Name):
             return self._name(value.value, call, edits)
         if not self._is_mapping(value):
-            raise _Outcome(
+            raise SiteDecision(
                 "unresolved",
                 f"`{kwarg}=` argument is not a dict literal, dict() call or local name",
             )
@@ -158,16 +159,18 @@ class _RenameAnalysis:
             and node.func.value == "dict"
         )
 
-    def _mapping(self, node: cst.BaseExpression, edits: _Edits, *, extra_keys: bool) -> SiteStatus:
+    def _mapping(
+        self, node: cst.BaseExpression, edits: NodeEdits, *, extra_keys: bool
+    ) -> SiteStatus:
         """Walk `node` down the pointer's parent path, then rename the last key in it."""
         for segment in self._parent_path:
             child, unknown = self._entry(node, segment)
             if child is None:
                 if unknown or extra_keys:
-                    raise _Outcome("unresolved", f"cannot tell whether {segment!r} is sent")
+                    raise SiteDecision("unresolved", f"cannot tell whether {segment!r} is sent")
                 return "not_present"
             if not self._is_mapping(child):
-                raise _Outcome("unresolved", f"{segment!r} is not a dict literal")
+                raise SiteDecision("unresolved", f"{segment!r} is not a dict literal")
             node, extra_keys = child, False
         return self._rename_in(node, edits, extra_keys=extra_keys)
 
@@ -191,7 +194,7 @@ class _RenameAnalysis:
         return None, unknown
 
     def _rename_in(
-        self, node: cst.BaseExpression, edits: _Edits, *, extra_keys: bool
+        self, node: cst.BaseExpression, edits: NodeEdits, *, extra_keys: bool
     ) -> SiteStatus:
         found: list[tuple[cst.CSTNode, cst.CSTNode]] = []
         unknown = extra_keys
@@ -205,7 +208,7 @@ class _RenameAnalysis:
                 elif name == self._to_key:
                     has_target = True
                 elif name == self._from_key:
-                    found.append((key, _renamed_string(key, self._to_key)))
+                    found.append((key, renamed_string(key, self._to_key)))
         elif isinstance(node, cst.Call):
             for arg in node.args:
                 if arg.keyword is None or arg.star:
@@ -214,13 +217,13 @@ class _RenameAnalysis:
                     has_target = True
                 elif arg.keyword.value == self._from_key:
                     if not self._to_key.isidentifier():
-                        raise _Outcome("unresolved", f"{self._to_key!r} is not a keyword name")
+                        raise SiteDecision("unresolved", f"{self._to_key!r} is not a keyword name")
                     found.append((arg.keyword, cst.Name(self._to_key)))
         if has_target:
-            raise _Outcome("unresolved", f"the payload already has {self._to_key!r}")
+            raise SiteDecision("unresolved", f"the payload already has {self._to_key!r}")
         if not found:
             if unknown:
-                raise _Outcome(
+                raise SiteDecision(
                     "unresolved", f"{self._from_key!r} may come from **spread or a computed key"
                 )
             return "not_present"
@@ -257,7 +260,7 @@ class _RenameAnalysis:
                 isinstance(inner, cst.Name) and inner.value == name and self._is_reference(inner)
                 for inner in _descendants(node)
             ):
-                raise _Outcome("unresolved", f"`{name}` is used in a nested scope")
+                raise SiteDecision("unresolved", f"`{name}` is used in a nested scope")
             if not (
                 isinstance(node, cst.Name)
                 and node.value == name
@@ -270,11 +273,13 @@ class _RenameAnalysis:
             if isinstance(parent, cst.Subscript) and parent.value is node:
                 if self._contexts.get(parent) in (ExpressionContext.STORE, ExpressionContext.DEL):
                     continue  # renamed or flagged by _subscript_stores
-                key = _subscript_key(parent)
+                key = subscript_key(parent)
                 if key is not None and key.evaluated_value not in keys:
                     continue
-                raise _Outcome("unresolved", f"`{name}` is read by key elsewhere")
-            raise _Outcome("unresolved", f"`{name}` is used elsewhere; it may be read or changed")
+                raise SiteDecision("unresolved", f"`{name}` is read by key elsewhere")
+            raise SiteDecision(
+                "unresolved", f"`{name}` is used elsewhere; it may be read or changed"
+            )
 
     def _in_scope(self, scope: cst.CSTNode) -> list[cst.CSTNode]:
         """Every node in `scope`, not descending into nested functions/classes/lambdas."""
@@ -291,14 +296,14 @@ class _RenameAnalysis:
         pos = self._positions[node].start
         return pos.line, pos.column
 
-    def _name(self, name: str, call: cst.Call, edits: _Edits) -> SiteStatus:
+    def _name(self, name: str, call: cst.Call, edits: NodeEdits) -> SiteStatus:
         scope = self._scope_of(call)
         if isinstance(scope, cst.Lambda):
-            raise _Outcome("unresolved", f"`{name}` is used inside a lambda")
+            raise SiteDecision("unresolved", f"`{name}` is used inside a lambda")
         if isinstance(scope, cst.FunctionDef) and any(
             p.name.value == name for p in _params(scope.params)
         ):
-            raise _Outcome("unresolved", f"`{name}` is a parameter")
+            raise SiteDecision("unresolved", f"`{name}` is a parameter")
         nodes = self._in_scope(scope)
         stores = [
             n
@@ -313,11 +318,13 @@ class _RenameAnalysis:
             for n in nodes
         )
         if len(stores) != 1 or declared:
-            raise _Outcome("unresolved", f"`{name}` is bound more than once")
+            raise SiteDecision("unresolved", f"`{name}` is bound more than once")
         target = stores[0]
         value = self._bound_value(target)
         if value is None or not self._is_mapping(value) or self._start(target) > self._start(call):
-            raise _Outcome("unresolved", f"`{name}` is not bound to a dict literal before the call")
+            raise SiteDecision(
+                "unresolved", f"`{name}` is not bound to a dict literal before the call"
+            )
         self._check_uses(name, call, nodes)
         extra = self._subscript_stores(name, nodes, edits)
         status = self._mapping(value, edits, extra_keys=extra == "unknown")
@@ -334,7 +341,7 @@ class _RenameAnalysis:
                 return statement.value
         return None
 
-    def _subscript_stores(self, name: str, nodes: list[cst.CSTNode], edits: _Edits) -> str:
+    def _subscript_stores(self, name: str, nodes: list[cst.CSTNode], edits: NodeEdits) -> str:
         """Rename `name["<from>"] = ...`; 'applied', 'unknown' (keys we can't see) or ''."""
         result = ""
         for node in nodes:
@@ -353,13 +360,13 @@ class _RenameAnalysis:
                 and self._contexts.get(node) in (ExpressionContext.STORE, ExpressionContext.DEL)
             ):
                 continue
-            key = _subscript_key(node)
+            key = subscript_key(node)
             if self._parent_path or key is None:
                 result = result or "unknown"
             elif key.evaluated_value == self._to_key:
-                raise _Outcome("unresolved", f"`{name}` already gets {self._to_key!r}")
+                raise SiteDecision("unresolved", f"`{name}` already gets {self._to_key!r}")
             elif key.evaluated_value == self._from_key:
-                edits.nodes[id(key)] = _renamed_string(key, self._to_key)
+                edits.nodes[id(key)] = renamed_string(key, self._to_key)
                 result = "applied"
         return result
 
@@ -382,7 +389,7 @@ def _params(params: cst.Parameters) -> list[cst.Param]:
     return found
 
 
-def _subscript_key(node: cst.Subscript) -> cst.SimpleString | None:
+def subscript_key(node: cst.Subscript) -> cst.SimpleString | None:
     if len(node.slice) != 1:
         return None
     index = node.slice[0].slice
@@ -395,8 +402,8 @@ def _subscript_key(node: cst.Subscript) -> cst.SimpleString | None:
     return None
 
 
-class _Apply(cst.CSTTransformer):
-    def __init__(self, edits: _Edits) -> None:
+class ApplyEdits(cst.CSTTransformer):
+    def __init__(self, edits: NodeEdits) -> None:
         super().__init__()
         self._edits = edits
 
@@ -419,7 +426,7 @@ def rename_field_in_source(
     if kwargs is None:
         supported = ", ".join(KWARGS_BY_LOCATION)
         raise ToolError(f"rename_field at {location} is not supported (only {supported})")
-    from_segments, to_segments = _segments(from_pointer), _segments(to_pointer)
+    from_segments, to_segments = pointer_segments(from_pointer), pointer_segments(to_pointer)
     if from_segments[:-1] != to_segments[:-1]:
         raise ToolError(
             f"{from_pointer} -> {to_pointer} changes the parent object: that is a move_field"
@@ -431,11 +438,11 @@ def rename_field_in_source(
     analysis = _RenameAnalysis(
         wrapper, kwargs=kwargs, from_segments=from_segments, to_key=to_segments[-1]
     )
-    edits = _Edits()
+    edits = NodeEdits()
     results = [analysis.site(line, column, edits) for line, column in sites]
     if not edits.nodes:
         return source, results
-    return wrapper.module.visit(_Apply(edits)).code, results
+    return wrapper.module.visit(ApplyEdits(edits)).code, results
 
 
 def safe_path(repo_dir: Path, file: str) -> Path:

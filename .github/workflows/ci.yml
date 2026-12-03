@@ -59,3 +59,40 @@ jobs:
         run: uv sync --locked
       - name: Tests
         run: uv run pytest
+
+  registry:
+    name: registry CI (manifest spec §9, oasdiff 1.41.0)
+    runs-on: ubuntu-latest
+    env:
+      OASDIFF_VERSION: "1.41.0"
+      # sha256 of oasdiff_1.41.0_linux_amd64.tar.gz, matching the release's checksums.txt
+      # (checked 2026-12-03). Pinned here so a replaced release asset is refused.
+      OASDIFF_SHA256: "96365453163118e6503eb71742643d9ee67f91aedbaadd1a1ce9c6213e3b71c7"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          python-version: "3.11"
+          enable-cache: true
+      - name: Install oasdiff (checksum-verified release tarball)
+        run: |
+          set -euo pipefail
+          base="https://github.com/oasdiff/oasdiff/releases/download/v${OASDIFF_VERSION}"
+          tarball="oasdiff_${OASDIFF_VERSION}_linux_amd64.tar.gz"
+          cd "$RUNNER_TEMP"
+          curl -fsSLO "$base/$tarball"
+          echo "${OASDIFF_SHA256}  ${tarball}" | sha256sum --check --strict -
+          tar -xzf "$tarball" oasdiff
+          install -m 0755 oasdiff /usr/local/bin/oasdiff
+          oasdiff --version
+      - name: Cache fetched specs
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/apimend
+          key: apimend-specs-${{ hashFiles('src/apimend/registry/providers/**') }}
+      - name: Install
+        run: uv sync --locked
+      - name: Registry check
+        run: uv run apimend registry check --spec-dir tests/fixtures
+      - name: oasdiff integration tests
+        run: uv run pytest -m integration tests/tools/test_openapi_diff.py tests/orchestrator/test_drafting.py

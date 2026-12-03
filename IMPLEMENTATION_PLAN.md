@@ -185,12 +185,12 @@ S0 → S1 → S2 → S3 ─────────────→ S8
 **Scope:** `tools/openapi_diff.py`, `tools/sources.py`, `agents/watcher.py`, `registry/kinds.yaml`, registry CI.
 
 **Tasks**
-- [ ] `tools/openapi_diff.py`: run `oasdiff breaking` / `changelog` with JSON output; map check IDs to manifest `kind`s.
-- [ ] `tools/sources.py`: fetch spec versions for the three providers from their public spec repos; fetch changelog pages; cache by version.
-- [ ] Watcher agent: turn oasdiff output + changelog text into `generated`-tier manifests, filling `migration`, `guidance`, `fixability`, and `evidence` for every claim.
-- [ ] `registry/kinds.yaml` v1 (the 23 kinds from the spec) + collision check against the pinned oasdiff check list.
-- [ ] Registry CI: all validations from manifest spec §9.
-- [ ] `apimend registry draft <provider> --from <v> --to <v>` writes draft manifests for review.
+- [x] `tools/openapi_diff.py`: run `oasdiff breaking` / `changelog` with JSON output; map check IDs to manifest `kind`s.
+- [x] `tools/sources.py`: fetch spec versions for the three providers from their public spec repos; fetch changelog pages; cache by version.
+- [x] Watcher agent: turn oasdiff output + changelog text into `generated`-tier manifests, filling `migration`, `guidance`, `fixability`, and `evidence` for every claim.
+- [x] `registry/kinds.yaml` v1 (the 23 kinds from the spec) + collision check against the pinned oasdiff check list.
+- [x] Registry CI: all validations from manifest spec §9.
+- [x] `apimend registry draft <provider> --from <v> --to <v>` writes draft manifests for review.
 
 **Done when**
 - [ ] Drafts for one real release per provider pass registry CI.

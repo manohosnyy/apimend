@@ -19,10 +19,12 @@ uv run ruff check . && uv run ruff format .
 uv run pyright                   # strict type checking
 uv run apimend scan <repo>       # find affected call sites, no edits
 uv run apimend fix <repo>        # full pipeline, local mode
+uv run apimend registry draft <provider> --from <v> --to <v>  # draft a generated manifest
+uv run apimend registry check    # registry CI (manifest spec §9)
 uv run python -m evals.run       # migration benchmark (needs a model key)
 ```
 
-External binaries: `oasdiff` (OpenAPI diffing). `ast-grep` and `semgrep` come in through Python deps.
+External binaries: `oasdiff` 1.41.0 (OpenAPI diffing; pinned). `ast-grep` and `semgrep` come in through Python deps.
 
 ## Architecture in one screen
 

@@ -371,20 +371,24 @@ def locate_call(source: str, line: int) -> tuple[int, int] | None:
     """The 1-based (line, column) of the call to report for `line`, or None.
 
     A call starting on `line` wins (the first in document order: the outermost at the
-    earliest column). Otherwise the outermost call spanning `line` is reported at its
-    start, so an argument line of a multi-line call maps to the call itself.
+    earliest column). Otherwise the innermost call spanning `line` is reported at its
+    start, so an argument line of a multi-line call maps to that call, even when it is
+    nested in another multi-line call such as `gather(...)`.
     """
     if line < 1:
         return None
     target = line - 1
-    spanning: SgNode | None = None
+    innermost: SgNode | None = None
     for call in SgRoot(source, "python").root().find_all(kind="call"):
         span = call.range()
         if span.start.line == target:
             return line, span.start.column + 1
-        if spanning is None and span.start.line < target <= span.end.line:
-            spanning = call
-    if spanning is None:
+        # Spanning calls nest, so the one that starts last is the innermost.
+        if span.start.line < target <= span.end.line and (
+            innermost is None or span.start.index > innermost.range().start.index
+        ):
+            innermost = call
+    if innermost is None:
         return None
-    start = spanning.range().start
+    start = innermost.range().start
     return start.line + 1, start.column + 1

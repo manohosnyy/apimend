@@ -40,6 +40,9 @@ OutputT = TypeVar("OutputT")
 OUTPUT_RETRIES = 2
 TOOL_RETRIES = 2
 DEFAULT_REQUEST_LIMIT = 30
+# The cost limit is checked before each request against the cost so far, so a single
+# request must stay bounded too (repo content flows into it).
+MAX_REQUEST_INPUT_TOKENS = 150_000
 _MODEL_STRING = re.compile(r"^[A-Za-z0-9_-]+:\S+$")
 _PROMPT_NAME = re.compile(r"^[a-z_]+$")
 
@@ -130,7 +133,11 @@ class RunBudget:
             raise BudgetExceededError(
                 f"LLM budget of ${self._max} for this run is used up (spent ${self._spent})"
             )
-        return UsageLimits(cost_limit=remaining, request_limit=request_limit)
+        return UsageLimits(
+            cost_limit=remaining,
+            request_limit=request_limit,
+            per_request_input_tokens_limit=MAX_REQUEST_INPUT_TOKENS,
+        )
 
     def record(self, usage: RunUsage) -> None:
         if usage.cost is not None:
@@ -162,7 +169,9 @@ async def run_structured(
     except UsageLimitExceeded as exc:
         if "cost_limit" in str(exc):
             raise BudgetExceededError(f"LLM budget used up during {agent.name}") from None
-        raise AgentError(f"{agent.name}: request limit reached") from None
+        raise AgentError(
+            f"{agent.name}: request limit reached (or one request grew too large)"
+        ) from None
     except UnexpectedModelBehavior:
         raise AgentError(f"{agent.name}: no valid structured output after retries") from None
     except ModelHTTPError as exc:

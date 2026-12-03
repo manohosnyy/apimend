@@ -16,6 +16,7 @@ from apimend.tools.code_search import iter_python_sources
 
 MAX_READ_LINES = 200
 MAX_LINE_CHARS = 300
+MAX_READ_CHARS = 40_000  # one read_file answer; budgets are only checked per request
 MIN_NEEDLE_CHARS = 2
 MAX_NEEDLE_CHARS = 200
 
@@ -57,11 +58,24 @@ class RepoFiles:
         return len(self._lines(path))
 
     def read(self, path: str, start: int, end: int) -> str:
-        """Lines `start..end` (1-based, inclusive, at most MAX_READ_LINES), numbered."""
+        """Lines `start..end` (1-based, inclusive, at most MAX_READ_LINES), numbered;
+        each line cut to MAX_LINE_CHARS and the whole to MAX_READ_CHARS, so a hostile
+        file (one huge minified line) can't inflate a model request."""
         lines = self._lines(path)
         first = max(start, 1)
         last = min(end, len(lines), first + MAX_READ_LINES - 1)
-        return "\n".join(f"{n:>5}| {lines[n - 1]}" for n in range(first, last + 1))
+        out: list[str] = []
+        size = 0
+        for n in range(first, last + 1):
+            text = lines[n - 1]
+            if len(text) > MAX_LINE_CHARS:
+                text = text[:MAX_LINE_CHARS] + "…"
+            numbered = f"{n:>5}| {text}"
+            size += len(numbered) + 1
+            if size > MAX_READ_CHARS:
+                break
+            out.append(numbered)
+        return "\n".join(out)
 
     def search(self, needle: str, limit: int = 50) -> list[Mention]:
         """Lines containing `needle` (literal, case-sensitive), in file order."""

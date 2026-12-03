@@ -306,3 +306,20 @@ def test_deep_attribute_chain_does_not_crash() -> None:
     source = "import acmepay\nacmepay" + ".Charge" * 5000 + ".create()\n"
 
     assert find_sdk_calls_in_source(source, "app.py", SDK) == []
+
+
+def test_locate_call_nested_multiline_reports_inner_call() -> None:
+    source = dedent(
+        """\
+        await gather(
+            client.post(
+                "/v1/charges",
+                json=a,
+            ),
+            other(),
+        )
+        """
+    )
+    assert locate_call(source, 3) == (2, 5)
+    assert locate_call(source, 4) == (2, 5)
+    assert locate_call(source, 1) == (1, 7)

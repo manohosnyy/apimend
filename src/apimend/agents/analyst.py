@@ -110,6 +110,7 @@ MIN_CONFIDENCE = 0.5
 CLIENT_CHARS, URL_CHARS, REASONING_CHARS = 100, 500, 300
 MAX_LISTED_FILES = 2000
 MAX_MENTIONS = 50
+MAX_LISTED_CALLS = 100
 _URL_SOURCE_CHARS = 120
 _HTTP_IMPORTS = ("import requests", "import httpx", "from requests", "from httpx")
 
@@ -233,6 +234,14 @@ def _data(text: str) -> str:
     return text.replace("</repo-data", "<\\/repo-data")
 
 
+def _capped(lines: Sequence[str]) -> str:
+    """At most MAX_LISTED_CALLS lines, saying how many were left out."""
+    shown = list(lines[:MAX_LISTED_CALLS])
+    if len(lines) > MAX_LISTED_CALLS:
+        shown.append(f"... {len(lines) - MAX_LISTED_CALLS} more not listed (use search_code)")
+    return "\n".join(shown)
+
+
 def build_prompt(
     event: ChangeEvent,
     servers: Sequence[str],
@@ -241,10 +250,12 @@ def build_prompt(
     mentions: Sequence[Mention],
     http_modules: Sequence[Mention],
 ) -> str:
-    confirmed = "\n".join(f"- {s.file}:{s.line} ({s.client})" for s in static) or "- none"
-    calls = "\n".join(
-        f"{c.file}:{c.line} {c.client} {(c.url_source or '?')[:_URL_SOURCE_CHARS]}"
-        for c in unresolved
+    confirmed = _capped([f"- {s.file}:{s.line} ({s.client})" for s in static]) or "- none"
+    calls = _capped(
+        [
+            f"{c.file}:{c.line} {c.client} {(c.url_source or '?')[:_URL_SOURCE_CHARS]}"
+            for c in unresolved
+        ]
     )
     lines = [
         f"Changed operation: {event.operation} (change {event.change_id})",

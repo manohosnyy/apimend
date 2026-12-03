@@ -18,8 +18,14 @@ from pydantic_ai.messages import (
 from pydantic_ai.models.function import AgentInfo, FunctionModel
 from pydantic_ai.models.test import TestModel
 
-from apimend.agents.analyst import FoundSite, LLMAnalyst, merge_sites, sanitize
-from apimend.agents.base import RunBudget
+from apimend.agents.analyst import (
+    MAX_LISTED_CALLS,
+    FoundSite,
+    LLMAnalyst,
+    merge_sites,
+    sanitize,
+)
+from apimend.agents.base import MAX_REQUEST_INPUT_TOKENS, RunBudget
 from apimend.agents.watcher import StaticWatcher
 from apimend.models import CallSite, ChangeEvent, ImpactReport, RunState
 from apimend.registry.loader import load_manifest
@@ -301,3 +307,25 @@ def test_analyst_with_test_model_runs_offline(repo: Path) -> None:
     report = asyncio.run(analyst.analyze(_event(repo), RunState(repo=repo)))
 
     assert all(s.found_by == "static" for s in report.call_sites)
+
+
+def test_prompt_lists_are_capped(repo: Path) -> None:
+    calls = "".join(f'httpx.post(BASE + "/x{n}" + "q" * 9)\n' for n in range(500))
+    (repo / "many.py").write_text("import httpx\n" + calls, encoding="utf-8")
+    prompts: list[str] = []
+
+    def script(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        first = messages[0]
+        assert isinstance(first, ModelRequest)
+        prompts.extend(str(p.content) for p in first.parts if isinstance(p, UserPromptPart))
+        return ModelResponse(parts=[ToolCallPart(info.output_tools[0].name, {"sites": []})])
+
+    _analyze(repo, script)
+
+    [prompt] = prompts
+    assert prompt.count(" httpx BASE + ") == MAX_LISTED_CALLS
+    assert "more not listed" in prompt
+
+
+def test_budget_limits_bound_each_request() -> None:
+    assert RunBudget(1).limits(5).per_request_input_tokens_limit == MAX_REQUEST_INPUT_TOKENS

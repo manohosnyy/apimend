@@ -5,7 +5,13 @@ from pathlib import Path
 import pytest
 
 from apimend.errors import ToolError
-from apimend.tools.repo_files import MAX_READ_LINES, Mention, RepoFiles
+from apimend.tools.repo_files import (
+    MAX_LINE_CHARS,
+    MAX_READ_CHARS,
+    MAX_READ_LINES,
+    Mention,
+    RepoFiles,
+)
 
 
 @pytest.fixture
@@ -97,3 +103,13 @@ def test_line_numbers_follow_newlines_only(tmp_path: Path) -> None:
     assert files.line_count("a.py") == 3
     assert files.search("z = 2") == [Mention(file="a.py", line=3, text="z = 2")]
     assert files.source("a.py") == "x = 1\x0c\ny = '\N{LINE SEPARATOR}'\nz = 2\n"
+
+
+def test_read_truncates_long_lines_and_caps_output(tmp_path: Path) -> None:
+    """A hostile repo must not blow up one model request (budget is checked per request)."""
+    (tmp_path / "min.py").write_text(("x = '" + "q" * 10_000 + "'\n") * 150, encoding="utf-8")
+
+    text = RepoFiles(tmp_path).read("min.py", 1, 150)
+
+    assert all(len(line) <= MAX_LINE_CHARS + 10 for line in text.splitlines())
+    assert len(text) <= MAX_READ_CHARS

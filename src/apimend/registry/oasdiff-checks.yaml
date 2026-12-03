@@ -1,0 +1,2382 @@
+# The changelog checks of oasdiff 1.41.0, pinned (manifest spec §10 governance).
+# Regenerate on each oasdiff upgrade, then bump oasdiff_version and OASDIFF_VERSION:
+#   oasdiff checks changelog -f json | python -c "import json,sys,yaml; print(yaml.safe_dump({'oasdiff_version': '1.41.0', 'checks': [{k: c[k] for k in ('id','level','description')} for c in json.load(sys.stdin)]}, sort_keys=False, width=200))" > src/apimend/registry/oasdiff-checks.yaml (then re-add this header)
+oasdiff_version: 1.41.0
+checks:
+- id: api-deprecated-sunset-missing
+  level: error
+  description: endpoint deprecated without sunset date
+- id: api-deprecated-sunset-parse
+  level: error
+  description: endpoint deprecated with invalid sunset date
+- id: api-global-security-added
+  level: info
+  description: security scheme added in security
+- id: api-global-security-removed
+  level: error
+  description: security scheme deleted in security
+- id: api-global-security-scope-added
+  level: error
+  description: scope added to a security scheme in security
+- id: api-global-security-scope-removed
+  level: info
+  description: scope deleted from a security scheme in security
+- id: api-invalid-stability-level
+  level: error
+  description: invalid stability level
+- id: api-operation-id-added
+  level: info
+  description: operation ID added to an endpoint
+- id: api-operation-id-removed
+  level: info
+  description: operation ID deleted from an endpoint
+- id: api-path-removed-before-sunset
+  level: error
+  description: path and endpoint deleted before sunset date
+- id: api-path-removed-with-deprecation
+  level: info
+  description: path and endpoint deleted after deprecation
+- id: api-path-removed-without-deprecation
+  level: error
+  description: path and endpoint deleted without deprecation
+- id: api-path-sunset-parse
+  level: error
+  description: path and endpoint deleted with invalid or missing sunset date
+- id: api-removed-before-sunset
+  level: error
+  description: endpoint deleted before sunset date
+- id: api-removed-with-deprecation
+  level: info
+  description: endpoint deleted after deprecation
+- id: api-removed-without-deprecation
+  level: error
+  description: endpoint deleted without deprecation
+- id: api-schema-removed
+  level: info
+  description: schema deleted from components/schemas
+- id: api-security-added
+  level: info
+  description: security requirements added to endpoint
+- id: api-security-anonymous-access-added
+  level: info
+  description: endpoint security changed so that unauthenticated requests are accepted
+- id: api-security-anonymous-access-removed
+  level: error
+  description: endpoint security changed so that unauthenticated requests are rejected
+- id: api-security-component-added
+  level: info
+  description: security scheme added in components/securitySchemes
+- id: api-security-component-api-key-in-changed
+  level: error
+  description: apiKey location (in) modified in components/securitySchemes
+- id: api-security-component-api-key-name-changed
+  level: error
+  description: apiKey name modified in components/securitySchemes
+- id: api-security-component-bearer-format-changed
+  level: info
+  description: bearer format modified in components/securitySchemes
+- id: api-security-component-http-scheme-changed
+  level: error
+  description: http authentication scheme modified in components/securitySchemes
+- id: api-security-component-oauth-refresh-url-changed
+  level: warning
+  description: refresh URL modified in OAuth flow in components/securitySchemes
+- id: api-security-component-oauth-scope-added
+  level: info
+  description: scope added to OAuth flow in components/securitySchemes
+- id: api-security-component-oauth-scope-changed
+  level: info
+  description: scope modified in OAuth flow in components/securitySchemes
+- id: api-security-component-oauth-scope-removed
+  level: info
+  description: scope deleted from OAuth flow in components/securitySchemes
+- id: api-security-component-oauth-token-url-changed
+  level: warning
+  description: token URL modified in OAuth flow in components/securitySchemes
+- id: api-security-component-oauth-url-changed
+  level: warning
+  description: auth URL modified in OAuth flow in components/securitySchemes
+- id: api-security-component-openid-connect-url-changed
+  level: warning
+  description: OpenID Connect url modified in components/securitySchemes
+- id: api-security-component-removed
+  level: info
+  description: security scheme deleted in components/securitySchemes
+- id: api-security-component-type-changed
+  level: error
+  description: security scheme type modified in components/securitySchemes
+- id: api-security-removed
+  level: error
+  description: security requirements deleted from endpoint
+- id: api-security-scope-added
+  level: error
+  description: scope added to an endpoint's security scheme
+- id: api-security-scope-removed
+  level: info
+  description: scope deleted from an endpoint's security scheme
+- id: api-stability-decreased
+  level: error
+  description: endpoint stability level decreased
+- id: api-stability-increased
+  level: info
+  description: endpoint stability level increased
+- id: api-sunset-date-changed-earlier
+  level: error
+  description: sunset date moved earlier than the one clients were given
+- id: api-sunset-date-changed-too-small
+  level: error
+  description: modified sunset date doesn't meet min required deprecation days
+- id: api-sunset-date-too-small
+  level: error
+  description: deprecated endpoint sunset before min required deprecation days
+- id: api-tag-added
+  level: info
+  description: endpoint tag added
+- id: api-tag-removed
+  level: info
+  description: endpoint tag deleted
+- id: api-version-changed
+  level: info
+  description: the API version changed
+- id: endpoint-added
+  level: info
+  description: endpoint added
+- id: endpoint-deprecated
+  level: info
+  description: endpoint deprecated
+- id: endpoint-deprecated-with-sunset
+  level: info
+  description: endpoint deprecated with sunset date
+- id: endpoint-reactivated
+  level: info
+  description: endpoint reactivated (deprecation set to false)
+- id: new-optional-request-default-parameter-to-existing-path
+  level: info
+  description: optional request parameter added at path level
+- id: new-optional-request-parameter
+  level: info
+  description: optional request parameter added to endpoint
+- id: new-optional-request-property
+  level: info
+  description: optional property added to request
+- id: new-request-path-parameter
+  level: error
+  description: new request path parameter
+- id: new-required-request-default-parameter-to-existing-path
+  level: error
+  description: required request parameter added at path level
+- id: new-required-request-header-property
+  level: error
+  description: new required request header
+- id: new-required-request-parameter
+  level: error
+  description: required request parameter added to endpoint
+- id: new-required-request-property
+  level: error
+  description: required property added to request
+- id: new-required-request-property-with-default
+  level: error
+  description: required property with default value added to request
+- id: optional-response-header-removed
+  level: info
+  description: optional response header deleted
+- id: request-body-added-optional
+  level: info
+  description: optional request body added
+- id: request-body-added-required
+  level: error
+  description: required request body added
+- id: request-body-all-of-added
+  level: error
+  description: sub-schema added to allOf in request body
+- id: request-body-all-of-added-annotation-only
+  level: info
+  description: annotation-only sub-schema added to allOf in request body (no wire-contract effect)
+- id: request-body-all-of-removed
+  level: info
+  description: sub-schema deleted from allOf in request body
+- id: request-body-all-of-removed-annotation-only
+  level: info
+  description: annotation-only sub-schema removed from allOf in request body (no wire-contract effect)
+- id: request-body-any-of-added
+  level: info
+  description: sub-schema added to anyOf in request body
+- id: request-body-any-of-removed
+  level: error
+  description: sub-schema deleted from anyOf in request body
+- id: request-body-became-enum
+  level: error
+  description: request body restricted to enum
+- id: request-body-became-not-enum
+  level: info
+  description: request body enum removed
+- id: request-body-became-not-nullable
+  level: error
+  description: null excluded as a possible value in request body
+- id: request-body-became-nullable
+  level: info
+  description: null added as a possible value in request body
+- id: request-body-became-optional
+  level: info
+  description: request body became optional
+- id: request-body-became-required
+  level: error
+  description: request body became required
+- id: request-body-const-added
+  level: error
+  description: request body const value set
+- id: request-body-const-changed
+  level: error
+  description: request body const value modified
+- id: request-body-const-removed
+  level: info
+  description: request body const value unset
+- id: request-body-contains-added
+  level: error
+  description: contains constraint added to request body
+- id: request-body-contains-removed
+  level: info
+  description: contains constraint removed from request body
+- id: request-body-content-encoding-changed
+  level: error
+  description: request body contentEncoding changed
+- id: request-body-content-media-type-changed
+  level: error
+  description: request body contentMediaType changed
+- id: request-body-content-schema-added
+  level: error
+  description: contentSchema added to request body
+- id: request-body-content-schema-removed
+  level: info
+  description: contentSchema removed from request body
+- id: request-body-default-value-added
+  level: info
+  description: request body default value set
+- id: request-body-default-value-changed
+  level: info
+  description: request body default value modified
+- id: request-body-default-value-removed
+  level: info
+  description: request body default value unset
+- id: request-body-dependent-required-added
+  level: error
+  description: request body dependentRequired added
+- id: request-body-dependent-required-changed
+  level: error
+  description: request body dependentRequired changed
+- id: request-body-dependent-required-removed
+  level: info
+  description: request body dependentRequired removed
+- id: request-body-dependent-schema-added
+  level: error
+  description: dependent schema added to request body
+- id: request-body-dependent-schema-removed
+  level: info
+  description: dependent schema removed from request body
+- id: request-body-discriminator-added
+  level: info
+  description: request body discriminator added
+- id: request-body-discriminator-mapping-added
+  level: info
+  description: request body discriminator mapping added
+- id: request-body-discriminator-mapping-changed
+  level: info
+  description: request body discriminator mapping changed
+- id: request-body-discriminator-mapping-deleted
+  level: info
+  description: request body discriminator mapping deleted
+- id: request-body-discriminator-property-name-changed
+  level: info
+  description: request body discriminator property name changed
+- id: request-body-discriminator-removed
+  level: info
+  description: request body discriminator deleted
+- id: request-body-else-added
+  level: error
+  description: else subschema added to request body
+- id: request-body-else-removed
+  level: info
+  description: else subschema removed from request body
+- id: request-body-enum-value-added
+  level: info
+  description: request body enum value added
+- id: request-body-enum-value-removed
+  level: error
+  description: request body enum value deleted
+- id: request-body-exclusive-max-decreased
+  level: error
+  description: request body exclusiveMaximum decreased
+- id: request-body-exclusive-max-increased
+  level: info
+  description: request body exclusiveMaximum increased
+- id: request-body-exclusive-max-set
+  level: error
+  description: request body exclusiveMaximum set
+- id: request-body-exclusive-max-unset
+  level: info
+  description: request body exclusiveMaximum unset
+- id: request-body-exclusive-min-decreased
+  level: info
+  description: request body exclusiveMinimum decreased
+- id: request-body-exclusive-min-increased
+  level: error
+  description: request body exclusiveMinimum increased
+- id: request-body-exclusive-min-set
+  level: error
+  description: request body exclusiveMinimum set
+- id: request-body-exclusive-min-unset
+  level: info
+  description: request body exclusiveMinimum unset
+- id: request-body-if-added
+  level: error
+  description: if subschema added to request body
+- id: request-body-if-removed
+  level: info
+  description: if subschema removed from request body
+- id: request-body-list-of-types-narrowed
+  level: error
+  description: request body list-of-types narrowed
+- id: request-body-list-of-types-widened
+  level: info
+  description: request body list-of-types widened
+- id: request-body-max-contains-decreased
+  level: error
+  description: request body maxContains decreased
+- id: request-body-max-contains-increased
+  level: info
+  description: request body maxContains increased
+- id: request-body-max-contains-set
+  level: error
+  description: request body maxContains set
+- id: request-body-max-contains-unset
+  level: info
+  description: request body maxContains unset
+- id: request-body-max-decreased
+  level: error
+  description: request body max decreased
+- id: request-body-max-increased
+  level: info
+  description: request body max increased
+- id: request-body-max-items-decreased
+  level: error
+  description: request body max items decreased
+- id: request-body-max-items-increased
+  level: info
+  description: request body max items increased
+- id: request-body-max-items-set
+  level: error
+  description: request body max items set
+- id: request-body-max-items-unset
+  level: info
+  description: request body maxItems unset
+- id: request-body-max-length-decreased
+  level: error
+  description: request body max length decreased
+- id: request-body-max-length-increased
+  level: info
+  description: request body max length increased
+- id: request-body-max-length-set
+  level: error
+  description: request body max length set
+- id: request-body-max-length-unset
+  level: info
+  description: request body maxLength unset
+- id: request-body-max-properties-decreased
+  level: error
+  description: request body max properties decreased
+- id: request-body-max-properties-increased
+  level: info
+  description: request body max properties increased
+- id: request-body-max-properties-set
+  level: error
+  description: request body max properties set
+- id: request-body-max-properties-unset
+  level: info
+  description: request body maxProperties unset
+- id: request-body-max-set
+  level: error
+  description: request body max set
+- id: request-body-max-unset
+  level: info
+  description: request body max unset
+- id: request-body-media-type-added
+  level: info
+  description: request body media-type added
+- id: request-body-media-type-item-schema-added
+  level: error
+  description: request body media-type item schema added
+- id: request-body-media-type-item-schema-removed
+  level: info
+  description: request body media-type item schema removed
+- id: request-body-media-type-removed
+  level: error
+  description: request body media-type deleted
+- id: request-body-media-type-schema-added
+  level: error
+  description: request body media-type schema added
+- id: request-body-media-type-schema-removed
+  level: info
+  description: request body media-type schema removed
+- id: request-body-min-contains-decreased
+  level: info
+  description: request body minContains decreased
+- id: request-body-min-contains-increased
+  level: error
+  description: request body minContains increased
+- id: request-body-min-contains-set
+  level: error
+  description: request body minContains set
+- id: request-body-min-contains-unset
+  level: info
+  description: request body minContains unset
+- id: request-body-min-decreased
+  level: info
+  description: request body min decreased
+- id: request-body-min-increased
+  level: error
+  description: request body min increased
+- id: request-body-min-items-decreased
+  level: info
+  description: request body minItems decreased
+- id: request-body-min-items-increased
+  level: error
+  description: request body min items increased
+- id: request-body-min-items-set
+  level: error
+  description: request body min items set
+- id: request-body-min-items-unset
+  level: info
+  description: request body minItems unset
+- id: request-body-min-length-decreased
+  level: info
+  description: request body min length decreased
+- id: request-body-min-length-increased
+  level: error
+  description: request body min length increased
+- id: request-body-min-length-set
+  level: error
+  description: request body minLength set
+- id: request-body-min-length-unset
+  level: info
+  description: request body minLength unset
+- id: request-body-min-properties-decreased
+  level: info
+  description: request body minProperties decreased
+- id: request-body-min-properties-increased
+  level: error
+  description: request body min properties increased
+- id: request-body-min-properties-set
+  level: error
+  description: request body minProperties set
+- id: request-body-min-properties-unset
+  level: info
+  description: request body minProperties unset
+- id: request-body-min-set
+  level: error
+  description: request body min set
+- id: request-body-min-unset
+  level: info
+  description: request body min unset
+- id: request-body-multiple-of-changed
+  level: error
+  description: request body multipleOf changed
+- id: request-body-multiple-of-generalized
+  level: info
+  description: request body multipleOf generalized
+- id: request-body-multiple-of-set
+  level: error
+  description: request body multipleOf set
+- id: request-body-multiple-of-unset
+  level: info
+  description: request body multipleOf unset
+- id: request-body-not-added
+  level: error
+  description: not constraint added to request body
+- id: request-body-not-removed
+  level: info
+  description: not constraint removed from request body
+- id: request-body-one-of-added
+  level: info
+  description: sub-schema added to oneOf in request body
+- id: request-body-one-of-removed
+  level: error
+  description: sub-schema deleted from oneOf in request body
+- id: request-body-pattern-property-added
+  level: error
+  description: pattern property added to request body
+- id: request-body-pattern-property-removed
+  level: info
+  description: pattern property removed from request body
+- id: request-body-prefix-items-added
+  level: warning
+  description: sub-schema added to prefixItems in request body
+- id: request-body-prefix-items-removed
+  level: warning
+  description: sub-schema removed from prefixItems in request body
+- id: request-body-property-names-added
+  level: error
+  description: propertyNames constraint added to request body
+- id: request-body-property-names-removed
+  level: info
+  description: propertyNames constraint removed from request body
+- id: request-body-removed
+  level: error
+  description: request body removed
+- id: request-body-schema-became-false
+  level: error
+  description: request body schema became the boolean `false`
+- id: request-body-schema-became-not-false
+  level: info
+  description: request body schema is no longer the boolean `false`
+- id: request-body-then-added
+  level: error
+  description: then subschema added to request body
+- id: request-body-then-removed
+  level: info
+  description: then subschema removed from request body
+- id: request-body-type-changed
+  level: error
+  description: request body type changed
+- id: request-body-type-compatible
+  level: info
+  description: request body type changed but backward compatible
+- id: request-body-type-generalized
+  level: info
+  description: request body type generalized
+- id: request-body-unevaluated-items-added
+  level: error
+  description: unevaluatedItems constraint added to request body
+- id: request-body-unevaluated-items-removed
+  level: info
+  description: unevaluatedItems constraint removed from request body
+- id: request-body-unevaluated-properties-added
+  level: error
+  description: unevaluatedProperties constraint added to request body
+- id: request-body-unevaluated-properties-removed
+  level: info
+  description: unevaluatedProperties constraint removed from request body
+- id: request-body-unique-items-set
+  level: error
+  description: request body uniqueItems set
+- id: request-body-unique-items-unset
+  level: info
+  description: request body uniqueItems unset
+- id: request-body-wrapped-in-one-of
+  level: error
+  description: request body wrapped in a oneOf
+- id: request-body-wrapped-in-one-of-original-preserved
+  level: warning
+  description: request body wrapped in a oneOf that keeps the original schema
+- id: request-header-property-became-enum
+  level: error
+  description: request header property restricted to enum
+- id: request-header-property-became-required
+  level: error
+  description: request header property became required
+- id: request-optional-property-became-not-read-only
+  level: info
+  description: request optional property became not read-only
+- id: request-optional-property-became-not-write-only
+  level: info
+  description: request optional property became not write-only
+- id: request-optional-property-became-read-only
+  level: warning
+  description: request optional property became read-only
+- id: request-optional-property-became-write-only
+  level: info
+  description: request optional property became write-only
+- id: request-parameter-became-enum
+  level: error
+  description: request parameter restricted to enum
+- id: request-parameter-became-not-enum
+  level: info
+  description: request parameter enum removed
+- id: request-parameter-became-not-nullable
+  level: error
+  description: request parameter became not nullable
+- id: request-parameter-became-nullable
+  level: info
+  description: request parameter became nullable
+- id: request-parameter-became-optional
+  level: info
+  description: request parameter became optional
+- id: request-parameter-became-required
+  level: error
+  description: request parameter became required
+- id: request-parameter-default-value-added
+  level: info
+  description: request parameter default value set
+- id: request-parameter-default-value-changed
+  level: info
+  description: request parameter default value changed
+- id: request-parameter-default-value-removed
+  level: info
+  description: request parameter default value unset
+- id: request-parameter-deprecated
+  level: info
+  description: request parameter deprecated
+- id: request-parameter-deprecated-sunset-missing
+  level: error
+  description: request parameter deprecated without sunset date
+- id: request-parameter-enum-value-added
+  level: info
+  description: request parameter enum value added
+- id: request-parameter-enum-value-removed
+  level: error
+  description: request parameter enum value deleted
+- id: request-parameter-exclusive-max-decreased
+  level: error
+  description: request parameter exclusiveMaximum decreased
+- id: request-parameter-exclusive-max-increased
+  level: info
+  description: request parameter exclusiveMaximum increased
+- id: request-parameter-exclusive-max-set
+  level: error
+  description: request parameter exclusiveMaximum set
+- id: request-parameter-exclusive-max-unset
+  level: info
+  description: request parameter exclusiveMaximum unset
+- id: request-parameter-exclusive-min-decreased
+  level: info
+  description: request parameter exclusiveMinimum decreased
+- id: request-parameter-exclusive-min-increased
+  level: error
+  description: request parameter exclusiveMinimum increased
+- id: request-parameter-exclusive-min-set
+  level: error
+  description: request parameter exclusiveMinimum set
+- id: request-parameter-exclusive-min-unset
+  level: info
+  description: request parameter exclusiveMinimum unset
+- id: request-parameter-list-of-types-narrowed
+  level: error
+  description: request parameter list-of-types narrowed
+- id: request-parameter-list-of-types-widened
+  level: info
+  description: request parameter list-of-types widened
+- id: request-parameter-max-contains-decreased
+  level: error
+  description: request parameter maxContains decreased
+- id: request-parameter-max-contains-increased
+  level: info
+  description: request parameter maxContains increased
+- id: request-parameter-max-contains-set
+  level: error
+  description: request parameter maxContains set
+- id: request-parameter-max-contains-unset
+  level: info
+  description: request parameter maxContains unset
+- id: request-parameter-max-decreased
+  level: error
+  description: request parameter max decreased
+- id: request-parameter-max-increased
+  level: info
+  description: request parameter max increased
+- id: request-parameter-max-items-decreased
+  level: error
+  description: request parameter max items decreased
+- id: request-parameter-max-items-increased
+  level: info
+  description: request parameter max items increased
+- id: request-parameter-max-items-set
+  level: error
+  description: request parameter maxItems set
+- id: request-parameter-max-items-unset
+  level: info
+  description: request parameter maxItems unset
+- id: request-parameter-max-length-decreased
+  level: error
+  description: request parameter max length decreased
+- id: request-parameter-max-length-increased
+  level: info
+  description: request parameter max length increased
+- id: request-parameter-max-length-set
+  level: error
+  description: request parameter max length set
+- id: request-parameter-max-length-unset
+  level: info
+  description: request parameter maxLength unset
+- id: request-parameter-max-properties-decreased
+  level: error
+  description: request parameter maxProperties decreased
+- id: request-parameter-max-properties-increased
+  level: info
+  description: request parameter maxProperties increased
+- id: request-parameter-max-properties-set
+  level: error
+  description: request parameter maxProperties set
+- id: request-parameter-max-properties-unset
+  level: info
+  description: request parameter maxProperties unset
+- id: request-parameter-max-set
+  level: error
+  description: request parameter max set
+- id: request-parameter-max-unset
+  level: info
+  description: request parameter max unset
+- id: request-parameter-min-contains-decreased
+  level: info
+  description: request parameter minContains decreased
+- id: request-parameter-min-contains-increased
+  level: error
+  description: request parameter minContains increased
+- id: request-parameter-min-contains-set
+  level: error
+  description: request parameter minContains set
+- id: request-parameter-min-contains-unset
+  level: info
+  description: request parameter minContains unset
+- id: request-parameter-min-decreased
+  level: info
+  description: request parameter min decreased
+- id: request-parameter-min-increased
+  level: error
+  description: request parameter min increased
+- id: request-parameter-min-items-decreased
+  level: info
+  description: request parameter min items decreased
+- id: request-parameter-min-items-increased
+  level: error
+  description: request parameter min items increased
+- id: request-parameter-min-items-set
+  level: error
+  description: request parameter min items set
+- id: request-parameter-min-items-unset
+  level: info
+  description: request parameter minItems unset
+- id: request-parameter-min-length-decreased
+  level: info
+  description: request parameter min length decreased
+- id: request-parameter-min-length-increased
+  level: error
+  description: request parameter min length increased
+- id: request-parameter-min-length-set
+  level: error
+  description: request parameter minLength set
+- id: request-parameter-min-length-unset
+  level: info
+  description: request parameter minLength unset
+- id: request-parameter-min-properties-decreased
+  level: info
+  description: request parameter minProperties decreased
+- id: request-parameter-min-properties-increased
+  level: error
+  description: request parameter minProperties increased
+- id: request-parameter-min-properties-set
+  level: error
+  description: request parameter minProperties set
+- id: request-parameter-min-properties-unset
+  level: info
+  description: request parameter minProperties unset
+- id: request-parameter-min-set
+  level: error
+  description: request parameter min set
+- id: request-parameter-min-unset
+  level: info
+  description: request parameter min unset
+- id: request-parameter-multiple-of-set
+  level: error
+  description: request parameter multipleOf set
+- id: request-parameter-multiple-of-unset
+  level: info
+  description: request parameter multipleOf unset
+- id: request-parameter-pattern-added
+  level: error
+  description: request parameter pattern set
+- id: request-parameter-pattern-changed
+  level: warning
+  description: request parameter pattern changed
+- id: request-parameter-pattern-generalized
+  level: info
+  description: request parameter pattern generalized
+- id: request-parameter-pattern-removed
+  level: info
+  description: request parameter pattern unset
+- id: request-parameter-property-became-not-enum
+  level: info
+  description: request parameter property enum removed
+- id: request-parameter-property-became-not-nullable
+  level: error
+  description: request parameter property became not nullable
+- id: request-parameter-property-became-nullable
+  level: info
+  description: request parameter property became nullable
+- id: request-parameter-property-enum-value-added
+  level: info
+  description: request parameter property enum value added
+- id: request-parameter-property-enum-value-removed
+  level: error
+  description: request parameter property enum value removed
+- id: request-parameter-property-list-of-types-narrowed
+  level: error
+  description: request parameter property list-of-types narrowed
+- id: request-parameter-property-list-of-types-widened
+  level: info
+  description: request parameter property list-of-types widened
+- id: request-parameter-property-schema-became-false
+  level: error
+  description: request parameter property schema became the boolean `false`
+- id: request-parameter-property-schema-became-not-false
+  level: info
+  description: request parameter property schema is no longer the boolean `false`
+- id: request-parameter-property-type-changed
+  level: warning
+  description: request parameter property type changed
+- id: request-parameter-property-type-generalized
+  level: info
+  description: request parameter property type generalized
+- id: request-parameter-property-type-specialized
+  level: error
+  description: request parameter property type specialized
+- id: request-parameter-reactivated
+  level: info
+  description: request parameter reactivated (deprecation set to false)
+- id: request-parameter-removed
+  level: warning
+  description: request parameter deleted
+- id: request-parameter-removed-before-sunset
+  level: error
+  description: request parameter deleted before sunset date
+- id: request-parameter-removed-with-deprecation
+  level: info
+  description: request parameter deleted after deprecation
+- id: request-parameter-schema-became-false
+  level: error
+  description: request parameter schema became the boolean `false`
+- id: request-parameter-schema-became-not-false
+  level: info
+  description: request parameter schema is no longer the boolean `false`
+- id: request-parameter-sunset-date-changed-earlier
+  level: error
+  description: request parameter sunset date moved earlier than the one clients were given
+- id: request-parameter-sunset-date-changed-too-small
+  level: error
+  description: request parameter sunset date moved below min required deprecation days
+- id: request-parameter-sunset-date-too-small
+  level: error
+  description: deprecated request parameter sunset before min required deprecation days
+- id: request-parameter-sunset-deleted
+  level: error
+  description: request parameter sunset date deleted while still deprecated
+- id: request-parameter-sunset-parse
+  level: error
+  description: request parameter deprecated with invalid sunset date
+- id: request-parameter-type-changed
+  level: error
+  description: request parameter type changed
+- id: request-parameter-type-generalized
+  level: info
+  description: request parameter type generalized
+- id: request-parameter-x-extensible-enum-value-removed
+  level: error
+  description: request parameter x-extensible-enum value deleted
+- id: request-property-all-of-added
+  level: error
+  description: sub-schema added to allOf in request property
+- id: request-property-all-of-added-annotation-only
+  level: info
+  description: annotation-only sub-schema added to allOf in request property (no wire-contract effect)
+- id: request-property-all-of-removed
+  level: info
+  description: sub-schema deleted from allOf in request property
+- id: request-property-all-of-removed-annotation-only
+  level: info
+  description: annotation-only sub-schema removed from allOf in request property (no wire-contract effect)
+- id: request-property-any-of-added
+  level: info
+  description: sub-schema added to anyOf in request property
+- id: request-property-any-of-removed
+  level: error
+  description: sub-schema deleted from anyOf in request property
+- id: request-property-became-enum
+  level: error
+  description: request property restricted to enum
+- id: request-property-became-not-enum
+  level: info
+  description: request property enum removed
+- id: request-property-became-not-nullable
+  level: error
+  description: request property became not nullable
+- id: request-property-became-nullable
+  level: info
+  description: request property became nullable
+- id: request-property-became-optional
+  level: info
+  description: request property became optional
+- id: request-property-became-required
+  level: error
+  description: request property became required
+- id: request-property-became-required-with-default
+  level: error
+  description: request property with a default value became required
+- id: request-property-const-added
+  level: error
+  description: request property const value set
+- id: request-property-const-changed
+  level: error
+  description: request property const value modified
+- id: request-property-const-removed
+  level: info
+  description: request property const value unset
+- id: request-property-contains-added
+  level: error
+  description: contains constraint added to request property
+- id: request-property-contains-removed
+  level: info
+  description: contains constraint removed from request property
+- id: request-property-content-encoding-changed
+  level: error
+  description: request property contentEncoding changed
+- id: request-property-content-media-type-changed
+  level: error
+  description: request property contentMediaType changed
+- id: request-property-content-schema-added
+  level: error
+  description: contentSchema added to request property
+- id: request-property-content-schema-removed
+  level: info
+  description: contentSchema removed from request property
+- id: request-property-default-value-added
+  level: info
+  description: request property default value set
+- id: request-property-default-value-changed
+  level: info
+  description: request property default value changed
+- id: request-property-default-value-removed
+  level: info
+  description: request property default value unset
+- id: request-property-dependent-required-added
+  level: error
+  description: request property dependentRequired added
+- id: request-property-dependent-required-changed
+  level: error
+  description: request property dependentRequired changed
+- id: request-property-dependent-required-removed
+  level: info
+  description: request property dependentRequired removed
+- id: request-property-dependent-schema-added
+  level: error
+  description: dependent schema added to request property
+- id: request-property-dependent-schema-removed
+  level: info
+  description: dependent schema removed from request property
+- id: request-property-deprecated
+  level: info
+  description: request property deprecated
+- id: request-property-deprecated-sunset-invalid
+  level: error
+  description: request property deprecated with invalid sunset date
+- id: request-property-deprecated-sunset-missing
+  level: error
+  description: request property deprecated without sunset date
+- id: request-property-deprecated-with-sunset
+  level: info
+  description: request property deprecated with sunset date
+- id: request-property-discriminator-added
+  level: info
+  description: request property discriminator added
+- id: request-property-discriminator-mapping-added
+  level: info
+  description: request property discriminator mapping added
+- id: request-property-discriminator-mapping-changed
+  level: info
+  description: request property discriminator mapping changed
+- id: request-property-discriminator-mapping-deleted
+  level: info
+  description: request property discriminator mapping deleted
+- id: request-property-discriminator-property-name-changed
+  level: info
+  description: request property discriminator property name changed
+- id: request-property-discriminator-removed
+  level: info
+  description: request property discriminator removed
+- id: request-property-else-added
+  level: error
+  description: else subschema added to request property
+- id: request-property-else-removed
+  level: info
+  description: else subschema removed from request property
+- id: request-property-enum-value-added
+  level: info
+  description: request property enum value added
+- id: request-property-enum-value-removed
+  level: error
+  description: request property enum value removed
+- id: request-property-exclusive-max-decreased
+  level: error
+  description: request property exclusiveMaximum decreased
+- id: request-property-exclusive-max-increased
+  level: info
+  description: request property exclusiveMaximum increased
+- id: request-property-exclusive-max-set
+  level: error
+  description: request property exclusiveMaximum set
+- id: request-property-exclusive-max-unset
+  level: info
+  description: request property exclusiveMaximum unset
+- id: request-property-exclusive-min-decreased
+  level: info
+  description: request property exclusiveMinimum decreased
+- id: request-property-exclusive-min-increased
+  level: error
+  description: request property exclusiveMinimum increased
+- id: request-property-exclusive-min-set
+  level: error
+  description: request property exclusiveMinimum set
+- id: request-property-exclusive-min-unset
+  level: info
+  description: request property exclusiveMinimum unset
+- id: request-property-if-added
+  level: error
+  description: if subschema added to request property
+- id: request-property-if-removed
+  level: info
+  description: if subschema removed from request property
+- id: request-property-list-of-types-narrowed
+  level: error
+  description: request property list-of-types narrowed
+- id: request-property-list-of-types-widened
+  level: info
+  description: request property list-of-types widened
+- id: request-property-max-contains-decreased
+  level: error
+  description: request property maxContains decreased
+- id: request-property-max-contains-increased
+  level: info
+  description: request property maxContains increased
+- id: request-property-max-contains-set
+  level: error
+  description: request property maxContains set
+- id: request-property-max-contains-unset
+  level: info
+  description: request property maxContains unset
+- id: request-property-max-decreased
+  level: error
+  description: request property max decreased
+- id: request-property-max-increased
+  level: info
+  description: request property max increased
+- id: request-property-max-items-decreased
+  level: error
+  description: request property max items decreased
+- id: request-property-max-items-increased
+  level: info
+  description: request property max items increased
+- id: request-property-max-items-set
+  level: error
+  description: request property max items set
+- id: request-property-max-items-unset
+  level: info
+  description: request property maxItems unset
+- id: request-property-max-length-decreased
+  level: error
+  description: request property max length decreased
+- id: request-property-max-length-increased
+  level: info
+  description: request property max length increased
+- id: request-property-max-length-set
+  level: error
+  description: request property max length set
+- id: request-property-max-length-unset
+  level: info
+  description: request property maxLength unset
+- id: request-property-max-properties-decreased
+  level: error
+  description: request property max properties decreased
+- id: request-property-max-properties-increased
+  level: info
+  description: request property max properties increased
+- id: request-property-max-properties-set
+  level: error
+  description: request property max properties set
+- id: request-property-max-properties-unset
+  level: info
+  description: request property maxProperties unset
+- id: request-property-max-set
+  level: error
+  description: request property max set
+- id: request-property-max-unset
+  level: info
+  description: request property max unset
+- id: request-property-min-contains-decreased
+  level: info
+  description: request property minContains decreased
+- id: request-property-min-contains-increased
+  level: error
+  description: request property minContains increased
+- id: request-property-min-contains-set
+  level: error
+  description: request property minContains set
+- id: request-property-min-contains-unset
+  level: info
+  description: request property minContains unset
+- id: request-property-min-decreased
+  level: info
+  description: request property min decreased
+- id: request-property-min-increased
+  level: error
+  description: request property min increased
+- id: request-property-min-items-decreased
+  level: info
+  description: request property minItems decreased
+- id: request-property-min-items-increased
+  level: error
+  description: request property min items increased
+- id: request-property-min-items-set
+  level: error
+  description: request property min items set
+- id: request-property-min-items-unset
+  level: info
+  description: request property minItems unset
+- id: request-property-min-length-decreased
+  level: info
+  description: request property min length decreased
+- id: request-property-min-length-increased
+  level: error
+  description: request property min length increased
+- id: request-property-min-length-set
+  level: error
+  description: request property minLength set
+- id: request-property-min-length-unset
+  level: info
+  description: request property minLength unset
+- id: request-property-min-properties-decreased
+  level: info
+  description: request property minProperties decreased
+- id: request-property-min-properties-increased
+  level: error
+  description: request property min properties increased
+- id: request-property-min-properties-set
+  level: error
+  description: request property minProperties set
+- id: request-property-min-properties-unset
+  level: info
+  description: request property minProperties unset
+- id: request-property-min-set
+  level: error
+  description: request property min set
+- id: request-property-min-unset
+  level: info
+  description: request property min unset
+- id: request-property-multiple-of-changed
+  level: error
+  description: request property multipleOf changed
+- id: request-property-multiple-of-generalized
+  level: info
+  description: request property multipleOf generalized
+- id: request-property-multiple-of-set
+  level: error
+  description: request property multipleOf set
+- id: request-property-multiple-of-unset
+  level: info
+  description: request property multipleOf unset
+- id: request-property-not-added
+  level: error
+  description: not constraint added to request property
+- id: request-property-not-removed
+  level: info
+  description: not constraint removed from request property
+- id: request-property-one-of-added
+  level: info
+  description: sub-schema added to oneOf in request property
+- id: request-property-one-of-removed
+  level: error
+  description: sub-schema deleted from oneOf in request property
+- id: request-property-pattern-added
+  level: error
+  description: request property pattern set
+- id: request-property-pattern-changed
+  level: warning
+  description: request property pattern changed
+- id: request-property-pattern-generalized
+  level: info
+  description: request property pattern generalized
+- id: request-property-pattern-property-added
+  level: error
+  description: pattern property added to request property
+- id: request-property-pattern-property-removed
+  level: info
+  description: pattern property removed from request property
+- id: request-property-pattern-removed
+  level: info
+  description: request property pattern unset
+- id: request-property-prefix-items-added
+  level: warning
+  description: sub-schema added to prefixItems in request property
+- id: request-property-prefix-items-removed
+  level: warning
+  description: sub-schema removed from prefixItems in request property
+- id: request-property-property-names-added
+  level: error
+  description: propertyNames constraint added to request property
+- id: request-property-property-names-removed
+  level: info
+  description: propertyNames constraint removed from request property
+- id: request-property-reactivated
+  level: info
+  description: request property reactivated (deprecation set to false)
+- id: request-property-removed
+  level: warning
+  description: request property removed
+- id: request-property-removed-before-sunset
+  level: error
+  description: request property removed before sunset date
+- id: request-property-removed-with-deprecation
+  level: info
+  description: request property removed after deprecation
+- id: request-property-schema-became-false
+  level: error
+  description: request property schema became the boolean `false`
+- id: request-property-schema-became-not-false
+  level: info
+  description: request property schema is no longer the boolean `false`
+- id: request-property-stability-decreased
+  level: error
+  description: request property stability level decreased
+- id: request-property-stability-increased
+  level: info
+  description: request property stability level increased
+- id: request-property-sunset-date-changed-earlier
+  level: error
+  description: request property sunset date moved earlier than the one clients were given
+- id: request-property-sunset-date-changed-too-small
+  level: error
+  description: request property sunset date moved below min required deprecation days
+- id: request-property-sunset-date-too-small
+  level: error
+  description: deprecated request property sunset before min required deprecation days
+- id: request-property-sunset-deleted
+  level: error
+  description: request property sunset date deleted while still deprecated
+- id: request-property-then-added
+  level: error
+  description: then subschema added to request property
+- id: request-property-then-removed
+  level: info
+  description: then subschema removed from request property
+- id: request-property-type-changed
+  level: error
+  description: request property type changed
+- id: request-property-type-compatible
+  level: info
+  description: request property type changed but backward compatible
+- id: request-property-type-generalized
+  level: info
+  description: request property type generalized
+- id: request-property-unevaluated-items-added
+  level: error
+  description: unevaluatedItems constraint added to request property
+- id: request-property-unevaluated-items-removed
+  level: info
+  description: unevaluatedItems constraint removed from request property
+- id: request-property-unevaluated-properties-added
+  level: error
+  description: unevaluatedProperties constraint added to request property
+- id: request-property-unevaluated-properties-removed
+  level: info
+  description: unevaluatedProperties constraint removed from request property
+- id: request-property-unique-items-set
+  level: error
+  description: request property uniqueItems set
+- id: request-property-unique-items-unset
+  level: info
+  description: request property uniqueItems unset
+- id: request-property-x-extensible-enum-value-removed
+  level: error
+  description: request property x-extensible-enum value removed
+- id: request-read-only-property-enum-value-removed
+  level: info
+  description: request read-only property enum value removed
+- id: request-read-only-property-exclusive-max-decreased
+  level: info
+  description: request read-only property exclusiveMaximum decreased
+- id: request-read-only-property-exclusive-min-increased
+  level: info
+  description: request read-only property exclusiveMinimum increased
+- id: request-read-only-property-max-decreased
+  level: info
+  description: request read-only property max decreased
+- id: request-read-only-property-max-items-decreased
+  level: info
+  description: request read-only property max items decreased
+- id: request-read-only-property-max-length-decreased
+  level: info
+  description: request read-only property max length decreased
+- id: request-read-only-property-max-properties-decreased
+  level: info
+  description: request read-only property max properties decreased
+- id: request-read-only-property-min-increased
+  level: info
+  description: request read-only property min increased
+- id: request-required-property-became-not-read-only
+  level: error
+  description: request required property became not read-only
+- id: request-required-property-became-not-read-only-in-openapi-31
+  level: info
+  description: request required property became not read-only in OpenAPI 3.1 or later
+- id: request-required-property-became-not-write-only
+  level: info
+  description: request required property became not write-only
+- id: request-required-property-became-read-only
+  level: warning
+  description: request required property became read-only
+- id: request-required-property-became-write-only
+  level: info
+  description: request required property became write-only
+- id: required-response-header-removed
+  level: error
+  description: required response header removed
+- id: response-body-all-of-added
+  level: info
+  description: sub-schema added to allOf in response body
+- id: response-body-all-of-added-annotation-only
+  level: info
+  description: annotation-only sub-schema added to allOf in response body (no wire-contract effect)
+- id: response-body-all-of-removed
+  level: error
+  description: sub-schema removed from allOf in response body
+- id: response-body-all-of-removed-annotation-only
+  level: info
+  description: annotation-only sub-schema removed from allOf in response body (no wire-contract effect)
+- id: response-body-any-of-added
+  level: error
+  description: sub-schema added to anyOf in response body
+- id: response-body-any-of-removed
+  level: info
+  description: sub-schema removed from anyOf in response body
+- id: response-body-became-not-nullable
+  level: info
+  description: response body became not nullable
+- id: response-body-became-nullable
+  level: error
+  description: response body became nullable
+- id: response-body-const-added
+  level: info
+  description: response body const value set
+- id: response-body-const-changed
+  level: error
+  description: response body const value modified
+- id: response-body-const-removed
+  level: error
+  description: response body const value unset
+- id: response-body-contains-added
+  level: info
+  description: contains constraint added to response body
+- id: response-body-contains-removed
+  level: error
+  description: contains constraint removed from response body
+- id: response-body-content-encoding-changed
+  level: error
+  description: response body contentEncoding changed
+- id: response-body-content-media-type-changed
+  level: error
+  description: response body contentMediaType changed
+- id: response-body-content-schema-added
+  level: info
+  description: contentSchema added to response body
+- id: response-body-content-schema-removed
+  level: error
+  description: contentSchema removed from response body
+- id: response-body-default-value-added
+  level: info
+  description: response body default value set
+- id: response-body-default-value-changed
+  level: info
+  description: response body default value changed
+- id: response-body-default-value-removed
+  level: info
+  description: response body default value unset
+- id: response-body-dependent-required-added
+  level: info
+  description: response body dependentRequired added
+- id: response-body-dependent-required-changed
+  level: error
+  description: response body dependentRequired changed
+- id: response-body-dependent-required-removed
+  level: error
+  description: response body dependentRequired removed
+- id: response-body-dependent-schema-added
+  level: info
+  description: dependent schema added to response body
+- id: response-body-dependent-schema-removed
+  level: error
+  description: dependent schema removed from response body
+- id: response-body-discriminator-added
+  level: info
+  description: response body discriminator added
+- id: response-body-discriminator-mapping-added
+  level: info
+  description: response body discriminator mapping added
+- id: response-body-discriminator-mapping-changed
+  level: info
+  description: response body discriminator mapping changed
+- id: response-body-discriminator-mapping-deleted
+  level: info
+  description: response body discriminator mapping deleted
+- id: response-body-discriminator-property-name-changed
+  level: info
+  description: response body discriminator property name changed
+- id: response-body-discriminator-removed
+  level: info
+  description: response body discriminator removed
+- id: response-body-else-added
+  level: info
+  description: else subschema added to response body
+- id: response-body-else-removed
+  level: error
+  description: else subschema removed from response body
+- id: response-body-exclusive-max-decreased
+  level: info
+  description: response body exclusiveMaximum decreased
+- id: response-body-exclusive-max-increased
+  level: error
+  description: response body exclusiveMaximum increased
+- id: response-body-exclusive-max-set
+  level: info
+  description: response body exclusiveMaximum set
+- id: response-body-exclusive-max-unset
+  level: error
+  description: response body exclusiveMaximum unset
+- id: response-body-exclusive-min-decreased
+  level: error
+  description: response body exclusiveMinimum decreased
+- id: response-body-exclusive-min-increased
+  level: info
+  description: response body exclusiveMinimum increased
+- id: response-body-exclusive-min-set
+  level: info
+  description: response body exclusiveMinimum set
+- id: response-body-exclusive-min-unset
+  level: error
+  description: response body exclusiveMinimum unset
+- id: response-body-if-added
+  level: info
+  description: if subschema added to response body
+- id: response-body-if-removed
+  level: error
+  description: if subschema removed from response body
+- id: response-body-list-of-types-narrowed
+  level: info
+  description: response body list-of-types narrowed
+- id: response-body-list-of-types-widened
+  level: error
+  description: response body list-of-types widened
+- id: response-body-max-contains-decreased
+  level: info
+  description: response body maxContains decreased
+- id: response-body-max-contains-increased
+  level: error
+  description: response body maxContains increased
+- id: response-body-max-contains-set
+  level: info
+  description: response body maxContains set
+- id: response-body-max-contains-unset
+  level: error
+  description: response body maxContains unset
+- id: response-body-max-decreased
+  level: info
+  description: response body max decreased
+- id: response-body-max-increased
+  level: error
+  description: response body max increased
+- id: response-body-max-items-decreased
+  level: info
+  description: response body maxItems decreased
+- id: response-body-max-items-increased
+  level: error
+  description: response body max items increased
+- id: response-body-max-items-set
+  level: info
+  description: response body maxItems set
+- id: response-body-max-items-unset
+  level: error
+  description: response body maxItems unset
+- id: response-body-max-length-decreased
+  level: info
+  description: response body maxLength decreased
+- id: response-body-max-length-increased
+  level: error
+  description: response body max length increased
+- id: response-body-max-length-set
+  level: info
+  description: response body maxLength set
+- id: response-body-max-length-unset
+  level: error
+  description: response body max length unset
+- id: response-body-max-properties-decreased
+  level: info
+  description: response body maxProperties decreased
+- id: response-body-max-properties-increased
+  level: error
+  description: response body max properties increased
+- id: response-body-max-properties-set
+  level: info
+  description: response body maxProperties set
+- id: response-body-max-properties-unset
+  level: error
+  description: response body maxProperties unset
+- id: response-body-max-set
+  level: info
+  description: response body max set
+- id: response-body-max-unset
+  level: error
+  description: response body max unset
+- id: response-body-media-type-item-schema-added
+  level: info
+  description: response media-type item schema added
+- id: response-body-media-type-item-schema-removed
+  level: error
+  description: response media-type item schema removed
+- id: response-body-media-type-item-schema-removed-untyped
+  level: error
+  description: response media-type item schema removed, leaving the body untyped
+- id: response-body-media-type-schema-added
+  level: info
+  description: response media-type schema added
+- id: response-body-media-type-schema-removed
+  level: error
+  description: response media-type schema removed
+- id: response-body-min-contains-decreased
+  level: error
+  description: response body minContains decreased
+- id: response-body-min-contains-increased
+  level: info
+  description: response body minContains increased
+- id: response-body-min-contains-set
+  level: info
+  description: response body minContains set
+- id: response-body-min-contains-unset
+  level: error
+  description: response body minContains unset
+- id: response-body-min-decreased
+  level: error
+  description: response body min decreased
+- id: response-body-min-increased
+  level: info
+  description: response body min increased
+- id: response-body-min-items-decreased
+  level: error
+  description: response body min items decreased
+- id: response-body-min-items-increased
+  level: info
+  description: response body minItems increased
+- id: response-body-min-items-set
+  level: info
+  description: response body minItems set
+- id: response-body-min-items-unset
+  level: error
+  description: response body min items unset
+- id: response-body-min-length-decreased
+  level: error
+  description: response body min length decreased
+- id: response-body-min-length-increased
+  level: info
+  description: response body minLength increased
+- id: response-body-min-length-set
+  level: info
+  description: response body minLength set
+- id: response-body-min-length-unset
+  level: error
+  description: response body minLength unset
+- id: response-body-min-properties-decreased
+  level: error
+  description: response body min properties decreased
+- id: response-body-min-properties-increased
+  level: info
+  description: response body minProperties increased
+- id: response-body-min-properties-set
+  level: info
+  description: response body minProperties set
+- id: response-body-min-properties-unset
+  level: error
+  description: response body minProperties unset
+- id: response-body-min-set
+  level: info
+  description: response body min set
+- id: response-body-min-unset
+  level: error
+  description: response body min unset
+- id: response-body-multiple-of-changed
+  level: error
+  description: response body multipleOf changed
+- id: response-body-multiple-of-set
+  level: info
+  description: response body multipleOf set
+- id: response-body-multiple-of-specialized
+  level: info
+  description: response body multipleOf specialized
+- id: response-body-multiple-of-unset
+  level: error
+  description: response body multipleOf unset
+- id: response-body-not-added
+  level: info
+  description: not constraint added to response body
+- id: response-body-not-removed
+  level: error
+  description: not constraint removed from response body
+- id: response-body-one-of-added
+  level: error
+  description: sub-schema added to oneOf in response body
+- id: response-body-one-of-removed
+  level: info
+  description: sub-schema removed from oneOf in response body
+- id: response-body-pattern-property-added
+  level: info
+  description: pattern property added to response body
+- id: response-body-pattern-property-removed
+  level: error
+  description: pattern property removed from response body
+- id: response-body-prefix-items-added
+  level: warning
+  description: sub-schema added to prefixItems in response body
+- id: response-body-prefix-items-removed
+  level: warning
+  description: sub-schema removed from prefixItems in response body
+- id: response-body-property-names-added
+  level: info
+  description: propertyNames constraint added to response body
+- id: response-body-property-names-removed
+  level: error
+  description: propertyNames constraint removed from response body
+- id: response-body-schema-became-false
+  level: error
+  description: response body schema became the boolean `false`
+- id: response-body-schema-became-not-false
+  level: info
+  description: response body schema is no longer the boolean `false`
+- id: response-body-then-added
+  level: info
+  description: then subschema added to response body
+- id: response-body-then-removed
+  level: error
+  description: then subschema removed from response body
+- id: response-body-type-changed
+  level: error
+  description: response body type changed
+- id: response-body-type-compatible
+  level: info
+  description: response body type changed but backward compatible
+- id: response-body-type-generalized
+  level: error
+  description: response body type generalized
+- id: response-body-type-specialized
+  level: info
+  description: response body type specialized
+- id: response-body-unevaluated-items-added
+  level: info
+  description: unevaluatedItems constraint added to response body
+- id: response-body-unevaluated-items-removed
+  level: error
+  description: unevaluatedItems constraint removed from response body
+- id: response-body-unevaluated-properties-added
+  level: info
+  description: unevaluatedProperties constraint added to response body
+- id: response-body-unevaluated-properties-removed
+  level: error
+  description: unevaluatedProperties constraint removed from response body
+- id: response-body-unique-items-unset
+  level: error
+  description: response body uniqueItems unset
+- id: response-body-wrapped-in-one-of
+  level: error
+  description: response body wrapped in a oneOf
+- id: response-body-wrapped-in-one-of-original-preserved
+  level: warning
+  description: response body wrapped in a oneOf that keeps the original schema
+- id: response-header-added
+  level: info
+  description: response header added
+- id: response-header-became-not-nullable
+  level: info
+  description: response header became not nullable
+- id: response-header-became-nullable
+  level: error
+  description: response header became nullable
+- id: response-header-became-optional
+  level: error
+  description: response header became optional
+- id: response-header-exclusive-max-decreased
+  level: info
+  description: response header exclusiveMaximum decreased
+- id: response-header-exclusive-max-increased
+  level: error
+  description: response header exclusiveMaximum increased
+- id: response-header-exclusive-max-set
+  level: info
+  description: response header exclusiveMaximum set
+- id: response-header-exclusive-max-unset
+  level: error
+  description: response header exclusiveMaximum unset
+- id: response-header-exclusive-min-decreased
+  level: error
+  description: response header exclusiveMinimum decreased
+- id: response-header-exclusive-min-increased
+  level: info
+  description: response header exclusiveMinimum increased
+- id: response-header-exclusive-min-set
+  level: info
+  description: response header exclusiveMinimum set
+- id: response-header-exclusive-min-unset
+  level: error
+  description: response header exclusiveMinimum unset
+- id: response-header-max-contains-decreased
+  level: info
+  description: response header maxContains decreased
+- id: response-header-max-contains-increased
+  level: error
+  description: response header maxContains increased
+- id: response-header-max-contains-set
+  level: info
+  description: response header maxContains set
+- id: response-header-max-contains-unset
+  level: error
+  description: response header maxContains unset
+- id: response-header-max-decreased
+  level: info
+  description: response header max decreased
+- id: response-header-max-increased
+  level: error
+  description: response header max increased
+- id: response-header-max-items-decreased
+  level: info
+  description: response header maxItems decreased
+- id: response-header-max-items-increased
+  level: error
+  description: response header maxItems increased
+- id: response-header-max-items-set
+  level: info
+  description: response header maxItems set
+- id: response-header-max-items-unset
+  level: error
+  description: response header maxItems unset
+- id: response-header-max-length-decreased
+  level: info
+  description: response header maxLength decreased
+- id: response-header-max-length-increased
+  level: error
+  description: response header maxLength increased
+- id: response-header-max-length-set
+  level: info
+  description: response header maxLength set
+- id: response-header-max-length-unset
+  level: error
+  description: response header maxLength unset
+- id: response-header-max-properties-decreased
+  level: info
+  description: response header maxProperties decreased
+- id: response-header-max-properties-increased
+  level: error
+  description: response header maxProperties increased
+- id: response-header-max-properties-set
+  level: info
+  description: response header maxProperties set
+- id: response-header-max-properties-unset
+  level: error
+  description: response header maxProperties unset
+- id: response-header-max-set
+  level: info
+  description: response header max set
+- id: response-header-max-unset
+  level: error
+  description: response header max unset
+- id: response-header-min-contains-decreased
+  level: error
+  description: response header minContains decreased
+- id: response-header-min-contains-increased
+  level: info
+  description: response header minContains increased
+- id: response-header-min-contains-set
+  level: info
+  description: response header minContains set
+- id: response-header-min-contains-unset
+  level: error
+  description: response header minContains unset
+- id: response-header-min-decreased
+  level: error
+  description: response header min decreased
+- id: response-header-min-increased
+  level: info
+  description: response header min increased
+- id: response-header-min-items-decreased
+  level: error
+  description: response header minItems decreased
+- id: response-header-min-items-increased
+  level: info
+  description: response header minItems increased
+- id: response-header-min-items-set
+  level: info
+  description: response header minItems set
+- id: response-header-min-items-unset
+  level: error
+  description: response header minItems unset
+- id: response-header-min-length-decreased
+  level: error
+  description: response header minLength decreased
+- id: response-header-min-length-increased
+  level: info
+  description: response header minLength increased
+- id: response-header-min-length-set
+  level: info
+  description: response header minLength set
+- id: response-header-min-length-unset
+  level: error
+  description: response header minLength unset
+- id: response-header-min-properties-decreased
+  level: error
+  description: response header minProperties decreased
+- id: response-header-min-properties-increased
+  level: info
+  description: response header minProperties increased
+- id: response-header-min-properties-set
+  level: info
+  description: response header minProperties set
+- id: response-header-min-properties-unset
+  level: error
+  description: response header minProperties unset
+- id: response-header-min-set
+  level: info
+  description: response header min set
+- id: response-header-min-unset
+  level: error
+  description: response header min unset
+- id: response-header-multiple-of-set
+  level: info
+  description: response header multipleOf set
+- id: response-header-multiple-of-unset
+  level: error
+  description: response header multipleOf unset
+- id: response-header-schema-became-false
+  level: info
+  description: response header schema became the boolean `false`
+- id: response-header-schema-became-not-false
+  level: error
+  description: response header schema is no longer the boolean `false`
+- id: response-header-type-changed
+  level: error
+  description: response header type changed
+- id: response-header-type-compatible
+  level: info
+  description: response header type changed but backward compatible
+- id: response-header-type-generalized
+  level: error
+  description: response header type generalized
+- id: response-header-type-specialized
+  level: info
+  description: response header type specialized
+- id: response-media-type-added
+  level: info
+  description: response media type added
+- id: response-media-type-name-changed
+  level: warning
+  description: response media type changed
+- id: response-media-type-name-generalized
+  level: error
+  description: response media type changed to a more general type
+- id: response-media-type-name-specialized
+  level: info
+  description: response media type changed to a more specific type
+- id: response-media-type-parameter-added
+  level: info
+  description: response media type parameter added
+- id: response-media-type-parameter-changed
+  level: error
+  description: response media type parameter value changed
+- id: response-media-type-parameter-removed
+  level: error
+  description: response media type parameter removed
+- id: response-media-type-removed
+  level: error
+  description: response media type removed
+- id: response-mediatype-became-enum
+  level: info
+  description: response mediatype restricted to enum
+- id: response-mediatype-became-not-enum
+  level: error
+  description: response mediatype enum removed
+- id: response-mediatype-enum-value-added
+  level: error
+  description: response mediatype enum value added
+- id: response-mediatype-enum-value-removed
+  level: info
+  description: response mediatype enum value removed
+- id: response-non-success-status-added
+  level: info
+  description: response non-success status added
+- id: response-non-success-status-removed
+  level: info
+  description: response non-success status removed
+- id: response-optional-property-added
+  level: info
+  description: response optional property added
+- id: response-optional-property-became-not-read-only
+  level: info
+  description: response optional property became not read-only
+- id: response-optional-property-became-not-write-only
+  level: info
+  description: response optional property became not write-only
+- id: response-optional-property-became-read-only
+  level: info
+  description: response optional property became read-only
+- id: response-optional-property-became-write-only
+  level: info
+  description: response optional property became write-only
+- id: response-optional-property-removed
+  level: info
+  description: response optional property removed
+- id: response-optional-write-only-property-added
+  level: info
+  description: response optional write-only property added
+- id: response-optional-write-only-property-removed
+  level: info
+  description: response optional write-only property removed
+- id: response-property-all-of-added
+  level: info
+  description: sub-schema added to allOf in response property
+- id: response-property-all-of-added-annotation-only
+  level: info
+  description: annotation-only sub-schema added to allOf in response property (no wire-contract effect)
+- id: response-property-all-of-removed
+  level: error
+  description: sub-schema removed from allOf in response property
+- id: response-property-all-of-removed-annotation-only
+  level: info
+  description: annotation-only sub-schema removed from allOf in response property (no wire-contract effect)
+- id: response-property-any-of-added
+  level: error
+  description: sub-schema added to anyOf in response property
+- id: response-property-any-of-removed
+  level: info
+  description: sub-schema removed from anyOf in response property
+- id: response-property-became-enum
+  level: info
+  description: response property restricted to enum
+- id: response-property-became-not-enum
+  level: error
+  description: response property enum removed
+- id: response-property-became-not-nullable
+  level: info
+  description: response property became not nullable
+- id: response-property-became-nullable
+  level: error
+  description: response property became nullable
+- id: response-property-became-optional
+  level: error
+  description: response property became optional
+- id: response-property-became-required
+  level: info
+  description: response property became required
+- id: response-property-const-added
+  level: info
+  description: response property const value set
+- id: response-property-const-changed
+  level: error
+  description: response property const value modified
+- id: response-property-const-removed
+  level: error
+  description: response property const value unset
+- id: response-property-contains-added
+  level: info
+  description: contains constraint added to response property
+- id: response-property-contains-removed
+  level: error
+  description: contains constraint removed from response property
+- id: response-property-content-encoding-changed
+  level: error
+  description: response property contentEncoding changed
+- id: response-property-content-media-type-changed
+  level: error
+  description: response property contentMediaType changed
+- id: response-property-content-schema-added
+  level: info
+  description: contentSchema added to response property
+- id: response-property-content-schema-removed
+  level: error
+  description: contentSchema removed from response property
+- id: response-property-default-value-added
+  level: info
+  description: response property default value set
+- id: response-property-default-value-changed
+  level: info
+  description: response property default value changed
+- id: response-property-default-value-removed
+  level: info
+  description: response property default value unset
+- id: response-property-dependent-required-added
+  level: info
+  description: response property dependentRequired added
+- id: response-property-dependent-required-changed
+  level: error
+  description: response property dependentRequired changed
+- id: response-property-dependent-required-removed
+  level: error
+  description: response property dependentRequired removed
+- id: response-property-dependent-schema-added
+  level: info
+  description: dependent schema added to response property
+- id: response-property-dependent-schema-removed
+  level: error
+  description: dependent schema removed from response property
+- id: response-property-deprecated
+  level: info
+  description: response property deprecated
+- id: response-property-deprecated-sunset-invalid
+  level: error
+  description: response property deprecated with invalid sunset date
+- id: response-property-deprecated-sunset-missing
+  level: error
+  description: response property deprecated without sunset date
+- id: response-property-deprecated-with-sunset
+  level: info
+  description: response property deprecated with sunset date
+- id: response-property-discriminator-added
+  level: info
+  description: response property discriminator added
+- id: response-property-discriminator-mapping-added
+  level: info
+  description: response property discriminator mapping added
+- id: response-property-discriminator-mapping-changed
+  level: info
+  description: response property discriminator mapping changed
+- id: response-property-discriminator-mapping-deleted
+  level: info
+  description: response property discriminator mapping deleted
+- id: response-property-discriminator-property-name-changed
+  level: info
+  description: response property discriminator property name changed
+- id: response-property-discriminator-removed
+  level: info
+  description: response property discriminator removed
+- id: response-property-else-added
+  level: info
+  description: else subschema added to response property
+- id: response-property-else-removed
+  level: error
+  description: else subschema removed from response property
+- id: response-property-enum-value-added
+  level: error
+  description: response property enum value added
+- id: response-property-enum-value-removed
+  level: info
+  description: response property enum value removed
+- id: response-property-exclusive-max-decreased
+  level: info
+  description: response property exclusiveMaximum decreased
+- id: response-property-exclusive-max-increased
+  level: error
+  description: response property exclusiveMaximum increased
+- id: response-property-exclusive-max-set
+  level: info
+  description: response property exclusiveMaximum set
+- id: response-property-exclusive-max-unset
+  level: error
+  description: response property exclusiveMaximum unset
+- id: response-property-exclusive-min-decreased
+  level: error
+  description: response property exclusiveMinimum decreased
+- id: response-property-exclusive-min-increased
+  level: info
+  description: response property exclusiveMinimum increased
+- id: response-property-exclusive-min-set
+  level: info
+  description: response property exclusiveMinimum set
+- id: response-property-exclusive-min-unset
+  level: error
+  description: response property exclusiveMinimum unset
+- id: response-property-if-added
+  level: info
+  description: if subschema added to response property
+- id: response-property-if-removed
+  level: error
+  description: if subschema removed from response property
+- id: response-property-list-of-types-narrowed
+  level: info
+  description: response property list-of-types narrowed
+- id: response-property-list-of-types-widened
+  level: error
+  description: response property list-of-types widened
+- id: response-property-max-contains-decreased
+  level: info
+  description: response property maxContains decreased
+- id: response-property-max-contains-increased
+  level: error
+  description: response property maxContains increased
+- id: response-property-max-contains-set
+  level: info
+  description: response property maxContains set
+- id: response-property-max-contains-unset
+  level: error
+  description: response property maxContains unset
+- id: response-property-max-decreased
+  level: info
+  description: response property max decreased
+- id: response-property-max-increased
+  level: error
+  description: response property max increased
+- id: response-property-max-items-decreased
+  level: info
+  description: response property maxItems decreased
+- id: response-property-max-items-increased
+  level: error
+  description: response property max items increased
+- id: response-property-max-items-set
+  level: info
+  description: response property maxItems set
+- id: response-property-max-items-unset
+  level: error
+  description: response property maxItems unset
+- id: response-property-max-length-decreased
+  level: info
+  description: response property maxLength decreased
+- id: response-property-max-length-increased
+  level: error
+  description: response property max length increased
+- id: response-property-max-length-set
+  level: info
+  description: response property maxLength set
+- id: response-property-max-length-unset
+  level: error
+  description: response property max length unset
+- id: response-property-max-properties-decreased
+  level: info
+  description: response property maxProperties decreased
+- id: response-property-max-properties-increased
+  level: error
+  description: response property max properties increased
+- id: response-property-max-properties-set
+  level: info
+  description: response property maxProperties set
+- id: response-property-max-properties-unset
+  level: error
+  description: response property maxProperties unset
+- id: response-property-max-set
+  level: info
+  description: response property max set
+- id: response-property-max-unset
+  level: error
+  description: response property max unset
+- id: response-property-min-contains-decreased
+  level: error
+  description: response property minContains decreased
+- id: response-property-min-contains-increased
+  level: info
+  description: response property minContains increased
+- id: response-property-min-contains-set
+  level: info
+  description: response property minContains set
+- id: response-property-min-contains-unset
+  level: error
+  description: response property minContains unset
+- id: response-property-min-decreased
+  level: error
+  description: response property min decreased
+- id: response-property-min-increased
+  level: info
+  description: response property min increased
+- id: response-property-min-items-decreased
+  level: error
+  description: response property min items decreased
+- id: response-property-min-items-increased
+  level: info
+  description: response property minItems increased
+- id: response-property-min-items-set
+  level: info
+  description: response property minItems set
+- id: response-property-min-items-unset
+  level: error
+  description: response property min items unset
+- id: response-property-min-length-decreased
+  level: error
+  description: response property min length decreased
+- id: response-property-min-length-increased
+  level: info
+  description: response property minLength increased
+- id: response-property-min-length-set
+  level: info
+  description: response property minLength set
+- id: response-property-min-length-unset
+  level: error
+  description: response property minLength unset
+- id: response-property-min-properties-decreased
+  level: error
+  description: response property min properties decreased
+- id: response-property-min-properties-increased
+  level: info
+  description: response property minProperties increased
+- id: response-property-min-properties-set
+  level: info
+  description: response property minProperties set
+- id: response-property-min-properties-unset
+  level: error
+  description: response property minProperties unset
+- id: response-property-min-set
+  level: info
+  description: response property min set
+- id: response-property-min-unset
+  level: error
+  description: response property min unset
+- id: response-property-multiple-of-changed
+  level: error
+  description: response property multipleOf changed
+- id: response-property-multiple-of-set
+  level: info
+  description: response property multipleOf set
+- id: response-property-multiple-of-specialized
+  level: info
+  description: response property multipleOf specialized
+- id: response-property-multiple-of-unset
+  level: error
+  description: response property multipleOf unset
+- id: response-property-not-added
+  level: info
+  description: not constraint added to response property
+- id: response-property-not-removed
+  level: error
+  description: not constraint removed from response property
+- id: response-property-one-of-added
+  level: error
+  description: sub-schema added to oneOf in response property
+- id: response-property-one-of-removed
+  level: info
+  description: sub-schema removed from oneOf in response property
+- id: response-property-pattern-added
+  level: info
+  description: response property pattern set
+- id: response-property-pattern-changed
+  level: warning
+  description: response property pattern changed
+- id: response-property-pattern-property-added
+  level: info
+  description: pattern property added to response property
+- id: response-property-pattern-property-removed
+  level: error
+  description: pattern property removed from response property
+- id: response-property-pattern-removed
+  level: error
+  description: response property pattern unset
+- id: response-property-prefix-items-added
+  level: warning
+  description: sub-schema added to prefixItems in response property
+- id: response-property-prefix-items-removed
+  level: warning
+  description: sub-schema removed from prefixItems in response property
+- id: response-property-property-names-added
+  level: info
+  description: propertyNames constraint added to response property
+- id: response-property-property-names-removed
+  level: error
+  description: propertyNames constraint removed from response property
+- id: response-property-reactivated
+  level: info
+  description: response property reactivated (deprecation set to false)
+- id: response-property-schema-became-false
+  level: info
+  description: response property schema became the boolean `false`
+- id: response-property-schema-became-not-false
+  level: error
+  description: response property schema is no longer the boolean `false`
+- id: response-property-stability-decreased
+  level: error
+  description: response property stability level decreased
+- id: response-property-stability-increased
+  level: info
+  description: response property stability level increased
+- id: response-property-sunset-date-changed-earlier
+  level: error
+  description: response property sunset date moved earlier than the one clients were given
+- id: response-property-sunset-date-changed-too-small
+  level: error
+  description: response property sunset date moved below min required deprecation days
+- id: response-property-sunset-date-too-small
+  level: error
+  description: deprecated response property sunset before min required deprecation days
+- id: response-property-sunset-deleted
+  level: error
+  description: response property sunset date deleted while still deprecated
+- id: response-property-then-added
+  level: info
+  description: then subschema added to response property
+- id: response-property-then-removed
+  level: error
+  description: then subschema removed from response property
+- id: response-property-type-changed
+  level: error
+  description: response property type changed
+- id: response-property-type-compatible
+  level: info
+  description: response property type changed but backward compatible
+- id: response-property-type-generalized
+  level: error
+  description: response property type generalized
+- id: response-property-type-specialized
+  level: info
+  description: response property type specialized
+- id: response-property-unevaluated-items-added
+  level: info
+  description: unevaluatedItems constraint added to response property
+- id: response-property-unevaluated-items-removed
+  level: error
+  description: unevaluatedItems constraint removed from response property
+- id: response-property-unevaluated-properties-added
+  level: info
+  description: unevaluatedProperties constraint added to response property
+- id: response-property-unevaluated-properties-removed
+  level: error
+  description: unevaluatedProperties constraint removed from response property
+- id: response-property-unique-items-unset
+  level: error
+  description: response property uniqueItems unset
+- id: response-required-property-added
+  level: info
+  description: response required property added
+- id: response-required-property-became-not-read-only
+  level: info
+  description: response required property became not read-only
+- id: response-required-property-became-not-write-only
+  level: info
+  description: response required property became not write-only
+- id: response-required-property-became-read-only
+  level: info
+  description: response required property became read-only
+- id: response-required-property-became-write-only
+  level: error
+  description: response required property became write-only
+- id: response-required-property-removed
+  level: error
+  description: response required property removed
+- id: response-required-property-removed-before-sunset
+  level: error
+  description: response required property removed before sunset date
+- id: response-required-property-removed-with-deprecation
+  level: info
+  description: response required property removed after deprecation
+- id: response-required-write-only-property-added
+  level: info
+  description: response required write-only property added
+- id: response-required-write-only-property-removed
+  level: info
+  description: response required write-only property removed
+- id: response-success-status-added
+  level: info
+  description: response success status added
+- id: response-success-status-removed
+  level: error
+  description: response success status removed
+- id: response-write-only-property-became-optional
+  level: info
+  description: response write-only property became optional
+- id: response-write-only-property-became-required
+  level: info
+  description: response write-only property became required
+- id: response-write-only-property-enum-value-added
+  level: info
+  description: response write-only property enum value added
+- id: sunset-deleted
+  level: error
+  description: sunset deleted
+- id: webhook-added
+  level: info
+  description: webhook added
+- id: webhook-removed
+  level: error
+  description: webhook removed
+

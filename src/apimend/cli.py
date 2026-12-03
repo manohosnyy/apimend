@@ -15,7 +15,7 @@ import typer
 from apimend import __version__
 from apimend.agents.analyst import LLMAnalyst
 from apimend.agents.base import RunBudget, build_model, resolve_model
-from apimend.config import find_config
+from apimend.config import CONFIG_FILE, ApimendConfig, find_config
 from apimend.errors import ApimendError, ConfigError
 from apimend.log import configure_logging
 from apimend.models import RunState
@@ -153,10 +153,13 @@ def _render_table(state: RunState) -> str:
     return "\n".join(lines)
 
 
-_NO_MODEL_NOTE = (
-    "note: LLM analysis off: no model configured "
-    "(set models.analyst or models.default in .apimend.yml, or pass --model)"
-)
+def _llm_off_note(repo: Path) -> str:
+    if (repo / CONFIG_FILE).is_file():
+        return (
+            f"note: LLM analysis off: scan never takes a model or budget from the scanned "
+            f"repo's {CONFIG_FILE}; pass --model or --config"
+        )
+    return "note: LLM analysis off: no model chosen; pass --model or --config"
 
 
 @app.command()
@@ -180,10 +183,20 @@ def scan(
     ] = False,
     config: Annotated[
         Path | None,
-        typer.Option(help="Config file (default: <repo>/.apimend.yml if present)."),
+        typer.Option(help="Your config file for models.analyst / models.default and budget."),
+    ] = None,
+    max_cost: Annotated[
+        float | None,
+        typer.Option(
+            "--max-cost", min=0, help="LLM budget in USD (default: the config's, else 2.00)."
+        ),
     ] = None,
 ) -> None:
-    """Find call sites affected by API changes. Makes no edits."""
+    """Find call sites affected by API changes. Makes no edits.
+
+    The LLM Analyst runs only with --model or --config: the scanned repo's own
+    .apimend.yml never chooses a model or a budget, so it can't spend your credits.
+    """
     with _user_errors():
         if model is not None and static:
             raise ConfigError("--model and --static cannot be used together")
@@ -191,12 +204,13 @@ def scan(
         analyst: Analyst | None = None
         budget: RunBudget | None = None
         if not static:
-            settings = find_config(repo, config)
+            settings = find_config(repo, config) if config is not None else ApimendConfig()
             chosen = resolve_model("analyst", settings, override=model)
             if chosen is None:
-                typer.echo(_NO_MODEL_NOTE, err=True)
+                typer.echo(_llm_off_note(repo), err=True)
             else:
-                budget = RunBudget(settings.budget.max_llm_cost_per_run)
+                limit = settings.budget.max_llm_cost_per_run if max_cost is None else max_cost
+                budget = RunBudget(limit)
                 analyst = LLMAnalyst(spec_index, model=build_model(chosen), budget=budget)
         state = asyncio.run(run_scan(repo, load_manifest(manifest), spec_index, analyst=analyst))
         if json_output:

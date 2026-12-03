@@ -18,5 +18,5 @@ Decoys that are **not** affected: `GET /v1/charges` and `GET /v1/charges/{charge
 uv run apimend scan examples/sample-repo-wrapped \
   --manifest src/apimend/registry/providers/acmepay/acmepay-2026-11-01.yaml \
   --spec tests/fixtures/acmepay/openapi-2026-05-01.json \
-  --model anthropic:claude-sonnet-4-5   # or set models.analyst in .apimend.yml; --static for S1 behavior
+  --model anthropic:<model>   # or --config <your .apimend.yml>; --static for S1 behavior
 ```

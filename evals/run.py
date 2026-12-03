@@ -130,8 +130,10 @@ def _outcome_notes(case: FixCase, state: RunState, decisions: Sequence[Decision]
     ]
     report = state.verification
     if report is not None and not report.passed:
-        failed = [f"{c.name}: {c.summary}" for c in report.checks if c.status != "passed"]
-        notes.append(f"{case.name}: checks not passed: {'; '.join(failed)}")
+        failed = [
+            f"{c.name}: {c.summary}" for c in report.checks if c.status in ("failed", "error")
+        ]
+        notes.append(f"{case.name}: checks failed: {'; '.join(failed)}")
     notes += [f"{case.name}: {n}" for r in state.impacts for n in r.notes]
     return notes + [f"{case.name}: {note}" for note in state.notes]
 

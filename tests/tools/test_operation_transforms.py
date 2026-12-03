@@ -209,3 +209,13 @@ def test_bump_version_refuses_a_version_that_is_not_a_plain_token() -> None:
     )
 
     assert (new, lines) == (source, [])
+
+
+def test_bump_version_refuses_a_version_with_a_trailing_newline() -> None:
+    source = 'H = {"Acme-Version": "2026-05-01"}\n'
+
+    new, lines = bump_version_in_source(
+        source, header="Acme-Version", from_version="2026-05-01", to_version="2027-03-01\n"
+    )
+
+    assert (new, lines) == (source, [])

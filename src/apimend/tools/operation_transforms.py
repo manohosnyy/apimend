@@ -28,8 +28,8 @@ from apimend.tools.transforms import SiteEdit, safe_path
 _PARAM = re.compile(r"\{[^{}]*\}")
 # What may be written into a source literal from a manifest: nothing that can end the
 # string, start an f-string expression or escape.
-_URL_SAFE = re.compile(r"^[A-Za-z0-9/_.~-]*$")
-_VERSION_SAFE = re.compile(r"^[A-Za-z0-9._-]+$")
+_URL_SAFE = re.compile(r"[A-Za-z0-9/_.~-]*")
+_VERSION_SAFE = re.compile(r"[A-Za-z0-9._-]+")
 _METHODS = frozenset({"get", "post", "put", "patch", "delete", "head", "options"})
 
 
@@ -105,7 +105,7 @@ def _url_parts(node: cst.BaseExpression) -> _UrlParts:
 
 
 def _with_prefix(url: _UrlParts, old: str, new: str) -> cst.BaseExpression:
-    if not (_URL_SAFE.match(old) and _URL_SAFE.match(new)):
+    if not (_URL_SAFE.fullmatch(old) and _URL_SAFE.fullmatch(new)):
         raise _Unresolved("the path prefix has characters that can't go in a literal")
     node = url.node
     if "\\" in (
@@ -273,7 +273,7 @@ def _string_value(node: cst.BaseExpression) -> str | None:
 
 def _versioned(value: cst.BaseExpression, bump: _Bump, line: int) -> None:
     """Rewrite `value` if it is the old version literal; remember it if it is a name."""
-    if not _VERSION_SAFE.match(bump.to_version):
+    if not _VERSION_SAFE.fullmatch(bump.to_version):
         return
     if isinstance(value, cst.SimpleString) and _string_value(value) == bump.from_version:
         quote = value.quote

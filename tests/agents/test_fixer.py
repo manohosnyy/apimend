@@ -7,7 +7,17 @@ from apimend.agents.analyst import StaticAnalyst
 from apimend.agents.fixer import StaticFixer
 from apimend.agents.planner import StaticPlanner
 from apimend.agents.watcher import StaticWatcher
-from apimend.models import MigrationPlan, Patch, RenameFieldSpec, RunState
+from apimend.models import (
+    AddRequiredFieldSpec,
+    CallSite,
+    MigrationPlan,
+    OperationRef,
+    Patch,
+    RenameFieldSpec,
+    ReplaceOperationSpec,
+    RunState,
+    TransformSpec,
+)
 from apimend.registry.loader import load_manifest
 from apimend.tools.openapi_spec import load_spec
 from apimend.tools.sandbox import run_git
@@ -90,3 +100,71 @@ async def _commit_all(repo: Path) -> None:
         ["-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "-m", "sdk"],
         cwd=repo,
     )
+
+
+BUMP = ROOT / "tests/fixtures/manifests/acmepay-version-bump.yaml"
+V1 = OperationRef(method="GET", path="/v1/charges/{charge_id}")
+V2 = OperationRef(method="GET", path="/v2/charges/{charge_id}")
+
+
+def _plan_for(site: CallSite, transform: TransformSpec, **update: object) -> MigrationPlan:
+    return MigrationPlan(
+        change_id="acmepay/2027-03-01/x",
+        strategy="codemod",
+        operation=site.operation,
+        location="request.body",
+        transforms=[transform],
+        sites=[site],
+        reason="test",
+    ).model_copy(update=update)
+
+
+def test_static_fixer_marks_add_required_field_sites_unresolved(tmp_path: Path) -> None:
+    (tmp_path / "app.py").write_text("import httpx\nhttpx.post('u', json={})\n", "utf-8")
+    asyncio.run(run_git(["init", "-q"], cwd=tmp_path))
+    asyncio.run(_commit_all(tmp_path))
+    site = CallSite(
+        file="app.py",
+        line=2,
+        column=1,
+        client="httpx",
+        operation=OperationRef(method="POST", path="/v1/refunds"),
+    )
+    plan = _plan_for(site, AddRequiredFieldSpec(pointer="/reason", type="string", value_hint="why"))
+    state = RunState(repo=tmp_path, workspace=tmp_path)
+
+    patch = asyncio.run(StaticFixer().fix([plan], state))
+
+    [outcome] = patch.outcomes
+    assert outcome.status == "unresolved"
+    assert "LLM" in outcome.detail
+
+
+def test_static_fixer_applies_replace_operation(sample_git_repo: Path) -> None:
+    state = RunState(repo=sample_git_repo, workspace=sample_git_repo)
+    site = CallSite(
+        file="acme_shop/billing.py", line=31, column=16, client="requests", operation=V1
+    )
+    transform = ReplaceOperationSpec(from_operation=V1, to_operation=V2)
+
+    patch = asyncio.run(StaticFixer().fix([_plan_for(site, transform)], state))
+
+    assert [(o.status, o.by) for o in patch.outcomes] == [("applied", "codemod")]
+    assert '+        f"https://api.acmepay.example/v2/charges/{charge_id}",' in patch.diff
+
+
+def test_static_fixer_bumps_the_version_header(sample_git_repo: Path) -> None:
+    state = RunState(repo=sample_git_repo, workspace=sample_git_repo)
+
+    async def scenario() -> Patch:
+        [event] = await StaticWatcher(load_manifest(BUMP)).watch(state)
+        impact = await StaticAnalyst(load_spec(OLD_SPEC)).analyze(event, state)
+        plan = await StaticPlanner().plan(event, impact, state)
+        return await StaticFixer().fix([plan], state)
+
+    patch = asyncio.run(scenario())
+
+    assert patch.files == ["acme_shop/acmepay.py"]
+    assert {o.status for o in patch.outcomes} == {"applied"}
+    assert all("acme_shop/acmepay.py:7" in o.detail for o in patch.outcomes)
+    assert '+ACME_VERSION = "2026-11-01"' in patch.diff

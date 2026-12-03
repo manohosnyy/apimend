@@ -438,7 +438,7 @@ def rename_field_in_source(
     return wrapper.module.visit(_Apply(edits)).code, results
 
 
-def _safe_path(repo_dir: Path, file: str) -> Path:
+def safe_path(repo_dir: Path, file: str) -> Path:
     path = repo_dir / file
     if path.is_symlink():
         raise ToolError(f"refusing to edit symlink {file}")
@@ -457,7 +457,7 @@ def apply_rename_field(
     to_pointer: str,
 ) -> list[SiteEdit]:
     """`rename_field_in_source` on `repo_dir / file`, written back only if it changed."""
-    path = _safe_path(repo_dir, file)
+    path = safe_path(repo_dir, file)
     try:
         source = path.read_text(encoding="utf-8")
     except (OSError, UnicodeDecodeError) as exc:
@@ -489,7 +489,7 @@ def call_span(source: str, *, line: int, column: int) -> tuple[int, int] | None:
 
 def site_call_span(repo_dir: Path, file: str, *, line: int, column: int) -> tuple[int, int] | None:
     """`call_span` of a call site in a file of `repo_dir`."""
-    path = _safe_path(repo_dir, file)
+    path = safe_path(repo_dir, file)
     try:
         return call_span(path.read_text(encoding="utf-8"), line=line, column=column)
     except (OSError, UnicodeDecodeError):

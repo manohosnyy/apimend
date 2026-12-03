@@ -8,6 +8,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 # applied: rewritten; not_present: the call doesn't send the field; unresolved: needs a human/LLM.
 SiteStatus = Literal["applied", "not_present", "unresolved"]
+EditedBy = Literal["codemod", "llm"]
 
 
 class SiteOutcome(BaseModel):
@@ -19,6 +20,10 @@ class SiteOutcome(BaseModel):
     column: int = Field(ge=1)
     status: SiteStatus
     detail: str = ""
+    by: EditedBy = "codemod"
+    # Where the call starts after the edit, when an edit moved it (LLM edits add lines).
+    after_line: int | None = Field(default=None, ge=1)
+    after_column: int | None = Field(default=None, ge=1)
 
 
 class Patch(BaseModel):

@@ -153,7 +153,10 @@ def _as_pointer(name: str) -> str:
 
 
 def _property_pointer(text: str) -> str:
-    match = _NAME_AFTER.search(text) or _NAME_BEFORE.search(text)
+    # oasdiff writes both "the `a/b` request property `type` changed" (the name before
+    # is the property, the word after an attribute) and "removed the request property
+    # `a/b`" (no name before). Prefer the name before.
+    match = _NAME_BEFORE.search(text) or _NAME_AFTER.search(text)
     return _as_pointer(match.group(1)) if match else ""
 
 
@@ -190,6 +193,8 @@ def map_change(change: OasdiffChange) -> MappedChange | Skipped:
         pointer = _as_pointer(match.group(2))
         if location == "request.header":
             pointer = pointer.lower()
+    elif "request-header" in check:
+        location = "request.header"  # a header parameter's property: no plain pointer
     elif "request-property" in check or "request-body" in check:
         location = "request.body"
         pointer = _property_pointer(change.text)

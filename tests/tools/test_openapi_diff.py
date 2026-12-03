@@ -113,6 +113,50 @@ MAPPED = [
         ),
         ("request.body", "/reason", "breaking", "error"),
     ),
+    # Real Stripe texts (2026-08-26.dahlia → 2026-09-30.endive): the name before
+    # "request property" is the property; a backticked word after it is an attribute.
+    (
+        _entry(
+            "request-property-type-changed",
+            3,
+            "the `subscription_details/billing_cycle_anchor` request property `type` changed "
+            "from `any` to `object`",
+        ),
+        ("request.body", "/subscription_details/billing_cycle_anchor", "breaking", "error"),
+    ),
+    (
+        _entry(
+            "request-property-any-of-removed",
+            3,
+            "removed `subschema #1, subschema #2` from the "
+            "`subscription_details/billing_cycle_anchor` request property `anyOf` list",
+        ),
+        ("request.body", "/subscription_details/billing_cycle_anchor", "breaking", "error"),
+    ),
+    (
+        _entry(
+            "request-property-enum-value-removed",
+            3,
+            "removed the enum value `x` of the request property `reason`",
+        ),
+        ("request.body", "/reason", "breaking", "error"),
+    ),
+    (
+        _entry(
+            "request-property-max-length-decreased",
+            3,
+            "the `description` request property's maxLength was decreased to `100`",
+        ),
+        ("request.body", "/description", "breaking", "error"),
+    ),
+    (
+        _entry(
+            "new-required-request-header-property",
+            3,
+            "added the new required `X-Acme` request header's property `id`",
+        ),
+        ("request.header", "", "breaking", "error"),
+    ),
     (
         _entry("endpoint-deprecated", 1, "endpoint deprecated"),
         ("request.path", "", "deprecation", "info"),

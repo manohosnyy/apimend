@@ -40,6 +40,7 @@ from apimend.models import (
     Severity,
     TransformSpec,
 )
+from apimend.registry.digest import change_digest
 from apimend.registry.kinds import KindRegistry
 from apimend.registry.schema import (
     AddRequiredFieldTransform,
@@ -98,6 +99,7 @@ class StaticWatcher:
             evidence=list(change.evidence),
             transforms=[_spec(t) for t in change.migration.transforms],
             guidance=change.migration.guidance,
+            content_digest=change_digest(change),
         )
 
 

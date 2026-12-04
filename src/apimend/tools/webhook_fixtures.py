@@ -1,7 +1,11 @@
 """Webhook fixture payloads built from the spec, for the `webhooks` check.
 
 A payload with every declared property, overlaid with the media type's example. The
-first candidate that openapi-core's `validate_webhook_request` accepts wins.
+generated payload names its event in a top-level string `type`/`event_type`, so a
+branch handler's body runs on it. The first candidate that openapi-core's
+`validate_webhook_request` accepts wins. Only the body is validated: the webhook's
+security and parameters (a signature header, say) are the receiver's to check, not
+part of the payload, so they are dropped from the copy the validator sees.
 """
 
 from __future__ import annotations
@@ -17,11 +21,12 @@ from werkzeug.datastructures import Headers, ImmutableMultiDict
 
 from apimend.errors import ToolError
 from apimend.tools.contract_check import check_spec, error_message
-from apimend.tools.openapi_spec import resolve_ref, webhook_operation
+from apimend.tools.openapi_spec import HTTP_METHODS, resolve_ref, webhook_operation
 
 _MAX_DEPTH = 8
 _MAX_NODES = 2_000
 _CUT = object()  # a schema cut by the depth, node or cycle limit
+_EVENT_KEYS = ("type", "event_type")  # the resolver's type keys
 
 
 @dataclass
@@ -177,6 +182,43 @@ def _example(media: Mapping[str, Any]) -> object:
     return None
 
 
+def _named(generated: object, event: str) -> object:
+    """`generated` with its top-level string `type`/`event_type` set to `event`."""
+    if not isinstance(generated, dict):
+        return generated
+    named = dict(cast(dict[str, Any], generated))
+    for key in _EVENT_KEYS:
+        if isinstance(named.get(key), str):
+            named[key] = event
+    return named
+
+
+def _body_only(document: Mapping[str, Any], event: str) -> dict[str, Any]:
+    """A shallow copy of `document` in which webhook `event` (its path item inlined)
+    has no parameters and every operation `security: []`, so validating a request to
+    it checks the body alone. `document` itself is not changed."""
+    doc = dict(document)
+    raw_hooks = doc.get("webhooks")
+    if not isinstance(raw_hooks, Mapping):
+        return doc
+    hooks = cast(Mapping[str, Any], raw_hooks)
+    item = resolve_ref(hooks.get(event), document)
+    if not isinstance(item, Mapping):
+        return doc
+    inlined: dict[Any, Any] = {}
+    for key, value in cast(Mapping[Any, Any], item).items():
+        if key == "parameters":
+            continue
+        if isinstance(key, str) and key.lower() in HTTP_METHODS and isinstance(value, Mapping):
+            operation: dict[str, Any] = dict(cast(Mapping[str, Any], value))
+            operation.pop("parameters", None)
+            operation["security"] = []
+            value = operation
+        inlined[key] = value
+    doc["webhooks"] = {**hooks, event: inlined}
+    return doc
+
+
 def webhook_fixture(document: Mapping[str, Any], event: str) -> dict[str, Any]:
     """A payload for webhook `event` that the spec's own schema accepts."""
     media = _json_media(document, event)
@@ -187,10 +229,13 @@ def webhook_fixture(document: Mapping[str, Any], event: str) -> dict[str, Any]:
     if example is not None:
         candidates.append(_overlay(generated, example))
         candidates.append(example)
-    candidates.append(generated)
+    named = _named(generated, event)
+    candidates.append(named)
+    if named != generated:  # a spec that refuses the event name as its type
+        candidates.append(generated)
 
     try:
-        api = check_spec(document)
+        api = check_spec(_body_only(document, event))
     except RecursionError as exc:  # a cyclic composition the spec validator cannot walk
         raise ToolError(f"cannot build a {event} payload: the schema is cyclic") from exc
     last = ""

@@ -153,3 +153,90 @@ def test_diamond_allof_chain_is_bounded() -> None:
     except ToolError:
         return
     assert isinstance(fixture, dict)
+
+
+# --- only the body is validated (security and parameters are the receiver's) ----------
+
+
+def test_root_security_does_not_block_a_fixture(acmepay: dict[str, Any]) -> None:
+    assert acmepay.get("security")  # the AcmePay spec secures its HTTP API at the root
+    operation = acmepay["webhooks"]["charge.succeeded"]["post"]
+    operation.pop("security", None)  # no per-webhook `security: []`
+
+    fixture = webhook_fixture(acmepay, "charge.succeeded")
+
+    assert fixture["data"]["object"]["payment_method"] == "pm_card_visa"
+    assert "security" not in operation  # the caller's document is left as it was
+
+
+def test_required_signature_header_does_not_block_a_fixture(acmepay: dict[str, Any]) -> None:
+    header = {"name": "Acme-Signature", "in": "header", "required": True}
+    item = acmepay["webhooks"]["charge.succeeded"]
+    item["parameters"] = [{**header, "schema": {"type": "string"}}]
+    item["post"]["parameters"] = [{**header, "schema": {"type": "string", "minLength": 8}}]
+
+    fixture = webhook_fixture(acmepay, "charge.succeeded")
+
+    assert fixture["data"]["object"]["payment_method"] == "pm_card_visa"
+    assert item["post"]["parameters"][0]["name"] == "Acme-Signature"
+
+
+def test_body_still_validated_with_security_and_header() -> None:
+    doc = _doc({"type": "object", "properties": {"a": {"type": "string", "pattern": "^x$"}}})
+    doc["security"] = [{"key": []}]
+    doc["components"]["securitySchemes"] = {"key": {"type": "apiKey", "in": "header", "name": "K"}}
+    doc["webhooks"]["charge.x"]["post"]["parameters"] = [
+        {"name": "Sig", "in": "header", "required": True, "schema": {"type": "string"}}
+    ]
+
+    with pytest.raises(ToolError, match=r"cannot build a charge\.x payload"):
+        webhook_fixture(doc, "charge.x")
+
+
+def test_webhook_path_item_ref_is_followed_for_body_only_validation() -> None:
+    doc = _doc({"type": "object", "properties": {"a": {"type": "string"}}})
+    item = doc["webhooks"]["charge.x"]
+    item["post"]["parameters"] = [
+        {"name": "Sig", "in": "header", "required": True, "schema": {"type": "string"}}
+    ]
+    doc["components"]["pathItems"] = {"ChargeX": item}
+    doc["webhooks"]["charge.x"] = {"$ref": "#/components/pathItems/ChargeX"}
+
+    assert webhook_fixture(doc, "charge.x") == {"a": "string"}
+
+
+# --- the generated candidate carries the event name as its type ------------------------
+
+
+@pytest.mark.parametrize("key", ["type", "event_type"])
+def test_generated_fixture_names_its_event(key: str) -> None:
+    schema = {
+        "type": "object",
+        "required": [key],
+        "properties": {
+            key: {"type": "string"},
+            "data": {"type": "object", "properties": {"type": {"type": "string"}}},
+        },
+    }
+
+    fixture = webhook_fixture(_doc(schema), "charge.x")
+
+    assert fixture[key] == "charge.x"
+    assert fixture["data"]["type"] == "string"  # only the top level names the event
+
+
+def test_generated_type_falls_back_when_the_schema_refuses_the_event_name() -> None:
+    schema = {
+        "type": "object",
+        "properties": {"type": {"type": "string", "pattern": "^string$"}},
+    }
+
+    assert webhook_fixture(_doc(schema), "charge.x") == {"type": "string"}
+
+
+def test_example_type_is_kept_over_the_event_name() -> None:
+    schema = {"type": "object", "properties": {"type": {"type": "string"}}}
+
+    assert webhook_fixture(_doc(schema, example={"type": "from-example"}), "charge.x") == {
+        "type": "from-example"
+    }

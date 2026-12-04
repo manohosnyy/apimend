@@ -278,9 +278,9 @@ class StaticVerifier:
 
         `failed`: a handler raised, still reads the old key or never reads the new one.
         `error`: a handler can't be verified (not callable with the payload, its module
-        won't import, the harness timed out, no fixture). `skipped`: the spec has no
-        schema for the event. A handler is checked only against the transforms that
-        were applied at it."""
+        won't import, the harness timed out, no fixture, or no `payload_shape_change`
+        to check it against). `skipped`: the spec has no schema for the event. A
+        handler is checked only against the transforms that were applied at it."""
         errors: list[str] = []
         skipped: list[str] = []
         fixtures: dict[str, dict[str, Any] | str] = {}
@@ -288,6 +288,9 @@ class StaticVerifier:
         checked: dict[str, tuple[str, str, list[PayloadShapeChangeSpec]]] = {}
         for (file, line, column, event), specs in sorted(sites.items()):
             label = f"{file}:{line} {event}"
+            if not specs:  # nothing to check the run against: never a pass
+                errors.append(f"{label}: no payload_shape_change transform to check it against")
+                continue
             if webhook_operation(self._spec, event) is None:
                 note = f"no webhooks.{event} schema in the to_version spec"
                 if note not in skipped:
@@ -367,8 +370,8 @@ class StaticVerifier:
 
     @staticmethod
     def _problems(run: WebhookRun, specs: Sequence[PayloadShapeChangeSpec]) -> list[str]:
-        """`handler_problems` for every transform, each problem once."""
-        problems: list[str] = [] if run.error is None else [f"raised {run.error}"]
+        """`handler_problems` for every transform (at least one), each problem once."""
+        problems: list[str] = []
         for spec in specs:
             for problem in handler_problems(run, old_path=spec.old_path, new_path=spec.new_path):
                 if problem not in problems:

@@ -502,6 +502,18 @@ def test_webhooks_check_fails_for_a_stale_read(tmp_path: Path) -> None:
     assert not report.passed
 
 
+def test_webhooks_check_reports_a_raising_handler_once(tmp_path: Path) -> None:
+    hooks = TABLE_HOOKS.replace('charge["source"]', 'charge["payment_methods"]')
+    repo = _webhook_repo(tmp_path, {"shop/__init__.py": "", "shop/hooks.py": hooks})
+
+    report = _verify_webhooks(_webhook_state(repo, [("shop/hooks.py", 1, 1)]))
+
+    status, _, details = _webhooks(report)
+    assert status == "failed"
+    raised = [d for d in details if "raised" in d]
+    assert raised == [f"shop/hooks.py:1 {HOOK}: raised KeyError: 'payment_methods'"]
+
+
 def test_webhooks_check_errors_for_an_uncallable_handler(tmp_path: Path) -> None:
     flask_view = (
         "request = None\n"
@@ -535,6 +547,22 @@ def test_webhooks_check_errors_on_import_failure(tmp_path: Path) -> None:
     [detail] = details
     assert detail.startswith(f"shop/hooks.py:4 {HOOK}: cannot import shop.hooks: ")
     assert "no_such_dependency_3f9a" in detail
+    assert not report.passed
+
+
+def test_webhooks_check_errors_without_a_payload_shape_change(tmp_path: Path) -> None:
+    hooks = TABLE_HOOKS.replace('charge["source"]', 'charge["payment_method"]')
+    repo = _webhook_repo(tmp_path, {"shop/__init__.py": "", "shop/hooks.py": hooks})
+    state = _webhook_state(repo, [("shop/hooks.py", 1, 1)])
+    plans = [plan.model_copy(update={"transforms": []}) for plan in state.plans]
+
+    report = _verify_webhooks(state.model_copy(update={"plans": plans}))
+
+    assert _webhooks(report) == (
+        "error",
+        "1 webhook handler could not be checked",
+        [f"shop/hooks.py:1 {HOOK}: no payload_shape_change transform to check it against"],
+    )
     assert not report.passed
 
 

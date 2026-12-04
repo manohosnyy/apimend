@@ -3,6 +3,7 @@
 *A machine-readable description of one API release's changes, written so an agent can find affected consumer code and fix it. Consumed by the Watcher and Planner; stored in `registry/providers/<provider>/`.*
 
 **Changelog**
+- v0.4 (S7): §9 webhook targets are checked against a `webhooks` object rather than the OpenAPI version, and a `payload_shape_change`'s `from` / `to` are checked as payload fields of the event.
 - v0.4: `release.from_spec` / `to_spec` spec pins (§2, §5, §9); `adoption` implemented in the schema and its §9 checks; field-level target checks and the to_version rule made precise in §9; kinds governance names `registry/oasdiff-checks.yaml` (§10). Manifest version `0.3.1` (new fields are optional; `0.3.0` files stay valid).
 - v0.3: Closed all open questions. Added registry-defined kinds v1 + governance (§10), auth-change policy and `change_auth_header` transform (§11). Example kinds aligned with the kinds list.
 - v0.2: Added `fixability` routing field, `change_default` and `error_contract_change` transforms, `webhook` target type, and the feature-adoption policy.
@@ -294,7 +295,7 @@ Config (see design doc §8): `adoption: off | digest | pr`.
   - pinned specs (`release.from_spec` / `to_spec`) match their `sha256`; a manifest without pins is checked against local spec files (`apimend registry check --spec-dir`);
   - every `operation` target exists in the `from_version` spec (`"*"` allowed only for auth kinds); `replace_operation` targets exist in `to_version` (a change's own target may be gone from `to_version`: removals are changes too);
   - field level: a `rename_field`'s `from` is a request field of the target operation in the `from_version` spec and its `to` one in `to_version`; an `add_required_field`'s `pointer` is a request field in `to_version` (parameters by location; body properties through local `$ref`s and `allOf`/`anyOf`/`oneOf`). `rename_field` and `add_required_field` never apply to `response.*` targets;
-  - every `webhook` target exists under `webhooks` (OpenAPI 3.1), or has `evidence` if the spec is 3.0;
+  - every `webhook` target exists under the spec's `webhooks` object, or has `evidence` (and `fixability` at most `assisted`) if the spec has none (decided by the object, not the OpenAPI version string); a `payload_shape_change`'s `pointer` + `from` is a field of the event's payload in `from_version` and `pointer` + `to` one in `to_version`;
   - `report_only` changes contain only `manual` transforms;
   - `fixability` doesn't exceed the kind's `max_fixability` (§10);
   - `adoption` appears only on `category: feature`; `adoption.replaces` must reference an existing change id; a kind whose `max_fixability` is null (adoption only) appears only with `category: feature` and `adoption`;

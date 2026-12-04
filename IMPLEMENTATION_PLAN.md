@@ -206,16 +206,17 @@ Recorded 2026-12-03: `uv run apimend registry draft github --from 2022-11-28 --t
 **Goal:** fix the receiving side: handlers that parse provider webhook payloads.
 
 **Tasks**
-- [ ] Schema: `webhook` target type, `payload_shape_change` transform.
-- [ ] `tools/webhook_resolver.py`: find handlers via event-type dispatch (`event.type == "..."`, dict routing tables, decorator registration).
-- [ ] Verifier: generate fixture payloads from the `to_version` spec's `webhooks` schemas/examples and run handlers against them.
-- [ ] OpenAPI 3.0 fallback: evidence required, fixability capped at `assisted`.
-- [ ] Sample repo: add a Flask or FastAPI webhook endpoint for AcmePay events.
+- [x] Schema: `webhook` target type, `payload_shape_change` transform.
+- [x] `tools/webhook_resolver.py`: find handlers via event-type dispatch (`event.type == "..."`, dict routing tables, decorator registration).
+- [x] Verifier: generate fixture payloads from the `to_version` spec's `webhooks` schemas/examples and run handlers against them.
+- [x] OpenAPI 3.0 fallback: evidence required, fixability capped at `assisted`.
+- [x] Sample repo: add a Flask or FastAPI webhook endpoint for AcmePay events.
 
 **Done when**
-- [ ] A webhook payload rename is detected, fixed and verified against a spec-generated fixture.
+- [x] A webhook payload rename is detected, fixed and verified against a spec-generated fixture.
 
 **Demo:** `apimend fix` on the sample repo produces a PR that updates a webhook handler.
+Recorded 2026-12-04: `uv run apimend fix <copy of examples/sample-repo> --local --manifest src/apimend/registry/providers/acmepay/acmepay-2026-11-01.yaml --spec tests/fixtures/acmepay/openapi-2026-05-01.json --to-spec tests/fixtures/acmepay/openapi-2026-11-01.json --python examples/sample-repo/.venv/bin/python --report <report>.md` (the copy is a fresh `git init` + commit, as in `tests/test_fix_sample_repo.py`) printed `Verified: 4 call sites rewritten in 3 files. Branch apimend/acmepay-2026-11-01 (f76f4f4448fd). Report: <report>.md`; `git diff --name-only main apimend/acmepay-2026-11-01` lists `acme_shop/billing.py`, `acme_shop/checkout.py` and `acme_shop/webhooks.py`; the report's `webhooks` row reads `passed | 1 webhook handler ran against the 2026-11-01 fixtures` and the site row `acme_shop/webhooks.py:12:1 | webhook:table | applied`. Webhook handlers are codemod-only in S7 (design doc §13).
 
 ---
 
@@ -281,3 +282,4 @@ Recorded 2026-12-03: `uv run apimend registry draft github --from 2022-11-28 --t
 - GitHub App and hosted registry API.
 - Signed `provider`-tier manifests (Sigstore).
 - Vendor sandbox replay in the Verifier.
+- LLM edits of webhook handlers; header-based dispatch (e.g. GitHub's `X-GitHub-Event`).

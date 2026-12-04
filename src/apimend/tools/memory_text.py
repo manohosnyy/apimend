@@ -4,7 +4,9 @@ Memory stores metadata only (design doc §8): no code, secrets or URLs. A text t
 any check is dropped whole (`None`); nothing is partially redacted.
 
 This is a last-line filter, not a secrets scanner: `secret_guard` and the agent prompts
-are the main defence.
+are the main defence. It errs towards dropping, so a plain rule that names a credential
+followed by "is", ":" or "=" (e.g. "The token is rotated monthly") or uses `name=value` is
+dropped too.
 """
 
 from __future__ import annotations
@@ -32,7 +34,7 @@ _CODE_SHAPES = (
 )
 _CREDENTIAL_SHAPES = (
     re.compile(r"\b(?:password|passwd|secret|token|api[ _]?key)\s*(?:is|:|=)\s*\S", re.I),
-    re.compile(r"\bBearer\s+\S{6,}", re.I),
+    re.compile(r"\bBearer\s+(?=\S*\d|\S{16})\S+", re.I),
     re.compile(r"\bAuthorization\s*:", re.I),
 )
 _CODE_SYMBOLS = re.compile(r"\{|\}|;|==|->|=>")

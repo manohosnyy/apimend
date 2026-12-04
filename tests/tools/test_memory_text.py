@@ -14,6 +14,7 @@ from apimend.tools.memory_text import REASON_LIMIT, RULE_LIMIT, clean_text
         "Never log tokens",
         "Rotate tokens through the secrets manager, never by hand",
         "Use our wrapper (not requests) for retries",
+        "Bearer tokens expire hourly",
         "Follow risk-management-guidelines for retries",
     ],
 )
@@ -48,9 +49,10 @@ def test_keeps_plain_sentences(text: str) -> None:
         "secret = x",
         "Bearer 0123456789abcdef",
         "Authorization: Bearer abcdef",
+        "Authorization: Bearer abcdef1",
         "x" * 161,
         "   \n\t ",
-        "​",
+        "\u200b",
     ],
 )
 def test_drops_code_secrets_urls_and_long_text(text: str) -> None:
@@ -58,7 +60,7 @@ def test_drops_code_secrets_urls_and_long_text(text: str) -> None:
 
 
 def test_collapses_whitespace_and_control_chars() -> None:
-    assert clean_text("  Prefer​  httpx\n", limit=160) == "Prefer httpx"
+    assert clean_text("  Prefer\u200b  httpx\n", limit=160) == "Prefer httpx"
 
 
 def test_limit_is_inclusive() -> None:

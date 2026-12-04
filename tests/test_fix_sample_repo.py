@@ -53,10 +53,10 @@ def test_fix_rewrites_all_sites_and_verifies_against_the_new_spec(
     result = _fix(sample_git_repo, sample_python, report)
 
     assert result.exit_code == 0, result.stderr + result.stdout
-    assert result.stdout.startswith("Verified: 3 call sites rewritten in 2 files.")
+    assert result.stdout.startswith("Verified: 4 call sites rewritten in 3 files.")
     assert BRANCH in result.stdout
     changed = _git(sample_git_repo, "diff", "--name-only", "main", BRANCH).split()
-    assert changed == ["acme_shop/billing.py", "acme_shop/checkout.py"]
+    assert changed == ["acme_shop/billing.py", "acme_shop/checkout.py", "acme_shop/webhooks.py"]
     diff = _git(sample_git_repo, "diff", "main", BRANCH)
     assert diff.count('+            "payment_method": source,') == 1
     assert '"source":' not in "".join(ln for ln in diff.splitlines() if ln.startswith("+"))
@@ -80,7 +80,7 @@ def test_fix_with_a_wrong_rename_is_not_verified(
     result = _fix(sample_git_repo, sample_python, report, manifest=manifest)
 
     assert result.exit_code == 1
-    assert result.stdout.startswith("Not verified: contract. No branch created.")
+    assert result.stdout.startswith("Not verified: contract, webhooks. No branch created.")
     assert _git(sample_git_repo, "branch", "--list", BRANCH).strip() == ""
     text = report.read_text(encoding="utf-8")
     assert "'payment_methods' was unexpected" in text
@@ -244,3 +244,37 @@ def test_pass_env_reaches_the_repos_tests(
 
     assert without.exit_code == 1
     assert with_env.exit_code == 0, with_env.stdout + with_env.stderr
+
+
+def test_fix_rewrites_the_webhook_handler_and_verifies_it_against_the_spec_fixture(
+    sample_git_repo: Path, sample_python: Path, tmp_path: Path
+) -> None:
+    report = tmp_path / "apimend-report.md"
+
+    result = _fix(sample_git_repo, sample_python, report)
+
+    assert result.exit_code == 0, result.stderr + result.stdout
+    changed = _git(sample_git_repo, "diff", "--name-only", "main", BRANCH).split()
+    assert "acme_shop/webhooks.py" in changed
+    diff = _git(sample_git_repo, "diff", "main", BRANCH)
+    assert '"paid_with": charge["payment_method"]' in diff
+    assert "| webhooks | passed |" in report.read_text(encoding="utf-8")
+
+
+def test_fix_with_a_wrong_webhook_rename_is_not_verified(
+    sample_git_repo: Path, sample_python: Path, tmp_path: Path
+) -> None:
+    manifest = tmp_path / "wrong.yaml"
+    manifest.write_text(
+        MANIFEST.read_text().replace(
+            "from: /source, to: /payment_method }\n    verification: { contract: true, fixture",
+            "from: /source, to: /payment_methods }\n    verification: { contract: true, fixture",
+        ),
+        encoding="utf-8",
+    )
+    report = tmp_path / "apimend-report.md"
+
+    result = _fix(sample_git_repo, sample_python, report, manifest=manifest)
+
+    assert result.exit_code == 1
+    assert "raised KeyError: 'payment_methods'" in report.read_text(encoding="utf-8")

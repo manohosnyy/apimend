@@ -44,7 +44,7 @@ OLD_SPEC = ROOT / "tests/fixtures/acmepay/openapi-2026-05-01.json"
 
 
 async def _plan(state: RunState) -> MigrationPlan:
-    [event] = await StaticWatcher(load_manifest(MANIFEST)).watch(state)
+    [event, _webhook] = await StaticWatcher(load_manifest(MANIFEST)).watch(state)
     impact = await StaticAnalyst(load_spec(OLD_SPEC)).analyze(event, state)
     return await StaticPlanner().plan(event, impact, state)
 

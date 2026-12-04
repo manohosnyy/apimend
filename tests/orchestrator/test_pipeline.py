@@ -246,7 +246,8 @@ def test_check_fix_inputs_reports_a_removed_target() -> None:
 
     checked = check_fix_inputs(manifest, from_spec, to_spec)
 
-    (change,) = checked.changes
+    change, webhook = checked.changes
+    assert webhook == manifest.changes[1]  # the webhook change is untouched
     assert change.fixability == "report_only"
     assert [type(t).__name__ for t in change.migration.transforms] == ["ManualTransform"]
     assert "POST /v1/charges" in change.migration.transforms[0].manual.guidance  # type: ignore[union-attr]

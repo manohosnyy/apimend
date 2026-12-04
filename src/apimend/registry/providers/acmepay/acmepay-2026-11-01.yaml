@@ -1,5 +1,5 @@
 # AcmePay is the fictional provider used by examples/sample-repo and the test fixtures.
-# Change 1 of docs/manifest-spec.md §5; `codemods` omitted (no codemod rule exists yet).
+# Changes 1 and 2 of docs/manifest-spec.md §5; `codemods` omitted (no codemod rule exists yet).
 manifest: 0.3.0
 provider:
   id: acmepay
@@ -38,4 +38,21 @@ changes:
         for a PaymentMethod via POST /v1/payment_methods.
       confidence_hint: medium
     verification: { contract: true }
+    evidence: [https://docs.acmepay.example/changelog#2026-11-01]
+
+  - id: acmepay/2026-11-01/webhook-charge-source-renamed
+    kind: webhook-payload-changed
+    category: breaking
+    severity: error
+    target:
+      type: webhook
+      event: charge.succeeded
+      location: payload
+      pointer: /data/object/source
+    fixability: auto
+    summary: "`charge.succeeded` payloads carry `payment_method` instead of `source`."
+    migration:
+      transforms:
+        - payload_shape_change: { pointer: /data/object, from: /source, to: /payment_method }
+    verification: { contract: true, fixture_from_spec: true }
     evidence: [https://docs.acmepay.example/changelog#2026-11-01]

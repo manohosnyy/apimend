@@ -324,6 +324,8 @@ _WEBHOOK_CHANGE: dict[str, Any] = {
 
 def _with_change(change: dict[str, Any]) -> dict[str, Any]:
     data = yaml.safe_load(ACMEPAY_MANIFEST.read_text())
+    # the shipped manifest already carries the webhook change; replace it by id
+    data["changes"] = [c for c in data["changes"] if c["id"] != change["id"]]
     data["changes"].append(change)
     return data
 

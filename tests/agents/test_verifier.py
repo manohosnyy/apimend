@@ -42,7 +42,7 @@ def _new_spec() -> dict[str, Any]:
 
 async def _fixed_state(repo: Path, *, to_pointer: str = "/payment_method") -> RunState:
     state = RunState(repo=repo, workspace=repo)
-    [event] = await StaticWatcher(load_manifest(MANIFEST)).watch(state)
+    [event, _webhook] = await StaticWatcher(load_manifest(MANIFEST)).watch(state)
     impact = await StaticAnalyst(load_spec(OLD_SPEC)).analyze(event, state)
     plan = await StaticPlanner().plan(event, impact, state)
     rename = RenameFieldSpec(from_pointer="/source", to_pointer=to_pointer)

@@ -75,7 +75,9 @@ def repo(tmp_path: Path) -> Path:
 
 
 def _event(repo: Path) -> ChangeEvent:
-    [event] = asyncio.run(StaticWatcher(load_manifest(MANIFEST)).watch(RunState(repo=repo)))
+    [event, _webhook] = asyncio.run(
+        StaticWatcher(load_manifest(MANIFEST)).watch(RunState(repo=repo))
+    )
     return event
 
 

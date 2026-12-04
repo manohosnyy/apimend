@@ -7,3 +7,5 @@ expected:
     - acme_shop/billing.py:15
     - acme_shop/checkout.py:19
     - acme_shop/checkout.py:33
+  acmepay/2026-11-01/webhook-charge-source-renamed:
+    - acme_shop/webhooks.py:12

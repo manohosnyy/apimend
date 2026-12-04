@@ -30,7 +30,7 @@ def test_scan_json_finds_every_literal_call_site_and_nothing_else() -> None:
 
     assert result.exit_code == 0, result.stderr
     state = RunState.model_validate_json(result.stdout)
-    [impact] = state.impacts
+    impact, webhook_impact = state.impacts
     assert impact.change_id == "acmepay/2026-11-01/charges-source-renamed"
     assert {(s.file, s.line, s.client) for s in impact.call_sites} == {
         ("acme_shop/billing.py", 15, "requests"),
@@ -40,6 +40,10 @@ def test_scan_json_finds_every_literal_call_site_and_nothing_else() -> None:
     assert len(impact.call_sites) == 3
     assert {s.operation for s in impact.call_sites} == {
         OperationRef(method="POST", path="/v1/charges")
+    }
+    assert webhook_impact.change_id == "acmepay/2026-11-01/webhook-charge-source-renamed"
+    assert {(s.file, s.line, s.client) for s in webhook_impact.call_sites} == {
+        ("acme_shop/webhooks.py", 12, "webhook:table")
     }
 
 
@@ -57,7 +61,7 @@ def test_scan_table_output() -> None:
     assert "acme_shop/checkout.py:33:" in out
     assert "httpx.AsyncClient" in out
     assert "refunds.py" not in out
-    assert out.endswith("3 affected call sites across 1 change.\n")
+    assert out.endswith("4 affected call sites across 2 changes.\n")
 
 
 def test_scan_with_the_wrong_spec_is_a_user_error(tmp_path: Path) -> None:

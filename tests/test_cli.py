@@ -147,7 +147,7 @@ def test_scan_without_model_is_static_with_note(tmp_path: Path) -> None:
     assert result.exit_code == 0, result.stderr
     assert "note: LLM analysis off: no model chosen; pass --model or --config" in result.stderr
     assert result.stdout == static.stdout
-    assert result.stdout.endswith("0 affected call sites across 1 change.\n")
+    assert result.stdout.endswith("0 affected call sites across 2 changes.\n")
 
 
 def test_scan_static_flag_has_no_note(tmp_path: Path) -> None:

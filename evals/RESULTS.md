@@ -2,6 +2,8 @@
 
 Run on 2026-12-03 with `uv run python -m evals.run --model groq:openai/gpt-oss-120b --model groq:qwen/qwen3.8-27b`, on Groq's free tier. Three cases, 11 expected call sites, 5 of which only the LLM can find.
 
+Since S7 the suite expects 12 sites: `sample-repo` gained a webhook handler (`acme_shop/webhooks.py:12`), which static analysis finds without a model (webhooks never reach the LLM). This run predates it; a rerun would count one more site that is free for every model.
+
 | model | expected | found | TP | precision | recall | cost | pass |
 |---|---:|---:|---:|---:|---:|---:|---|
 | groq:openai/gpt-oss-120b | 11 | 11 | 11 | 100.0% | 100.0% | $0.0097 | yes |

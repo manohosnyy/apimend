@@ -31,6 +31,8 @@ Exit code: 0 when every model meets both targets, 1 otherwise, 2 for a setup err
 
 Never loosen the expected sites or the scoring to make a model pass; fix the prompt or the tools instead.
 
+Webhook handler sites (S7) are found by static analysis only: webhook events never reach the LLM Analyst (design-doc decision 8). They still count in `expected`, so they raise the LLM-free part of the score. Since S7, `sample-repo` expects `acme_shop/webhooks.py:12`, which moved the suite from 11 to 12 expected sites; the 2026-12-03 results in `RESULTS.md` predate it. Compare LLM-only recall across that change, not the totals.
+
 ## Fix (S5)
 
 Each case in `fix_cases/*.yaml` names a consumer repo, a manifest, both specs (`spec` is the `from_version` one, `to_spec` the new one), an optional `python` for the repo's tests (default: the sample repo's `.venv`) and the outcome each change should get: `verified` or `issue`. The runner fixes each case on a temporary git copy of its repo with every LLM role on the model (Analyst, Planner, Fixer, Critic, plus the repair loop), routes the result with autonomy `pr`, and scores it:

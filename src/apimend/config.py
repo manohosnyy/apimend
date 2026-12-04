@@ -33,6 +33,7 @@ class Conventions(_Strict):
     http_client: str | None = None
     test_style: str | None = None
     notes: list[str] = Field(default_factory=list[str])
+    learn: bool = True
 
 
 class ApimendConfig(_Strict):

@@ -25,8 +25,9 @@ from apimend.models.change import (
 from apimend.models.delivery import Action, Autonomy, Decision, Delivery
 from apimend.models.fix import EditedBy, Patch, RepairFeedback, SiteOutcome, SiteStatus
 from apimend.models.impact import CallSite, ImpactReport
-from apimend.models.memory import PRMeta, TrackedItem
+from apimend.models.memory import ItemRecord, LearnedRule, Outcome, PRMeta, RepoMemory, TrackedItem
 from apimend.models.plan import FixStrategy, MigrationPlan
+from apimend.models.review import ReviewComment
 from apimend.models.run import RepairRound, RunState, Stage
 from apimend.models.verification import (
     CheckName,
@@ -58,10 +59,13 @@ __all__ = [
     "FixStrategy",
     "Fixability",
     "ImpactReport",
+    "ItemRecord",
+    "LearnedRule",
     "Location",
     "ManualSpec",
     "MigrationPlan",
     "OperationRef",
+    "Outcome",
     "PRMeta",
     "Patch",
     "PayloadShapeChangeSpec",
@@ -70,6 +74,8 @@ __all__ = [
     "RepairFeedback",
     "RepairRound",
     "ReplaceOperationSpec",
+    "RepoMemory",
+    "ReviewComment",
     "RunState",
     "Severity",
     "SiteOutcome",

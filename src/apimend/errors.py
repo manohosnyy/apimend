@@ -31,6 +31,14 @@ class GitHubError(ToolError):
     """A GitHub API call or a push to GitHub failed."""
 
 
+class MemoryStoreError(ToolError):
+    """Repo memory could not be loaded or saved."""
+
+
+class MemoryConflictError(MemoryStoreError):
+    """The memory store changed under us (compare-and-swap lost)."""
+
+
 class AgentError(ApimendError):
     """An agent failed to produce valid structured output after its retries."""
 

@@ -536,3 +536,127 @@ def test_function_dispatching_only_on_its_own_event_is_rewritten() -> None:
 
     assert '["object"]["payment_method"]' in out
     assert _statuses(edits) == ["applied"]
+
+
+# --- a branch handler's shared code (the rest of the enclosing function) ---------------
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        # The reviewer's reproducer: an alias read after the branch, under another `if`.
+        """\
+        def handle(event):
+            charge = event["data"]["object"]
+            if event["type"] == "charge.succeeded":
+                notify(charge["source"])
+            if charge.get("refunded") or charge["amount"] > 100000:
+                audit(charge.get("source"))
+        """,
+        # The same through the payload variable itself.
+        """\
+        def handle(event):
+            if event["type"] == "charge.succeeded":
+                notify(event["data"]["object"]["source"])
+            if event["data"]["object"].get("refunded"):
+                audit(event["data"]["object"]["source"])
+        """,
+        # An earlier `if` of the chain that is not another event's dispatch can run.
+        """\
+        def handle(event):
+            charge = event["data"]["object"]
+            if charge.get("refunded"):
+                audit(charge["source"])
+            elif event["type"] == "charge.succeeded":
+                notify(charge["source"])
+        """,
+    ],
+    ids=["alias-after", "direct-after", "earlier-non-dispatch-if"],
+)
+def test_branch_field_read_in_shared_code_is_unresolved(source: str) -> None:
+    source = dedent(source)
+    site = next(
+        (number, line.index("event") + 1)
+        for number, line in enumerate(source.splitlines(), start=1)
+        if '"charge.succeeded"' in line
+    )
+
+    out, [edit] = _shape(source, [site])
+
+    assert out == source
+    assert (edit.status, edit.detail) == (
+        "unresolved",
+        "/data/object/source is also read outside the charge.succeeded branch",
+    )
+
+
+def test_branch_escape_in_shared_code_is_unresolved() -> None:
+    source = dedent(
+        """\
+        def handle(event):
+            charge = event["data"]["object"]
+            if event["type"] == "charge.succeeded":
+                notify(charge["source"])
+            if charge.get("refunded"):
+                audit(charge)
+        """
+    )
+
+    out, [edit] = _shape(source, [(3, 8)])
+
+    assert out == source
+    assert (edit.status, edit.detail) == (
+        "unresolved",
+        "`charge` is passed to a call outside the charge.succeeded branch",
+    )
+
+
+def test_branch_reads_in_sibling_branches_are_left_alone() -> None:
+    out, edits = _shape(
+        """\
+        def handle(event):
+            charge = event["data"]["object"]
+            kind = event["type"]
+            if kind == "charge.failed":
+                record(charge["source"])
+            elif kind == "charge.succeeded":
+                record(charge["source"])
+            elif kind == "charge.refunded":
+                record(charge["source"])
+            else:
+                log(charge)
+            match kind:
+                case "charge.failed":
+                    record(charge["source"])
+            return charge["id"]
+        """,
+        [(6, 10)],
+    )
+
+    assert out.count('charge["payment_method"]') == 1
+    assert '    elif kind == "charge.succeeded":\n        record(charge["payment_method"])' in out
+    assert _statuses(edits) == ["applied"]
+
+
+def test_match_branch_field_read_after_the_match_is_unresolved() -> None:
+    source = dedent(
+        """\
+        def handle(event):
+            match event["type"]:
+                case "charge.failed":
+                    audit(event["data"]["object"]["source"])
+                case "charge.succeeded":
+                    notify(event["data"]["object"]["source"])
+                case _:
+                    audit(event["data"]["object"]["source"])
+            log(event["data"]["object"]["source"])
+        """
+    )
+
+    out, [edit] = _shape(source, [(5, 14)])
+
+    assert out == source
+    assert (edit.status, edit.detail) == (
+        "unresolved",
+        "/data/object/source is also read outside the charge.succeeded branch",
+    )

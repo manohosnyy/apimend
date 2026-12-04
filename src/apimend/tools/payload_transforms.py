@@ -5,7 +5,11 @@ path is `pointer + from`; its new key is the last segment of `pointer + to`, and
 must share a parent (a move is `unresolved`). The handler comes from
 `webhook_resolver.handler_at`: a function handler is rewritten in its body, a branch
 handler in the body of its `if`/`elif` or `case` only, so another event's branch that
-reads the same field keeps it.
+reads the same field keeps it. The rest of a branch's function still runs for its
+event, so a branch site is also `unresolved` when that shared code reads the field or
+lets an ancestor of it escape; code that cannot run for the event is exempt: later
+`elif`/`else` links and (unguarded) later `case`s of the branch's own dispatch, and
+other-event `if` bodies and `case`s that dispatch on the same type read.
 
 Inside that scope the codemod follows the payload variable, and aliases bound exactly
 once in the enclosing function (or module) to a read of it, through string-literal
@@ -21,6 +25,7 @@ from __future__ import annotations
 
 import keyword
 from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
 from pathlib import Path
 
 import libcst as cst
@@ -102,6 +107,26 @@ def _in_source_order(root: cst.CSTNode) -> list[cst.CSTNode]:
     return found
 
 
+@dataclass
+class _Shared:
+    """Code around a branch handler that runs for its event too: `root` minus the
+    subtrees in `skip` and the other-event dispatches on `subject` (a type read)."""
+
+    root: cst.CSTNode
+    skip: set[int]
+    subject: str | None
+
+
+def _other_events(pattern: cst.MatchPattern, event: str) -> bool:
+    """Whether a `case` pattern matches only string literals other than `event`."""
+    if isinstance(pattern, cst.MatchOr):
+        return all(_other_events(element.pattern, event) for element in pattern.patterns)
+    if isinstance(pattern, cst.MatchValue):
+        literal = _literal(pattern.value)
+        return literal is not None and literal.evaluated_value != event
+    return False
+
+
 class _PayloadAnalysis:
     def __init__(
         self,
@@ -149,24 +174,48 @@ class _PayloadAnalysis:
             raise _unresolved(f"no {self._event} handler at {line}:{column}")
         if handler.event_var is None:
             raise _unresolved(f"the handler {handler.reason or 'takes no payload parameter'}")
-        region, scope = self._region(handler)
-        _Handler(self, region, scope, handler.event_var).rewrite(edits)
+        region, scope, shared = self._region(handler)
+        rewriter = _Handler(self, region, scope, handler.event_var)
+        rewriter.rewrite(edits)
+        if shared is not None:
+            rewriter.check_shared(shared, f"outside the {self._event} branch")
 
-    def _region(self, handler: WebhookHandler) -> tuple[cst.CSTNode, Scope]:
-        """(the code to rewrite, the scope the payload variable is bound in)."""
+    def _region(self, handler: WebhookHandler) -> tuple[cst.CSTNode, Scope, _Shared | None]:
+        """(the code to rewrite, the scope the payload variable is bound in, and for a
+        branch the rest of its function that can run for this event)."""
         for node in self._starts.get((handler.line, handler.column), []):
             parent = self._parents.get(node)
             if handler.style != "branch":
                 if isinstance(node, cst.FunctionDef):
                     self._refuse_shared(node, handler)
-                    return node.body, self._scope(node.body)
-            elif (isinstance(parent, cst.If) and parent.test is node) or (
-                isinstance(parent, cst.MatchCase) and parent.pattern is node
-            ):
-                return parent.body, self._scope(parent)
+                    return node.body, self._scope(node.body), None
+            elif isinstance(parent, cst.If) and parent.test is node:
+                shared = self._shared(parent, parent.body, self._dispatch(node)[0])
+                if parent.orelse is not None:  # later elif/else: not run once this matched
+                    shared.skip.add(id(parent.orelse))
+                return parent.body, self._scope(parent), shared
+            elif isinstance(parent, cst.MatchCase) and parent.pattern is node:
+                match = self._parents.get(parent)
+                subject = self.code(match.subject) if isinstance(match, cst.Match) else None
+                shared = self._shared(parent, parent.body, subject)
+                if isinstance(match, cst.Match) and parent.guard is None:
+                    cases = list(match.cases)
+                    shared.skip.update(id(case) for case in cases[cases.index(parent) + 1 :])
+                return parent.body, self._scope(parent), shared
         raise _unresolved(
             f"cannot find the {self._event} handler at {handler.line}:{handler.column}"
         )
+
+    def _shared(self, branch: cst.CSTNode, region: cst.CSTNode, subject: str | None) -> _Shared:
+        """The function (or class body, or module) around `branch`, minus `region` and
+        what dispatches on `subject` to another event (`if`/`elif` bodies, `case`s)."""
+        node: cst.CSTNode | None = self._parents.get(branch)
+        while node is not None and not isinstance(node, cst.FunctionDef | cst.ClassDef):
+            if isinstance(node, cst.Module):
+                break
+            node = self._parents.get(node)
+        root = node.body if isinstance(node, cst.FunctionDef | cst.ClassDef) else self._module
+        return _Shared(root, {id(region)}, subject)
 
     def _refuse_shared(self, function: cst.FunctionDef, handler: WebhookHandler) -> None:
         """`unresolved` when the resolver also finds `function` handling another event:
@@ -201,6 +250,41 @@ class _PayloadAnalysis:
         if others:
             raise _unresolved(f"`{name}` also handles {', '.join(others)}")
 
+    def _dispatch(self, test: cst.CSTNode) -> tuple[str | None, str | None]:
+        """(subject, event) of a `subject == "event"` test (either side), else Nones."""
+        if not isinstance(test, cst.Comparison) or len(test.comparisons) != 1:
+            return None, None
+        target = test.comparisons[0]
+        if not isinstance(target.operator, cst.Equal):
+            return None, None
+        for literal, other in ((test.left, target.comparator), (target.comparator, test.left)):
+            value = _literal(literal)
+            if value is not None and _literal(other) is None:
+                return self.code(other), str(value.evaluated_value)
+        return None, None
+
+    def shared_nodes(self, shared: _Shared) -> list[cst.CSTNode]:
+        """The nodes of `shared`, in source order, that can run for this event."""
+        skip = set(shared.skip)
+        found: list[cst.CSTNode] = []
+        stack: list[cst.CSTNode] = [shared.root]
+        while stack:
+            node = stack.pop()
+            if id(node) in skip:
+                continue
+            if shared.subject is not None:
+                if isinstance(node, cst.If):
+                    subject, event = self._dispatch(node.test)
+                    if subject == shared.subject and event != self._event:
+                        skip.add(id(node.body))
+                elif isinstance(node, cst.Match) and self.code(node.subject) == shared.subject:
+                    skip.update(
+                        id(case) for case in node.cases if _other_events(case.pattern, self._event)
+                    )
+            found.append(node)
+            stack.extend(reversed(node.children))
+        return found
+
     def _scope(self, node: cst.CSTNode) -> Scope:
         scope = self._scopes.get(node)
         if scope is None:
@@ -229,6 +313,11 @@ class _PayloadAnalysis:
     @property
     def new(self) -> _KeyPath:
         return self._new
+
+    @property
+    def pointer(self) -> str:
+        """The renamed field's JSON pointer (`pointer + from`)."""
+        return "".join("/" + key.replace("~", "~0").replace("/", "~1") for key in self._old)
 
     def renamed(self, key: cst.SimpleString | cst.Name) -> cst.CSTNode:
         if isinstance(key, cst.SimpleString):
@@ -262,6 +351,20 @@ class _Handler:
         for node in nodes:
             if isinstance(node, cst.Name) and self._refers_to_binding(node):
                 self._reference(node, inside, edits)
+
+    def check_shared(self, shared: _Shared, where: str) -> None:
+        """`unresolved` when code in `shared` (run for this event, left as is) reads the
+        field or lets an ancestor of it escape: the rename would leave it stale."""
+        for node in self._a.shared_nodes(shared):
+            if not (isinstance(node, cst.Name) and self._refers_to_binding(node)):
+                continue
+            reads = NodeEdits()
+            try:
+                self._reference(node, None, reads)
+            except SiteDecision as decision:
+                raise _unresolved(f"{decision.detail} {where}") from None
+            if reads.nodes:
+                raise _unresolved(f"{self._a.pointer} is also read {where}")
 
     # --- aliases --------------------------------------------------------------------
 
@@ -336,13 +439,19 @@ class _Handler:
         referents = {r for access in accesses for r in access.referents}
         return bool(referents) and all(r.scope is self._scope for r in referents)
 
-    def _reference(self, name: cst.Name, inside: set[int], edits: NodeEdits) -> None:
+    def _reference(self, name: cst.Name, inside: set[int] | None, edits: NodeEdits) -> None:
+        """Rename the field where `name` reaches it. `inside`: the ids of the handler's
+        nodes, to refuse an alias of the field bound outside them; None skips that."""
         if name.value in self._ambiguous:
             raise _unresolved(self._ambiguous[name.value])
         path = self._roots[name.value]
         old = self._a.old
         if path[: len(old)] == old:  # holds the field's value (or something in it)
-            if name.value in self._binders and id(self._binders[name.value]) not in inside:
+            if (
+                inside is not None
+                and name.value in self._binders
+                and id(self._binders[name.value]) not in inside
+            ):
                 raise _unresolved(f"`{name.value}` holds the field, read outside the handler")
             return
         if path != old[: len(path)]:

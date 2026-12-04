@@ -24,7 +24,7 @@ from __future__ import annotations
 
 import ast
 from collections import Counter
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from pathlib import Path
 from typing import Literal
 
@@ -102,23 +102,50 @@ def find_webhook_handlers_in_source(
     """
     if not event or event not in source:  # every style needs the event literal
         return [], []
+    tree = _parse(source)
+    if tree is None:
+        return [], []
+    return _Resolver(tree, file, event, _parents(tree)).run()
+
+
+def find_webhook_handlers_by_event(
+    source: str, file: str, events: Iterable[str]
+) -> dict[str, list[WebhookHandler]]:
+    """`find_webhook_handlers_in_source`'s handlers for each of `events`, parsing the
+    module once. Events with no handler (or not in `source`) are left out."""
+    wanted = sorted({event for event in events if event and event in source})
+    tree = _parse(source) if wanted else None
+    if tree is None:
+        return {}
+    parents = _parents(tree)
+    found = {event: _Resolver(tree, file, event, parents).run()[0] for event in wanted}
+    return {event: handlers for event, handlers in found.items() if handlers}
+
+
+def _parse(source: str) -> ast.Module | None:
     try:
-        tree = ast.parse(source)
+        return ast.parse(source)
     # Hostile sources (deep nesting, NUL bytes) exhaust or refuse the parser.
     except (SyntaxError, RecursionError, MemoryError, ValueError):
-        return [], []
-    return _Resolver(tree, file, event).run()
+        return None
+
+
+def _parents(tree: ast.Module) -> dict[ast.AST, ast.AST]:
+    parents: dict[ast.AST, ast.AST] = {}
+    for node in ast.walk(tree):  # iterative: no recursion on hostile depth
+        for child in ast.iter_child_nodes(node):
+            parents[child] = node
+    return parents
 
 
 class _Resolver:
-    def __init__(self, tree: ast.Module, file: str, event: str) -> None:
+    def __init__(
+        self, tree: ast.Module, file: str, event: str, parents: dict[ast.AST, ast.AST]
+    ) -> None:
         self.tree = tree
         self.file = file
         self.event = event
-        self.parents: dict[ast.AST, ast.AST] = {}
-        for node in ast.walk(tree):  # iterative: no recursion on hostile depth
-            for child in ast.iter_child_nodes(node):
-                self.parents[child] = node
+        self.parents = parents
         self.handlers: dict[tuple[int, int], WebhookHandler] = {}
         self.notes: list[tuple[int, int, str]] = []
         self._bindings: dict[_Scope, tuple[Counter[str], dict[str, ast.expr]]] = {}

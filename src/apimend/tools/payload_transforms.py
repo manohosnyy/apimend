@@ -55,7 +55,7 @@ from apimend.tools.transforms import (
 )
 from apimend.tools.webhook_resolver import (
     WebhookHandler,
-    find_webhook_handlers_in_source,
+    find_webhook_handlers_by_event,
     handler_at,
 )
 
@@ -232,19 +232,24 @@ class _PayloadAnalysis:
             ):
                 candidates.add(str(key.evaluated_value))
         for node in _in_source_order(function):  # decorators and body
-            if isinstance(node, cst.SimpleString) and isinstance(node.evaluated_value, str):
+            if (
+                isinstance(node, cst.SimpleString)
+                and isinstance(node.evaluated_value, str)
+                and self._may_name_an_event(node)
+            ):
                 candidates.add(node.evaluated_value)
         candidates.discard(self._event)
         body = self._positions[function.body]
         start = (body.start.line, body.start.column + 1)
         end = (body.end.line, body.end.column + 1)
+        by_event = find_webhook_handlers_by_event(self._source, self._file, candidates)
         others = sorted(
             other
-            for other in candidates
+            for other, handlers in by_event.items()
             if any(
                 (found.line, found.column) == (handler.line, handler.column)
                 or (found.style == "branch" and start <= (found.line, found.column) <= end)
-                for found in find_webhook_handlers_in_source(self._source, self._file, other)[0]
+                for found in handlers
             )
         )
         if others:
@@ -284,6 +289,15 @@ class _PayloadAnalysis:
             found.append(node)
             stack.extend(reversed(node.children))
         return found
+
+    def _may_name_an_event(self, literal: cst.CSTNode) -> bool:
+        """Whether the resolver could read `literal` as an event: a comparison operand,
+        a `case` value, or an argument of a decorator call."""
+        parent = self._parents.get(literal)
+        if isinstance(parent, cst.Comparison | cst.ComparisonTarget | cst.MatchValue):
+            return True
+        call = self._parents.get(parent) if isinstance(parent, cst.Arg) else None
+        return isinstance(call, cst.Call) and isinstance(self._parents.get(call), cst.Decorator)
 
     def _scope(self, node: cst.CSTNode) -> Scope:
         scope = self._scopes.get(node)

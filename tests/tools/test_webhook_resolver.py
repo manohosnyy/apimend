@@ -9,6 +9,7 @@ from apimend.errors import ToolError
 from apimend.tools.webhook_resolver import (
     WebhookHandler,
     find_webhook_handlers,
+    find_webhook_handlers_by_event,
     find_webhook_handlers_in_source,
     handler_at,
     handler_in_file,
@@ -373,10 +374,44 @@ def test_handler_in_file_reads_the_repo_file(tmp_path: Path) -> None:
 
 @pytest.mark.parametrize(
     "source",
-    ["def f(:\n", "x = 1\0\n", "(" * 1000 + ")" * 1000 + '\n"charge.succeeded"\n'],
+    [
+        # Each holds the event literal, so the resolver gets as far as the parser.
+        'def f(:\n    "charge.succeeded"\n',
+        '"charge.succeeded"\0\n',
+        "(" * 1000 + ")" * 1000 + '\n"charge.succeeded"\n',
+    ],
+    ids=["syntax-error", "nul-byte", "deep-nesting"],
 )
 def test_unparseable_source_is_empty(source: str) -> None:
+    assert EVENT in source
     assert find_webhook_handlers_in_source(source, "hooks.py", EVENT) == ([], [])
+    assert find_webhook_handlers_by_event(source, "hooks.py", [EVENT]) == {}
+
+
+def test_handlers_by_event_parses_once_for_many_events() -> None:
+    source = dedent(
+        """\
+        def handle(event):
+            if event["type"] == "charge.succeeded":
+                pass
+            elif event["type"] == "charge.failed":
+                pass
+
+        HANDLERS = {"charge.refunded": handle}
+        """
+    )
+
+    found = find_webhook_handlers_by_event(
+        source, "hooks.py", ["charge.succeeded", "charge.failed", "charge.refunded", "nope", ""]
+    )
+
+    assert {event: _sites(handlers) for event, handlers in found.items()} == {
+        "charge.failed": [(4, 10, "branch", "event", "handle")],
+        "charge.refunded": [(1, 1, "table", "event", "handle")],
+        "charge.succeeded": [(2, 8, "branch", "event", "handle")],
+    }
+    for event, handlers in found.items():
+        assert handlers == find_webhook_handlers_in_source(source, "hooks.py", event)[0]
 
 
 def test_find_webhook_handlers_walks_the_repo(tmp_path: Path) -> None:

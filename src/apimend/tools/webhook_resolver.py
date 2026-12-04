@@ -30,7 +30,9 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict
 
+from apimend.errors import ToolError
 from apimend.tools.code_search import iter_python_sources
+from apimend.tools.transforms import safe_path
 
 HandlerStyle = Literal["branch", "table", "decorator"]
 
@@ -77,6 +79,18 @@ def handler_at(source: str, file: str, event: str, line: int, column: int) -> We
     """The handler of `event` reported at (line, column) in `source`, or None."""
     handlers, _ = find_webhook_handlers_in_source(source, file, event)
     return next((h for h in handlers if (h.line, h.column) == (line, column)), None)
+
+
+def handler_in_file(
+    repo_dir: Path, file: str, event: str, line: int, column: int
+) -> WebhookHandler | None:
+    """`handler_at` on `repo_dir / file`; `ToolError` when the file can't be read."""
+    path = safe_path(repo_dir, file)
+    try:
+        source = path.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as exc:
+        raise ToolError(f"cannot read {file}: {exc}") from exc
+    return handler_at(source, file, event, line, column)
 
 
 def find_webhook_handlers_in_source(

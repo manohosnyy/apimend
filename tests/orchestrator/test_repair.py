@@ -328,3 +328,22 @@ def test_fallback_also_drops_llm_edits_the_fixer_did_not_claim(tmp_path: Path) -
     assert not state.patch.llm_edits
     assert "# llm" not in (repo / "refunds.py").read_text(encoding="utf-8")
     assert "LLM edits dropped; codemod changes verified on their own" in state.notes
+
+
+def test_feedback_includes_webhook_details() -> None:
+    detail = "shop/hooks.py:1 charge.succeeded: still reads /data/object/source"
+    webhooks = _check(
+        "webhooks",
+        "failed",
+        "1 webhook handler does not match the 2026-11-01 payload",
+        [detail],
+    )
+    report = _report(True).model_copy(update={"checks": [*_report(True).checks, webhooks]})
+
+    feedback = feedback_from(report, 1)
+
+    assert feedback is not None
+    assert feedback.failed_checks == [
+        "webhooks: 1 webhook handler does not match the 2026-11-01 payload"
+    ]
+    assert feedback.contract_violations == [f"webhook {detail}"]

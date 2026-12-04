@@ -22,12 +22,14 @@ def feedback_from(report: VerificationReport, round: int) -> RepairFeedback | No
     if not failed:
         return None
     tests = report.check("tests")
+    violations = [f"{v.method} {v.path}: {v.message}" for v in report.contract_violations]
+    webhooks = report.check("webhooks")
+    if webhooks is not None and webhooks.status == "failed":
+        violations += [f"webhook {detail}" for detail in webhooks.details]
     return RepairFeedback(
         round=round,
         failed_checks=[f"{c.name}: {c.summary}" for c in failed],
-        contract_violations=[
-            f"{v.method} {v.path}: {v.message}" for v in report.contract_violations[:MAX_LINES]
-        ],
+        contract_violations=violations[:MAX_LINES],
         objections=[f"{o.file or '?'}:{o.line or '?'}: {o.problem}" for o in report.objections],
         test_output=list(tests.details[:MAX_LINES]) if tests is not None else [],
     )

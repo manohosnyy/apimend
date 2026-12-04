@@ -2,12 +2,14 @@
 
 `StaticVerifier` is the deterministic part (design doc §4): secret guard first (a
 blocked diff is never executed), then the repo's own tests with every outgoing
-request recorded, the recordings validated against the `to_version` spec, then the
-repo's linter and type checker on the changed files. It sees only the `Patch`.
+request recorded, the recordings validated against the `to_version` spec, every
+rewritten webhook handler run on a `to_version` fixture (design-doc decision 5), then
+the repo's linter and type checker on the changed files. It sees only the `Patch`.
 """
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -17,7 +19,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from apimend.agents.base import ModelSpec, RunBudget, load_prompt, make_agent, run_structured
 from apimend.agents.repo_tools import READ_TOOLS, repo_data, sanitize
-from apimend.errors import AgentError
+from apimend.errors import AgentError, ToolError
 from apimend.log import get_logger
 from apimend.models import (
     AddRequiredFieldSpec,
@@ -30,6 +32,7 @@ from apimend.models import (
     MigrationPlan,
     OperationRef,
     Patch,
+    PayloadShapeChangeSpec,
     RenameFieldSpec,
     ReplaceOperationSpec,
     RunState,
@@ -47,13 +50,23 @@ from apimend.tools.contract_check import (
     site_reached,
     validate_requests,
 )
-from apimend.tools.openapi_spec import operation_excerpt
+from apimend.tools.openapi_spec import operation_excerpt, webhook_operation
 from apimend.tools.repo_files import RepoFiles
 from apimend.tools.secret_guard import (
     find_violations,
     find_worktree_violations,
 )
 from apimend.tools.transforms import site_call_span
+from apimend.tools.webhook_check import (
+    HANDLER_TIMEOUT,
+    WebhookJob,
+    WebhookRun,
+    handler_problems,
+    module_for,
+    run_webhook_handlers,
+)
+from apimend.tools.webhook_fixtures import webhook_fixture
+from apimend.tools.webhook_resolver import handler_in_file
 
 _log = get_logger("apimend.agents.verifier")
 _MAX_DETAILS = 20
@@ -77,6 +90,36 @@ def required_operations(plans: Sequence[MigrationPlan], patch: Patch) -> set[Ope
             moved = [t for t in plan.transforms if isinstance(t, ReplaceOperationSpec)]
             required |= {t.to_operation for t in moved} or {operation}
     return required
+
+
+# A rewritten webhook handler: (file, line, column, event), where it is after the edit.
+WebhookSite = tuple[str, int, int, str]
+
+
+def webhook_sites(
+    plans: Sequence[MigrationPlan], patch: Patch
+) -> dict[WebhookSite, list[PayloadShapeChangeSpec]]:
+    """The handlers an edited webhook plan was applied at, each with the transforms its
+    run is checked against. Empty when no webhook plan was edited: no `webhooks` check."""
+    edited = {
+        plan.change_id: (plan.operation.event, plan.transforms)
+        for plan in plans
+        if plan.strategy in _EDITED and isinstance(plan.operation, WebhookRef)
+    }
+    sites: dict[WebhookSite, list[PayloadShapeChangeSpec]] = {}
+    for outcome in patch.outcomes:
+        if outcome.status != "applied" or outcome.change_id not in edited:
+            continue
+        event, transforms = edited[outcome.change_id]
+        line = outcome.after_line or outcome.line
+        column = outcome.after_column or outcome.column
+        specs = sites.setdefault((outcome.file, line, column, event), [])
+        specs += [t for t in transforms if isinstance(t, PayloadShapeChangeSpec) and t not in specs]
+    return sites
+
+
+def _plural(count: int, one: str, many: str) -> str:
+    return f"{count} {one if count == 1 else many}"
 
 
 def transform_violations(
@@ -142,8 +185,10 @@ class StaticVerifier:
         test_timeout: float = TEST_TIMEOUT,
         env: Mapping[str, str] | None = None,
         from_spec: Mapping[str, Any] | None = None,
+        handler_timeout: float = HANDLER_TIMEOUT,
     ) -> None:
         self._spec = to_spec
+        self._handler_timeout = handler_timeout
         self._from_spec = from_spec
         self._env = dict(env or {})
         self._python = python
@@ -156,13 +201,15 @@ class StaticVerifier:
 
     async def verify(self, patch: Patch, state: RunState) -> VerificationReport:
         root = state.source_dir
+        hooks = webhook_sites(state.plans, patch)
         violations = [
             *find_violations(patch.diff),
             *await find_worktree_violations(root, patch.files),
         ]
         if violations:
             _log.warning("verifier.secret_guard_blocked", violations=len(violations))
-            return self._blocked([f"{v.file}: {v.rule}: {v.detail}" for v in violations])
+            details = [f"{v.file}: {v.rule}: {v.detail}" for v in violations]
+            return self._blocked(details, webhooks=bool(hooks))
         guard = CheckResult(name="secret_guard", status="passed", summary="no secrets touched")
         tests, recordings, record_errors = await record_test_run(
             self._python, root, timeout=self._timeout, env=self._env
@@ -175,7 +222,7 @@ class StaticVerifier:
             ),
         ]
         required = required_operations(state.plans, patch)
-        unreached = self._unreached(recordings, patch, root)
+        unreached = self._unreached(recordings, patch, root, plans=state.plans)
         contract = self._contract(
             tests,
             violations,
@@ -185,10 +232,11 @@ class StaticVerifier:
             result.requests_checked,
             record_errors,
         )
+        webhooks = [await self._webhooks(hooks, root)] if hooks else []
         lint = await run_lint(self._python, root, patch.files)
         types = await run_typecheck(self._python, root, patch.files)
         report = VerificationReport(
-            checks=[guard, tests, contract, lint, types],
+            checks=[guard, tests, contract, *webhooks, lint, types],
             contract_violations=violations,
             requests_checked=result.requests_checked,
         )
@@ -196,15 +244,23 @@ class StaticVerifier:
         return report
 
     @staticmethod
-    def _unreached(recordings: list[RecordedRequest], patch: Patch, root: Path) -> list[str]:
+    def _unreached(
+        recordings: list[RecordedRequest],
+        patch: Patch,
+        root: Path,
+        *,
+        plans: Sequence[MigrationPlan] = (),
+    ) -> list[str]:
         """Rewritten call sites no recorded request was sent from (`file:line:column`).
 
         A request reaching the same operation from elsewhere proves nothing about
         these sites, and frames outside the worktree (e.g. an editable install of
-        the original checkout) never count."""
+        the original checkout) never count. Webhook handler sites send no request:
+        the `webhooks` check covers them."""
+        hooks = {p.change_id for p in plans if isinstance(p.operation, WebhookRef)}
         unreached: list[str] = []
         for outcome in patch.outcomes:
-            if outcome.status != "applied":
+            if outcome.status != "applied" or outcome.change_id in hooks:
                 continue
             # An LLM edit may have moved the call: check it where it is now.
             line = outcome.after_line or outcome.line
@@ -214,6 +270,110 @@ class StaticVerifier:
             if not site_reached(recordings, outcome.file, first, last):
                 unreached.append(f"{outcome.file}:{outcome.line}:{outcome.column}")
         return unreached
+
+    async def _webhooks(
+        self, sites: Mapping[WebhookSite, list[PayloadShapeChangeSpec]], root: Path
+    ) -> CheckResult:
+        """Run each rewritten handler once on its event's `to_version` fixture (decision 5).
+
+        `failed`: a handler raised, still reads the old key or never reads the new one.
+        `error`: a handler can't be verified (not callable with the payload, its module
+        won't import, the harness timed out, no fixture). `skipped`: the spec has no
+        schema for the event. A handler is checked only against the transforms that
+        were applied at it."""
+        errors: list[str] = []
+        skipped: list[str] = []
+        fixtures: dict[str, dict[str, Any] | str] = {}
+        jobs: list[WebhookJob] = []
+        checked: dict[str, tuple[str, str, list[PayloadShapeChangeSpec]]] = {}
+        for (file, line, column, event), specs in sorted(sites.items()):
+            label = f"{file}:{line} {event}"
+            if webhook_operation(self._spec, event) is None:
+                note = f"no webhooks.{event} schema in the to_version spec"
+                if note not in skipped:
+                    skipped.append(note)
+                continue
+            try:
+                handler = await asyncio.to_thread(handler_in_file, root, file, event, line, column)
+            except ToolError as exc:
+                errors.append(f"{label}: {exc}")
+                continue
+            if handler is None:
+                errors.append(f"{label}: no {event} handler at {file}:{line}:{column}")
+                continue
+            if handler.function is None:
+                errors.append(f"{label}: {handler.reason or 'not callable with the payload'}")
+                continue
+            module = module_for(file)
+            if module is None:
+                errors.append(f"{label}: {file} is not an importable module")
+                continue
+            if event not in fixtures:
+                try:
+                    fixtures[event] = await asyncio.to_thread(webhook_fixture, self._spec, event)
+                except ToolError as exc:
+                    fixtures[event] = str(exc)
+            fixture = fixtures[event]
+            if isinstance(fixture, str):
+                errors.append(f"{label}: {fixture}")
+                continue
+            job_id = f"{file}:{line}:{column} {event}"
+            jobs.append(
+                WebhookJob(id=job_id, module=module, function=handler.function, fixture=fixture)
+            )
+            checked[job_id] = (label, module, specs)
+
+        runs: list[WebhookRun] = []
+        try:
+            runs = await run_webhook_handlers(
+                self._python, root, jobs, env=self._env, timeout=self._handler_timeout
+            )
+        except ToolError as exc:
+            errors += [f"{checked[job.id][0]}: {exc}" for job in jobs]
+        failures: list[str] = []
+        failing = ran = 0
+        for run in runs:
+            label, module, specs = checked[run.id]
+            if run.phase == "import":
+                errors.append(f"{label}: cannot import {module}: {run.error}")
+                continue
+            problems = self._problems(run, specs)
+            if problems:
+                failing += 1
+                failures += [f"{label}: {problem}" for problem in problems]
+            else:
+                ran += 1
+        _log.info(
+            "verifier.webhooks", ran=ran, failed=failing, errors=len(errors), skipped=len(skipped)
+        )
+        details = [*failures, *errors, *skipped][:_MAX_DETAILS]
+        version = self._spec_version
+        if failing:
+            verb = "does" if failing == 1 else "do"
+            summary = f"{_plural(failing, 'webhook handler', 'webhook handlers')} {verb} not "
+            summary += f"match the {version} payload"
+            return CheckResult(name="webhooks", status="failed", summary=summary, details=details)
+        if errors:
+            summary = f"{_plural(len(errors), 'webhook handler', 'webhook handlers')} could not "
+            summary += "be checked"
+            return CheckResult(name="webhooks", status="error", summary=summary, details=details)
+        if not ran:
+            return CheckResult(
+                name="webhooks", status="skipped", summary=skipped[0], details=details
+            )
+        summary = f"{_plural(ran, 'webhook handler', 'webhook handlers')} ran against the "
+        summary += f"{version} fixtures"
+        return CheckResult(name="webhooks", status="passed", summary=summary, details=details)
+
+    @staticmethod
+    def _problems(run: WebhookRun, specs: Sequence[PayloadShapeChangeSpec]) -> list[str]:
+        """`handler_problems` for every transform, each problem once."""
+        problems: list[str] = [] if run.error is None else [f"raised {run.error}"]
+        for spec in specs:
+            for problem in handler_problems(run, old_path=spec.old_path, new_path=spec.new_path):
+                if problem not in problems:
+                    problems.append(problem)
+        return problems
 
     def _contract(
         self,
@@ -250,8 +410,10 @@ class StaticVerifier:
         )
 
     @staticmethod
-    def _blocked(details: list[str]) -> VerificationReport:
+    def _blocked(details: list[str], *, webhooks: bool = False) -> VerificationReport:
         skipped: list[CheckName] = ["tests", "contract", "lint", "types"]
+        if webhooks:
+            skipped.insert(2, "webhooks")
         return VerificationReport(
             checks=[
                 CheckResult(

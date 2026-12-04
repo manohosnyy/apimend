@@ -354,3 +354,256 @@ def test_required_operations_ignore_webhook_plans() -> None:
     patch = Patch(diff="d", files=["a.py"], outcomes=[_applied("c/1/hook")])
 
     assert required_operations([plan], patch) == set()
+
+
+# --- the webhooks check -----------------------------------------------------------------
+
+HOOK = "charge.succeeded"
+STALE = "/data/object/source"
+TABLE_HOOKS = (
+    "def on_succeeded(event):\n"
+    '    charge = event["data"]["object"]\n'
+    '    return charge["source"]\n'
+    "\n\n"
+    'TABLE = {"charge.succeeded": on_succeeded}\n'
+)
+BRANCH_HOOKS = (
+    "def dispatch(event):\n"
+    '    if event["type"] == "charge.succeeded":\n'
+    '        return event["data"]["object"]["source"]\n'
+    "    return None\n"
+)
+PASSING_TEST = "def test_ok():\n    assert True\n"
+
+
+def _webhook_repo(tmp_path: Path, files: dict[str, str]) -> Path:
+    repo = tmp_path / "consumer"
+    for name, source in {"tests/test_ok.py": PASSING_TEST, **files}.items():
+        path = repo / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(source, encoding="utf-8")
+
+    async def init() -> None:
+        await run_git(["init", "-q", "-b", "main"], cwd=repo)
+        await run_git(["add", "-A"], cwd=repo)
+        await run_git(
+            ["-c", "user.name=t", "-c", "user.email=t@e.com", "commit", "-q", "-m", "i"],
+            cwd=repo,
+        )
+
+    asyncio.run(init())
+    return repo
+
+
+def _webhook_plan(strategy: str = "codemod") -> MigrationPlan:
+    from tests.agents.test_static_agents import webhook_event
+
+    event = webhook_event()
+    return MigrationPlan(
+        change_id=event.change_id,
+        strategy=strategy,  # type: ignore[arg-type]
+        operation=event.operation,
+        location="payload",
+        transforms=event.transforms,
+        reason="t",
+    )
+
+
+def _webhook_state(
+    repo: Path, sites: list[tuple[str, int, int]], *, status: str = "applied"
+) -> RunState:
+    """A state whose webhook plan was applied at `sites` (the files are already edited)."""
+    plan = _webhook_plan()
+    outcomes = [
+        SiteOutcome(
+            change_id=plan.change_id,
+            file=file,
+            line=line,
+            column=column,
+            status=status,  # type: ignore[arg-type]
+        )
+        for file, line, column in sites
+    ]
+    patch = Patch(diff="", files=[], outcomes=outcomes)
+    return RunState(repo=repo, workspace=repo, plans=[plan], patch=patch)
+
+
+def _verify_webhooks(
+    state: RunState, spec: dict[str, Any] | None = None, **kwargs: Any
+) -> VerificationReport:
+    assert state.patch is not None
+    verifier = StaticVerifier(
+        spec if spec is not None else _new_spec(), python=Path(sys.executable), **kwargs
+    )
+    return asyncio.run(verifier.verify(state.patch, state))
+
+
+def _webhooks(report: VerificationReport) -> tuple[str, str, list[str]]:
+    check = report.check("webhooks")
+    assert check is not None
+    return check.status, check.summary, check.details
+
+
+def test_webhooks_check_passes_for_a_correct_rewrite(tmp_path: Path) -> None:
+    from tests.agents.test_static_agents import webhook_event
+
+    repo = _webhook_repo(
+        tmp_path,
+        {"shop/__init__.py": "", "shop/hooks.py": TABLE_HOOKS, "shop/router.py": BRANCH_HOOKS},
+    )
+    state = RunState(repo=repo, workspace=repo)
+    event = webhook_event()
+
+    async def scenario() -> RunState:
+        impact = await StaticAnalyst(load_spec(OLD_SPEC)).analyze(event, state)
+        plan = await StaticPlanner().plan(event, impact, state)
+        patch = await StaticFixer().fix([plan], state)
+        return state.model_copy(update={"events": [event], "plans": [plan], "patch": patch})
+
+    fixed = asyncio.run(scenario())
+    assert fixed.patch is not None
+    assert [o.status for o in fixed.patch.outcomes] == ["applied", "applied"]
+
+    report = _verify_webhooks(fixed)
+
+    assert [c.name for c in report.checks] == [
+        "secret_guard",
+        "tests",
+        "contract",
+        "webhooks",
+        "lint",
+        "types",
+    ]
+    assert _webhooks(report)[:2] == (
+        "passed",
+        "2 webhook handlers ran against the 2026-11-01 fixtures",
+    )
+    # A handler sends no request: its site is not an unreached call site.
+    assert _status(report, "contract") == "passed"
+
+
+def test_webhooks_check_fails_for_a_stale_read(tmp_path: Path) -> None:
+    hooks = (
+        "def on_succeeded(event):\n"
+        '    charge = event["data"]["object"]\n'
+        '    return charge.get("source") or charge["payment_method"]\n'
+        "\n\n"
+        'TABLE = {"charge.succeeded": on_succeeded}\n'
+    )
+    repo = _webhook_repo(tmp_path, {"shop/__init__.py": "", "shop/hooks.py": hooks})
+
+    report = _verify_webhooks(_webhook_state(repo, [("shop/hooks.py", 1, 1)]))
+
+    assert _webhooks(report) == (
+        "failed",
+        "1 webhook handler does not match the 2026-11-01 payload",
+        [f"shop/hooks.py:1 {HOOK}: still reads {STALE}"],
+    )
+    assert not report.passed
+
+
+def test_webhooks_check_errors_for_an_uncallable_handler(tmp_path: Path) -> None:
+    flask_view = (
+        "request = None\n"
+        "\n\n"
+        "def webhook():\n"
+        "    event = request.get_json()\n"
+        '    if event["type"] == "charge.succeeded":\n'
+        '        return event["data"]["object"]["payment_method"]\n'
+        "    return None\n"
+    )
+    repo = _webhook_repo(tmp_path, {"shop/__init__.py": "", "shop/views.py": flask_view})
+
+    report = _verify_webhooks(_webhook_state(repo, [("shop/views.py", 6, 8)]))
+
+    status, _, details = _webhooks(report)
+    assert status == "error"
+    assert details == [f"shop/views.py:6 {HOOK}: the payload is not a parameter of webhook"]
+    assert not report.passed
+
+
+def test_webhooks_check_errors_on_import_failure(tmp_path: Path) -> None:
+    hooks = "import no_such_dependency_3f9a\n\n\n" + TABLE_HOOKS.replace(
+        'charge["source"]', 'charge["payment_method"]'
+    )
+    repo = _webhook_repo(tmp_path, {"shop/__init__.py": "", "shop/hooks.py": hooks})
+
+    report = _verify_webhooks(_webhook_state(repo, [("shop/hooks.py", 4, 1)]))
+
+    status, _, details = _webhooks(report)
+    assert status == "error"
+    [detail] = details
+    assert detail.startswith(f"shop/hooks.py:4 {HOOK}: cannot import shop.hooks: ")
+    assert "no_such_dependency_3f9a" in detail
+    assert not report.passed
+
+
+def test_webhooks_check_errors_when_a_handler_never_returns(tmp_path: Path) -> None:
+    hooks = TABLE_HOOKS.replace('    return charge["source"]\n', "    while True:\n        pass\n")
+    repo = _webhook_repo(tmp_path, {"shop/__init__.py": "", "shop/hooks.py": hooks})
+
+    report = _verify_webhooks(_webhook_state(repo, [("shop/hooks.py", 1, 1)]), handler_timeout=2.0)
+
+    status, _, details = _webhooks(report)
+    assert status == "error"
+    assert any("timed out" in d for d in details)
+
+
+def test_webhooks_check_errors_when_no_fixture_can_be_built(tmp_path: Path) -> None:
+    hooks = TABLE_HOOKS.replace('charge["source"]', 'charge["payment_method"]')
+    repo = _webhook_repo(tmp_path, {"shop/__init__.py": "", "shop/hooks.py": hooks})
+    spec = _new_spec()
+    body = spec["webhooks"][HOOK]["post"]["requestBody"]
+    body["content"] = {"application/xml": body["content"]["application/json"]}
+
+    report = _verify_webhooks(_webhook_state(repo, [("shop/hooks.py", 1, 1)]), spec)
+
+    status, _, details = _webhooks(report)
+    assert status == "error"
+    assert details == [f"shop/hooks.py:1 {HOOK}: webhook {HOOK} has no JSON request body"]
+
+
+def test_webhooks_check_skipped_without_a_webhook_schema(tmp_path: Path) -> None:
+    repo = _webhook_repo(tmp_path, {"shop/__init__.py": "", "shop/hooks.py": TABLE_HOOKS})
+    spec = _new_spec()
+    del spec["webhooks"]
+
+    report = _verify_webhooks(_webhook_state(repo, [("shop/hooks.py", 1, 1)]), spec)
+
+    assert _webhooks(report)[:2] == (
+        "skipped",
+        f"no webhooks.{HOOK} schema in the to_version spec",
+    )
+
+
+def test_no_webhooks_check_for_operation_only_plans(tmp_path: Path) -> None:
+    repo = _webhook_repo(tmp_path, {"shop/__init__.py": "", "shop/hooks.py": TABLE_HOOKS})
+    operation_plan = _plan(
+        "c/1/reason", REFUNDS, RenameFieldSpec(from_pointer="/a", to_pointer="/b")
+    )
+    unresolved_hook = _webhook_state(repo, [("shop/hooks.py", 1, 1)], status="unresolved")
+    assert unresolved_hook.patch is not None
+    patch = unresolved_hook.patch.model_copy(
+        update={"outcomes": [*unresolved_hook.patch.outcomes, _applied("c/1/reason")]}
+    )
+    state = unresolved_hook.model_copy(
+        update={"plans": [*unresolved_hook.plans, operation_plan], "patch": patch}
+    )
+
+    report = _verify_webhooks(state)
+
+    assert report.check("webhooks") is None
+    assert [c.name for c in report.checks] == ["secret_guard", "tests", "contract", "lint", "types"]
+
+
+def test_webhook_outcomes_are_not_unreached(tmp_path: Path) -> None:
+    (tmp_path / "hooks.py").write_text(TABLE_HOOKS, encoding="utf-8")
+    plan = _webhook_plan()
+    outcome = SiteOutcome(
+        change_id=plan.change_id, file="hooks.py", line=1, column=1, status="applied"
+    )
+    patch = Patch(diff="d", files=["hooks.py"], outcomes=[outcome])
+
+    unreached = StaticVerifier._unreached([], patch, tmp_path, plans=[plan])  # pyright: ignore[reportPrivateUsage]
+
+    assert unreached == []

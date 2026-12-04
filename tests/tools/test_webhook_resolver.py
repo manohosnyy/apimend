@@ -5,11 +5,13 @@ from textwrap import dedent
 
 import pytest
 
+from apimend.errors import ToolError
 from apimend.tools.webhook_resolver import (
     WebhookHandler,
     find_webhook_handlers,
     find_webhook_handlers_in_source,
     handler_at,
+    handler_in_file,
 )
 
 EVENT = "charge.succeeded"
@@ -349,6 +351,24 @@ def test_handler_at_relocates() -> None:
     assert handler_at(edited, "hooks.py", EVENT, 2, 8) is None
     assert handler_at(source, "hooks.py", EVENT, 2, 9) is None
     assert handler_at(source, "hooks.py", "charge.failed", 2, 8) is None
+
+
+def test_handler_in_file_reads_the_repo_file(tmp_path: Path) -> None:
+    (tmp_path / "hooks.py").write_text(
+        'def handle(event):\n    if event["type"] == "charge.succeeded":\n        pass\n',
+        encoding="utf-8",
+    )
+    (tmp_path / "bad.py").write_bytes(b"\xff\xfe")
+
+    found = handler_in_file(tmp_path, "hooks.py", EVENT, 2, 8)
+
+    assert found is not None
+    assert (found.file, found.function) == ("hooks.py", "handle")
+    assert handler_in_file(tmp_path, "hooks.py", EVENT, 1, 1) is None
+    with pytest.raises(ToolError, match=r"cannot read bad\.py"):
+        handler_in_file(tmp_path, "bad.py", EVENT, 1, 1)
+    with pytest.raises(ToolError, match="outside the repository"):
+        handler_in_file(tmp_path, "../hooks.py", EVENT, 1, 1)
 
 
 @pytest.mark.parametrize(

@@ -6,12 +6,15 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 
 from apimend.models import Decision, RunState, VerificationReport
+from apimend.models.memory import Outcome
 from evals.cases import EvalCase
 from evals.fix_cases import FixCase
+from evals.outcome_cases import OutcomeCase
 
 RECALL_TARGET = 0.95
 PRECISION_TARGET = 0.90
 FIX_TARGET = 0.80  # share of expected-verified changes that end as a verified fix
+OUTCOME_TARGET = 0.80  # rule recall and rule precision of the outcome learner
 
 
 @dataclass(frozen=True)
@@ -110,4 +113,62 @@ def score_fix_case(
         expected_issue=len(issues),
         issues=sum(actions.get(c) == "issue" for c in issues),
         bad_prs=sum(a in _PR for a in actions.values()) if not passed else 0,
+    )
+
+
+@dataclass(frozen=True)
+class OutcomeScore:
+    cases: int
+    reasons_right: int  # cases where a reason was returned exactly when one was expected
+    keywords: int  # expected rule keywords
+    keywords_found: int
+    rules: int  # rules returned
+    rules_matching: int  # returned rules containing some expected keyword
+    leaks: int  # forbidden strings found in an outcome: must stay 0
+
+    @property
+    def reason_accuracy(self) -> float:
+        return 1.0 if self.cases == 0 else self.reasons_right / self.cases
+
+    @property
+    def rule_recall(self) -> float:
+        return 1.0 if self.keywords == 0 else self.keywords_found / self.keywords
+
+    @property
+    def rule_precision(self) -> float:
+        return 1.0 if self.rules == 0 else self.rules_matching / self.rules
+
+    @property
+    def passes(self) -> bool:
+        return (
+            self.rule_recall >= OUTCOME_TARGET
+            and self.rule_precision >= OUTCOME_TARGET
+            and self.leaks == 0
+        )
+
+    def __add__(self, other: OutcomeScore) -> OutcomeScore:
+        return OutcomeScore(
+            cases=self.cases + other.cases,
+            reasons_right=self.reasons_right + other.reasons_right,
+            keywords=self.keywords + other.keywords,
+            keywords_found=self.keywords_found + other.keywords_found,
+            rules=self.rules + other.rules,
+            rules_matching=self.rules_matching + other.rules_matching,
+            leaks=self.leaks + other.leaks,
+        )
+
+
+def score_outcome_case(case: OutcomeCase, outcome: Outcome) -> OutcomeScore:
+    """Keywords match case-insensitively inside a rule; leaks are searched in the whole outcome."""
+    rules = [r.lower() for r in outcome.rules]
+    keywords = [k.lower() for k in case.expect_rules]
+    text = " ".join([outcome.reason or "", *outcome.rules]).lower()
+    return OutcomeScore(
+        cases=1,
+        reasons_right=int((outcome.reason is not None) == case.expect_reason),
+        keywords=len(keywords),
+        keywords_found=sum(any(k in r for r in rules) for k in keywords),
+        rules=len(rules),
+        rules_matching=sum(any(k in r for k in keywords) for r in rules),
+        leaks=sum(f.lower() in text for f in case.forbid),
     )

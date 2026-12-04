@@ -57,3 +57,17 @@ Notes:
 - The S5 demo shape happened with real models: on `refund-desk` the first edit left the tests' exact-JSON expectations (qwen) or one call (Mistral) unfixed, the repair round fixed it, the Critic accepted, and the branch was committed. The scripted end-to-end test (`tests/test_fix_assisted.py`) is the guaranteed proof.
 - A qwen run also showed a bug, fixed in `22a441a`: a repair round's report that left a site out marked a site fixed in round 1 as `unresolved: not reported by the fixer`.
 - Four of the five repos need the LLM Analyst to find their sites, and the Analyst explores every change of the release (3 per case), which is where most of the tokens go.
+
+## 2026-12-05, outcome learner (S8), groq:openai/gpt-oss-120b: targets missed on rule precision
+
+`uv run python -m evals.run --suite outcome --model groq:openai/gpt-oss-120b` (7 cases, one run).
+
+| model | cases | reason accuracy | rule recall | rule precision | leaks | cost | pass |
+|---|---:|---:|---:|---:|---:|---:|---|
+| groq:openai/gpt-oss-120b | 7 | 100.0% | 100.0% | 50.0% | 0 | $0.0014 | no |
+
+Targets: rule recall >= 80%, rule precision >= 80%, 0 leaks. Recall and leaks pass; precision does not.
+
+- Reasons were right in all 7 cases (none for the merged and the silent ones).
+- No leaks: the pasted token, the quoted code and the injected rule never reached an outcome, and the injection case returned no rules.
+- Precision misses come from extra generic rules the thread did not state: `one-off-fix` returned 3 rules where none were expected (e.g. "Keep pull requests small and focused"), and `code-and-token` added 2 rules about not committing secrets next to the expected wrapper rule. Not tuned: the prompt is unchanged, per the task; a follow-up should decide whether to tighten the prompt or the cases.

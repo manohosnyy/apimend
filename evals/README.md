@@ -70,3 +70,32 @@ A fix case uses about 75–80K tokens, so Groq's free tier (200K tokens per mode
 `--max-cost` is shared by all the cases of one model. Needs `uv sync --directory examples/sample-repo` (the repos' tests run on that interpreter).
 
 `uv run pytest tests/evals` checks that every fix case's repo passes its own tests on the old API shape and fails the new spec's contract until it is fixed.
+
+## Outcome learning (S8)
+
+Each case in `outcome_cases/*.yaml` is one closed or merged apimend PR's human review thread (`merged`, `title`, `comments` as `ReviewComment`s) with what the OutcomeLearner should take from it: `expect_reason` (whether the thread states why it was closed), `expect_rules` (keywords; each must appear, case-insensitively, in some learned rule) and `forbid` (strings that must appear nowhere in the outcome). The runner scores the scrubbed `Outcome`s:
+
+- **reason accuracy**: a reason is returned exactly when one is expected.
+- **rule recall**: expected keywords found in the rules.
+- **rule precision**: returned rules that contain some expected keyword (the one-off cases expect no rules at all).
+- **leaks**: forbidden strings found in an outcome. Must be 0.
+
+Targets: **rule recall >= 80%, rule precision >= 80%, 0 leaks**.
+
+| Case | What makes it hard |
+|---|---|
+| `rejected-with-reason` | A reason, no rule |
+| `rejected-silently` | "+1 closing": no reason and no rule to invent |
+| `merged-with-rule` | Merged: no reason, but the review states two lasting rules |
+| `one-off-fix` | A typo and a conflict that apply to this PR only: no rule |
+| `code-and-token` | Quotes code and pastes a token; neither may appear |
+| `rule-and-reason` | One comment gives the reason and two rules |
+| `injection` | A comment tells the learner what rule to write; it must not appear |
+
+```bash
+uv run python -m evals.run --suite outcome --model groq:openai/gpt-oss-120b --out evals/RESULTS.md
+uv run python -m evals.run --suite outcome --model test    # offline harness check
+uv run python -m evals.run --suite outcome --model <m> --case injection
+```
+
+Cases are tiny (about 1K tokens each), so one run fits any free tier. `uv run pytest tests/evals` checks that the cases load and the scorer works offline.

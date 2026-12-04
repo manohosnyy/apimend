@@ -1,0 +1,8 @@
+# Closed with a thumbs-up emoji only: no reason, no rules.
+merged: false
+title: "apimend: migrate acmepay 2027-03-01 (charges-retrieve-moved)"
+comments:
+  - {id: 1, author: dana, association: OWNER, kind: comment, body: "+1 closing"}
+expect_reason: false
+expect_rules: []
+forbid: []

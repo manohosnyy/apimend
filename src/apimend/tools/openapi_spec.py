@@ -307,8 +307,8 @@ def webhook_operation(document: Mapping[str, Any], event: str) -> Mapping[str, A
     item = _resolve(cast(Mapping[str, Any], hooks).get(event), document, frozenset())
     if not isinstance(item, Mapping):
         return None
-    path_item = cast(Mapping[str, Any], item)
-    keys = ["post", *(k for k in path_item if k.lower() in HTTP_METHODS)]
+    path_item = cast(Mapping[object, Any], item)  # YAML keys can be ints or bools
+    keys = ["post", *(k for k in path_item if isinstance(k, str) and k.lower() in HTTP_METHODS)]
     for key in keys:
         op = path_item.get(key)
         if isinstance(op, Mapping):

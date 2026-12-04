@@ -17,6 +17,7 @@ from apimend.tools.openapi_spec import (
     normalize_pointer,
     operation_excerpt,
     request_fields,
+    webhook_operation,
     webhook_payload_fields,
 )
 
@@ -317,6 +318,19 @@ def test_spec_index_lists_only_webhooks_with_an_operation() -> None:
 
     assert SpecIndex.from_document(doc).webhooks == frozenset({"charge.failed"})
     assert SpecIndex.from_document({"paths": {}, "webhooks": {}}).webhooks == frozenset()
+
+
+def test_webhook_path_item_with_non_string_keys() -> None:
+    # YAML turns `200:` or `on:` style keys into ints and bools.
+    post = {"responses": {"200": {"description": "ok"}}}
+    doc: dict[str, Any] = {
+        "paths": {},
+        "webhooks": {"charge.succeeded": {200: "x", True: "y", "post": post}, "x": {1: {}}},
+    }
+
+    assert webhook_operation(doc, "charge.succeeded") == post
+    assert webhook_operation(doc, "x") is None
+    assert SpecIndex.from_document(doc).webhooks == frozenset({"charge.succeeded"})
 
 
 def test_webhook_payload_fields(fixtures_dir: Path) -> None:

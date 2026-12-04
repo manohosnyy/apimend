@@ -379,3 +379,19 @@ def test_no_learned_section_without_rules() -> None:
     meta = parse_meta(pr.body)
     assert meta is not None
     assert meta.change_digests == {}
+
+
+def test_learned_rules_cannot_mention_or_cross_reference() -> None:
+    state = _state({A: "draft_pr"}).model_copy(
+        update={
+            "learned_rules": [
+                LearnedRule(text="Ask @payments-team first", pr=7),
+                LearnedRule(text="Agreed in #42", pr=8),
+            ]
+        }
+    )
+    (pr,) = _compose(state)
+    assert "@\u2060payments" in pr.body
+    assert "#\u206042" in pr.body
+    assert "@payments" not in pr.body
+    assert "#42" not in pr.body

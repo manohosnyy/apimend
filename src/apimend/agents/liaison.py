@@ -196,11 +196,20 @@ def _repair_section(state: RunState) -> list[str]:
     return [*lines, ""]
 
 
+_WORD_JOINER = "\u2060"
+_MENTION_OR_REF = re.compile(r"@|#(?=\d)")
+
+
+def _inert_refs(text: str) -> str:
+    """Stop GitHub turning `@name` into a mention or `#42` into a cross-reference."""
+    return _MENTION_OR_REF.sub(lambda m: m.group(0) + _WORD_JOINER, text)
+
+
 def _learned_section(state: RunState) -> list[str]:
     if not state.learned_rules:
         return []
     lines = ["## Learned from past reviews", ""]
-    lines += [f"- {_text(r.text)} (from #{r.pr})" for r in state.learned_rules]
+    lines += [f"- {_inert_refs(_cell(r.text))} (from #{r.pr})" for r in state.learned_rules]
     lines += [
         "",
         "A rule in `.apimend.yml` `conventions:` overrides these; "
@@ -370,17 +379,17 @@ def build_outcome_prompt(*, merged: bool, title: str, comments: Sequence[ReviewC
     for c in comments:
         where = f" {c.path}:{c.line}" if c.path else ""
         line = f"{c.author} [{c.kind}]{where}: {c.body[:COMMENT_CHARS]}"
-        if used + len(line) > THREAD_CHARS:
+        if used + len(line) + 1 > THREAD_CHARS:
             lines.append("... (cut)")
             break
         lines.append(line)
-        used += len(line)
+        used += len(line) + 1
     return "\n".join(
         [
             f"The pull request was {'merged' if merged else 'closed without merging'}.",
-            f"Title: {title[:200]}",
             "",
             "<repo-data>",
+            repo_data(f"Title: {title[:200]}"),
             repo_data("\n".join(lines)),
             "</repo-data>",
             "",
@@ -419,6 +428,8 @@ class OutcomeLearner:
         rules: list[str] = []
         for rule in raw.rules:
             cleaned = clean_text(rule, limit=RULE_LIMIT)
+            if cleaned is not None and cleaned.lower() in {r.lower() for r in rules}:
+                continue
             if cleaned is None or len(rules) >= MAX_RULES:
                 dropped += 1
             else:

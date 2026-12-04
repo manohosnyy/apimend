@@ -91,6 +91,14 @@ class _Generator:
         return self._typed(node, depth, refs)
 
     def _flatten(self, node: Mapping[str, Any], refs: frozenset[str]) -> Mapping[str, Any]:
+        """Merge `allOf` (all) and `oneOf`/`anyOf` (first) options into `node`.
+
+        Each hop is counted against the node budget and a ref already on the path is
+        dropped, so composition cycles and diamond chains terminate.
+        """
+        self._nodes += 1
+        if self._nodes > _MAX_NODES:
+            raise ToolError("cannot build a webhook payload: schema is too large or cyclic")
         parts: list[Mapping[str, Any]] = [node]
         for key in ("allOf", "oneOf", "anyOf"):
             options = node.get(key)
@@ -98,9 +106,16 @@ class _Generator:
                 continue
             chosen = cast(list[Any], options) if key == "allOf" else [cast(list[Any], options)[0]]
             for option in chosen:
-                resolved = resolve_ref(option, self._document)
+                inner = refs
+                if isinstance(option, Mapping):
+                    ref = cast(Mapping[str, Any], option).get("$ref")
+                    if isinstance(ref, str):
+                        if ref in refs or len(refs) > _MAX_DEPTH * 4:
+                            continue  # a cyclic or too deep option is dropped
+                        inner = refs | {ref}
+                resolved = resolve_ref(cast(Mapping[str, Any], option), self._document)
                 if isinstance(resolved, Mapping):
-                    parts.append(self._flatten(cast(Mapping[str, Any], resolved), refs))
+                    parts.append(self._flatten(cast(Mapping[str, Any], resolved), inner))
         return _merge(parts) if len(parts) > 1 else node
 
     def _typed(self, node: Mapping[str, Any], depth: int, refs: frozenset[str]) -> Any:
@@ -174,7 +189,10 @@ def webhook_fixture(document: Mapping[str, Any], event: str) -> dict[str, Any]:
         candidates.append(example)
     candidates.append(generated)
 
-    api = check_spec(document)
+    try:
+        api = check_spec(document)
+    except RecursionError as exc:  # a cyclic composition the spec validator cannot walk
+        raise ToolError(f"cannot build a {event} payload: the schema is cyclic") from exc
     last = ""
     for candidate in candidates:
         if not isinstance(candidate, dict):

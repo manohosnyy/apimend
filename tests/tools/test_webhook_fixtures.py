@@ -111,3 +111,45 @@ def test_event_without_json_body_raises() -> None:
     post["requestBody"]["content"] = {"text/plain": {}}
     with pytest.raises(ToolError, match=r"webhook charge\.x has no JSON request body"):
         webhook_fixture(doc, "charge.x")
+
+
+def test_self_referential_allof_terminates() -> None:
+    components = {"Node": {"allOf": [{"$ref": "#/components/schemas/Node"}]}}
+    doc = _doc({"$ref": "#/components/schemas/Node"}, components=components)
+    # generation drops the cyclic option; the spec itself cannot validate, so it fails closed
+    with pytest.raises(ToolError):
+        webhook_fixture(doc, "charge.x")
+
+
+def test_mutual_composition_cycle_terminates() -> None:
+    components = {
+        "Node": {
+            "type": "object",
+            "properties": {"id": {"type": "string"}},
+            "oneOf": [{"$ref": "#/components/schemas/B"}],
+        },
+        "B": {"anyOf": [{"$ref": "#/components/schemas/Node"}]},
+    }
+    doc = _doc({"$ref": "#/components/schemas/Node"}, components=components)
+    with pytest.raises(ToolError):
+        webhook_fixture(doc, "charge.x")
+
+
+def test_diamond_allof_chain_is_bounded() -> None:
+    levels = 40
+    components: dict[str, Any] = {
+        f"A{i}": {
+            "allOf": [
+                {"$ref": f"#/components/schemas/A{i + 1}"},
+                {"$ref": f"#/components/schemas/A{i + 1}"},
+            ]
+        }
+        for i in range(levels)
+    }
+    components[f"A{levels}"] = {"type": "object", "properties": {"id": {"type": "string"}}}
+    doc = _doc({"$ref": "#/components/schemas/A0"}, components=components)
+    try:
+        fixture = webhook_fixture(doc, "charge.x")
+    except ToolError:
+        return
+    assert isinstance(fixture, dict)

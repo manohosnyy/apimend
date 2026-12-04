@@ -22,7 +22,7 @@ _BANNED_SUBSTRINGS = ("`", "<", ">", "http://", "https://", "www.")
 _SECRET_PREFIX = re.compile(
     r"(?<![A-Za-z0-9])(?:sk_|pk_|rk_|ghp_|gho_|ghs_|github_pat_|xox|AKIA|sk-)[A-Za-z0-9_-]{8,}"
 )
-_LONG_RUN = re.compile(r"[A-Za-z0-9+/_=-]{24,}")
+_LONG_RUN = re.compile(r"[A-Za-z0-9+/_=-]{16,}")
 _CALL = re.compile(r"\w\((.*)\)")
 _METHOD_CALL = re.compile(r"\w+\.\w+\(")
 _CODE_SHAPES = (
@@ -34,7 +34,12 @@ _CODE_SHAPES = (
 )
 _CREDENTIAL_SHAPES = (
     re.compile(r"\b(?:password|passwd|secret|token|api[ _]?key)\s*(?:is|:|=)\s*\S", re.I),
-    re.compile(r"\bBearer\s+(?!(?:tokens?|auth\w*|scheme|header|credentials?)\b)\S{6,}", re.I),
+    re.compile(
+        r"\bBearer\s+(?!(?:tokens?|auth|authentication|authorization|scheme|header|credentials?)"
+        r"(?:\s|$|[.,;:!?]))\S{6,}",
+        re.I,
+    ),
+    re.compile(r"\bBearer\s+(?:\S+\s+)?(?=\S*\d|\S{16})\S+", re.I),
     re.compile(r"\bAuthorization\s*:", re.I),
 )
 _CODE_SYMBOLS = re.compile(r"\{|\}|;|==|->|=>")

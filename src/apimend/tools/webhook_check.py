@@ -136,15 +136,33 @@ def module_for(file: str) -> str | None:
     return ".".join(parts)
 
 
+# The harness records enumerating a dict at `<pointer>` as `<pointer>/~*`. A real key's
+# segment never contains an unescaped `~`, so no key read can equal or fake the marker.
+ENUMERATED = "/~*"
+
+
 def _reads_at(run: WebhookRun, pointer: str) -> bool:
-    return any(read == pointer or read.startswith(pointer + "/") for read in run.reads)
+    """Whether the handler read `pointer` or below it. Enumeration markers don't count."""
+    return any(
+        not read.endswith(ENUMERATED) and (read == pointer or read.startswith(pointer + "/"))
+        for read in run.reads
+    )
+
+
+def _parent(pointer: str) -> str:
+    return pointer.rsplit("/", 1)[0]
 
 
 def handler_problems(run: WebhookRun, *, old_path: str, new_path: str) -> list[str]:
     """Why a handler run fails the `webhooks` check; empty when it passes.
 
     An import-phase error is not listed: the handler was never called, so the check
-    is `error` rather than `failed`, and the caller reports it as such."""
+    is `error` rather than `failed`, and the caller reports it as such.
+
+    Enumerating the old field's parent (`dict(charge)`, `{**charge}`, a loop over its
+    keys or items) is a problem: a stale read on that unwatched copy cannot be ruled
+    out. Only the direct parent counts, so `json.dumps(event)` at the root still passes;
+    copies of higher levels hold watched values, whose reads are recorded."""
     if run.phase == "import":
         return []
     problems: list[str] = []
@@ -152,6 +170,10 @@ def handler_problems(run: WebhookRun, *, old_path: str, new_path: str) -> list[s
         problems.append(f"raised {run.error}")
     if _reads_at(run, old_path):
         problems.append(f"still reads {old_path}")
+    parent = _parent(old_path)
+    if parent + ENUMERATED in run.reads:
+        shown = parent or "the payload root"
+        problems.append(f"enumerates {shown}; a stale read on a copy cannot be ruled out")
     if not _reads_at(run, new_path):
         problems.append(f"never read {new_path}")
     return problems

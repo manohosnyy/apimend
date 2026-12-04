@@ -6,7 +6,16 @@ payload. The harness imports the module, calls the function with the fixture wra
 a recording `dict` subclass, and runs a returned coroutine with `asyncio.run`.
 
 Only *which* keys the handler read is recorded, as JSON pointers (`/data/object/source`),
-never a value: a `.get()` of a missing key or a failed subscript is a read too. Every
+never a value: a `.get()` of a missing key or a failed subscript is a read too.
+
+Enumerating a dict (`iter`, `keys()`, `items()`, and through them `dict(x)`, `{**x}`,
+`f(**x)`, `x | y`) is recorded as `<pointer>/~*`. The handler then holds the keys in a
+plain dict the harness cannot watch, so a stale read on that copy would go unseen;
+apimend treats an enumerated parent of the old field as a problem. `~*` can never be a
+real key's pointer segment (a real `~` is always escaped as `~0`), so a key named `*`
+reads as `/*` and cannot hide or fake the marker. `copy()`, `copy.copy` and
+`copy.deepcopy` return watched copies instead, and are not enumerations; neither is
+`items()` called by the JSON encoder (`json.dumps(event)` is common logging). Every
 exception a job raises is caught and reported with its phase (`import` or `call`), so
 one broken module never stops the other jobs. Results are always written, then the
 process exits 0 at once, so threads a handler left behind cannot hold it open.
@@ -18,6 +27,7 @@ Python 3.9 syntax, and never imports apimend.
 from __future__ import annotations
 
 import asyncio
+import copy
 import importlib
 import inspect
 import json
@@ -29,6 +39,8 @@ from typing import Any, cast
 MAX_READS = 10_000  # distinct pointers recorded per job
 MAX_MESSAGE = 200
 _MISSING = object()
+ENUMERATED = "~*"  # pointer segment marking an enumeration; unreachable by a real key
+_SERIALIZERS = frozenset({"json.encoder", "simplejson.encoder"})  # items() not marked
 
 
 class _Reads:
@@ -47,6 +59,13 @@ class _Reads:
             return
         self._seen.add(pointer)
         self.pointers.append(pointer)
+
+    # Copies of a payload keep recording into the same job's reads.
+    def __copy__(self) -> _Reads:
+        return self
+
+    def __deepcopy__(self, memo: dict[int, Any]) -> _Reads:
+        return self
 
 
 def _child(pointer: str, key: object) -> str:
@@ -87,6 +106,49 @@ class _Payload(dict[str, Any]):
     def __getitem__(self, key: Any) -> Any:
         self._apimend_read(key)
         return self._apimend_value(key)
+
+    def _apimend_enumerated(self) -> None:
+        self._apimend_reads.add(self._apimend_pointer + "/" + ENUMERATED)
+
+    def __iter__(self) -> Iterator[str]:
+        # Overriding __iter__ also moves dict(x), {**x}, f(**x) and x | y off CPython's
+        # fast path, onto keys() and __getitem__.
+        self._apimend_enumerated()
+        return super().__iter__()
+
+    def keys(self) -> Any:
+        self._apimend_enumerated()
+        return super().keys()
+
+    def _apimend_wrap_all(self) -> None:
+        # Values handed out in bulk are watched too, so copies of this level stay watched.
+        for key in list(super().__iter__()):
+            self._apimend_value(key)
+
+    def items(self) -> Any:
+        frame = inspect.currentframe()
+        caller = frame.f_back if frame is not None else None
+        if caller is not None and caller.f_globals.get("__name__") in _SERIALIZERS:
+            # json.dumps(event) for logging walks every level through items(); it
+            # yields a string, not a dict a stale read could be made on.
+            return super().items()
+        self._apimend_enumerated()
+        self._apimend_wrap_all()
+        return super().items()
+
+    def values(self) -> Any:
+        self._apimend_wrap_all()
+        return super().values()
+
+    def copy(self) -> _Payload:
+        return self.__copy__()
+
+    def __copy__(self) -> _Payload:
+        return _Payload(dict(super().items()), self._apimend_pointer, self._apimend_reads)
+
+    def __deepcopy__(self, memo: dict[int, Any]) -> _Payload:
+        data = {key: copy.deepcopy(value, memo) for key, value in super().items()}
+        return _Payload(data, self._apimend_pointer, self._apimend_reads)
 
     def get(self, key: Any, default: Any = None) -> Any:
         self._apimend_read(key)
@@ -152,6 +214,16 @@ class _PayloadList(list[Any]):
     def __iter__(self) -> Iterator[Any]:
         for i in range(len(self)):
             yield self._apimend_value(i)
+
+    def copy(self) -> _PayloadList:
+        return self.__copy__()
+
+    def __copy__(self) -> _PayloadList:
+        return _PayloadList(list(super().__iter__()), self._apimend_pointer, self._apimend_reads)
+
+    def __deepcopy__(self, memo: dict[int, Any]) -> _PayloadList:
+        data = [copy.deepcopy(value, memo) for value in super().__iter__()]
+        return _PayloadList(data, self._apimend_pointer, self._apimend_reads)
 
 
 def _message(exc: BaseException) -> str:

@@ -86,6 +86,7 @@ def test_records_subscript_get_contains_and_attribute_reads(tmp_path: Path) -> N
     assert run.error is None, run.error
     assert run.phase is None
     assert run.reads == [
+        "/~*",  # sorted() and json.dumps() enumerate the root
         "/data",
         "/data/object",
         "/data/object/payment_method",
@@ -96,6 +97,87 @@ def test_records_subscript_get_contains_and_attribute_reads(tmp_path: Path) -> N
         "/data/object/currency",
         "/data/object/id",
     ]
+
+
+COPIES = {
+    "comprehension": "snap = {k: obj[k] for k in obj}",
+    "dict_call": "snap = dict(obj)",
+    "splat": "snap = {**obj}",
+    "union": "snap = obj | {}",
+    "items": "snap = {k: v for k, v in obj.items()}",
+    "keys": "snap = {k: obj[k] for k in obj.keys()}",
+}
+
+
+@pytest.mark.parametrize("copy_line", COPIES.values(), ids=list(COPIES))
+def test_stale_read_on_an_enumerated_copy_is_a_problem(tmp_path: Path, copy_line: str) -> None:
+    repo = _repo(
+        tmp_path,
+        {
+            "hooks.py": f"""
+                def handle(event):
+                    obj = event["data"]["object"]
+                    {copy_line}
+                    return snap.get("source")
+                """
+        },
+    )
+
+    [run] = _run(repo, [_job("handle", module="hooks")])
+
+    assert run.error is None
+    assert "/data/object/~*" in run.reads
+    # the items() copy never subscripts, so it may also never read NEW; either way it fails
+    assert "enumerates /data/object; a stale read on a copy cannot be ruled out" in (
+        handler_problems(run, old_path=OLD, new_path=NEW)
+    )
+
+
+def test_copies_stay_watched_and_are_not_enumerations(tmp_path: Path) -> None:
+    repo = _repo(
+        tmp_path,
+        {
+            "hooks.py": """
+                import copy
+
+                def handle(event):
+                    obj = event["data"]["object"]
+                    copy.deepcopy(obj).get("source")
+                    copy.copy(obj).get("source")
+                    obj.copy()["payment_method"]
+                    data = {k: v for k, v in event["data"].items()}  # a higher level
+                    data["object"].get("source")
+                """
+        },
+    )
+
+    [run] = _run(repo, [_job("handle", module="hooks")])
+
+    assert run.error is None
+    assert "/data/object/~*" not in run.reads
+    assert handler_problems(run, old_path=OLD, new_path=NEW) == [f"still reads {OLD}"]
+
+
+def test_json_dumps_of_a_watched_payload_is_not_an_enumeration(tmp_path: Path) -> None:
+    repo = _repo(
+        tmp_path,
+        {
+            "hooks.py": """
+                import json
+
+                def handle(event):
+                    obj = event["data"]["object"]
+                    json.dumps(event)
+                    json.dumps(obj)
+                    return obj["payment_method"]
+                """
+        },
+    )
+
+    [run] = _run(repo, [_job("handle", module="hooks")])
+
+    assert run.reads == ["/data", "/data/object", NEW]
+    assert handler_problems(run, old_path=OLD, new_path=NEW) == []
 
 
 def test_reads_hold_pointers_never_payload_values(tmp_path: Path) -> None:
@@ -208,6 +290,14 @@ def test_import_error_is_reported_per_job(tmp_path: Path) -> None:
     assert all(handler_problems(r, old_path=OLD, new_path=NEW) == [] for r in runs)
 
 
+def test_a_real_key_named_star_is_escaped_apart_from_the_marker(tmp_path: Path) -> None:
+    repo = _repo(tmp_path, {"hooks.py": "def handle(event):\n    return event.get('*')\n"})
+
+    [run] = _run(repo, [_job("handle", module="hooks")])
+
+    assert run.reads == ["/*"]
+
+
 def test_src_layout_is_importable(tmp_path: Path) -> None:
     repo = _repo(
         tmp_path,
@@ -287,6 +377,25 @@ def test_handler_problems() -> None:
     # a sibling key that merely shares the prefix is not the old field
     sibling = WebhookRun(id="e", reads=[f"{OLD}_type", NEW])
     assert handler_problems(sibling, old_path=OLD, new_path=NEW) == []
+    # enumerating the old field's parent is a problem; the marker is never a read of NEW
+    enumerated = WebhookRun(id="f", reads=["/data", "/data/object", "/data/object/~*"])
+    assert handler_problems(enumerated, old_path=OLD, new_path=NEW) == [
+        "enumerates /data/object; a stale read on a copy cannot be ruled out",
+        f"never read {NEW}",
+    ]
+    # marker under the new field itself is not a read of it either
+    under_new = WebhookRun(id="g", reads=[f"{NEW}/~*"])
+    assert f"never read {NEW}" in handler_problems(under_new, old_path=OLD, new_path=NEW)
+    # enumerating the root or another level is fine
+    elsewhere = WebhookRun(id="h", reads=["/~*", "/data/~*", NEW])
+    assert handler_problems(elsewhere, old_path=OLD, new_path=NEW) == []
+    # a real key named "*" reads as "/*": it neither fakes nor hides the marker
+    star_key = WebhookRun(id="i", reads=["/data/object/*", NEW])
+    assert handler_problems(star_key, old_path=OLD, new_path=NEW) == []
+    top_level = WebhookRun(id="j", reads=["/~*", "/payment_method"])
+    assert handler_problems(top_level, old_path="/source", new_path="/payment_method") == [
+        "enumerates the payload root; a stale read on a copy cannot be ruled out"
+    ]
 
 
 def test_harness_is_stdlib_only_and_python_3_9_syntax() -> None:
@@ -308,6 +417,7 @@ def test_harness_is_stdlib_only_and_python_3_9_syntax() -> None:
         "__future__",
         "asyncio",
         "collections",
+        "copy",
         "importlib",
         "inspect",
         "json",

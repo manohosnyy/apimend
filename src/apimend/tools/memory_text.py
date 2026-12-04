@@ -2,6 +2,9 @@
 
 Memory stores metadata only (design doc §8): no code, secrets or URLs. A text that fails
 any check is dropped whole (`None`); nothing is partially redacted.
+
+This is a last-line filter, not a secrets scanner: `secret_guard` and the agent prompts
+are the main defence.
 """
 
 from __future__ import annotations
@@ -20,10 +23,24 @@ _SECRET_PREFIX = re.compile(
 _LONG_RUN = re.compile(r"[A-Za-z0-9+/_=-]{24,}")
 _CALL = re.compile(r"\w\((.*)\)")
 _METHOD_CALL = re.compile(r"\w+\.\w+\(")
+_CODE_SHAPES = (
+    re.compile(r"\b\w+\s*=\s*[^\s=]"),  # assignment
+    re.compile(r"\w\[\s*[\"']"),  # string subscript
+    re.compile(r"^(?:import\s+\w|from\s+\w+\s+import\s)"),
+    re.compile(r"\bdef\s+\w+\("),
+    re.compile(r"\w\([^)]*\)"),  # call with argument list
+)
+_CREDENTIAL_SHAPES = (
+    re.compile(r"\b(?:password|passwd|secret|token|api[ _]?key)\s*(?:is|:|=)\s*\S", re.I),
+    re.compile(r"\bBearer\s+\S{6,}", re.I),
+    re.compile(r"\bAuthorization\s*:", re.I),
+)
 _CODE_SYMBOLS = re.compile(r"\{|\}|;|==|->|=>")
 
 
 def _has_secret(text: str) -> bool:
+    if any(shape.search(text) for shape in _CREDENTIAL_SHAPES):
+        return True
     if _SECRET_PREFIX.search(text):
         return True
     return any(
@@ -33,6 +50,8 @@ def _has_secret(text: str) -> bool:
 
 
 def _has_code(text: str) -> bool:
+    if any(shape.search(text) for shape in _CODE_SHAPES):
+        return True
     call = _CALL.search(text)
     if call is not None and ("=" in call.group(1) or "." in call.group(1)):
         return True

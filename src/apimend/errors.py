@@ -32,7 +32,14 @@ class GitHubError(ToolError):
 
 
 class MemoryStoreError(ToolError):
-    """Repo memory could not be loaded or saved."""
+    """Repo memory could not be loaded or saved.
+
+    `revision` is the store revision the failure was found at, when known, so a caller
+    that rebuilds memory can still compare-and-swap against it."""
+
+    def __init__(self, message: str, *, revision: str | None = None) -> None:
+        super().__init__(message)
+        self.revision = revision
 
 
 class MemoryConflictError(MemoryStoreError):

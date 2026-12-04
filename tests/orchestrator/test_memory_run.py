@@ -19,7 +19,14 @@ from apimend.memory.branch_store import BranchStore
 from apimend.memory.store import Snapshot
 from apimend.models import Outcome, PRMeta, RepoMemory
 from apimend.models.memory import ItemRecord
-from apimend.orchestrator.memory_run import free_branch, load_memory, record_outcomes, save_memory
+from apimend.orchestrator.memory_run import (
+    Loaded,
+    free_branch,
+    load_memory,
+    reapply,
+    record_outcomes,
+    save_memory,
+)
 from apimend.tools.github import GitHubClient, parse_meta, render_meta
 from apimend.tools.sandbox import run_git
 
@@ -69,14 +76,24 @@ def _broken_learner() -> OutcomeLearner:
 def _record(
     fake: FakeGitHub, learner: OutcomeLearner | None, *, write: bool = True
 ) -> tuple[RepoMemory, list[str]]:
+    memory, _, notes = _record_changed(fake, learner, write=write)
+    return memory, notes
+
+
+def _record_changed(
+    fake: FakeGitHub, learner: OutcomeLearner | None, *, write: bool = True
+) -> tuple[RepoMemory, set[int], list[str]]:
     notes: list[str] = []
 
-    async def go(gh: GitHubClient) -> RepoMemory:
+    async def go(gh: GitHubClient) -> tuple[RepoMemory, set[int]]:
         tracked = await gh.list_tracked()
-        memory, _ = await load_memory(BranchStore(gh, run_id="r"), tracked, [])
-        return await record_outcomes(gh, memory, learner, notes, tracked=tracked, write=write)
+        loaded = await load_memory(BranchStore(gh, run_id="r"), tracked, [])
+        return await record_outcomes(
+            gh, loaded.memory, learner, notes, tracked=tracked, write=write
+        )
 
-    return _with_gh(fake, go), notes
+    memory, changed = _with_gh(fake, go)
+    return memory, changed, notes
 
 
 def _body_outcome(fake: FakeGitHub, number: int) -> Outcome | None:
@@ -92,10 +109,9 @@ def test_no_state_and_nothing_tracked_loads_empty_memory_quietly() -> None:
     fake = FakeGitHub()
     notes: list[str] = []
 
-    memory, base = _with_gh(fake, lambda gh: load_memory(BranchStore(gh, run_id="r"), [], notes))
+    loaded = _with_gh(fake, lambda gh: load_memory(BranchStore(gh, run_id="r"), [], notes))
 
-    assert memory == RepoMemory()
-    assert base is None
+    assert loaded == Loaded(RepoMemory(), None, unreadable=False)
     assert notes == []
 
 
@@ -104,13 +120,14 @@ def test_no_state_branch_rebuilds_from_tracked_items_with_a_note() -> None:
     _add_pr(fake, state="open")
     notes: list[str] = []
 
-    async def go(gh: GitHubClient) -> tuple[RepoMemory, Snapshot | None]:
+    async def go(gh: GitHubClient) -> Loaded:
         return await load_memory(BranchStore(gh, run_id="r"), await gh.list_tracked(), notes)
 
-    memory, base = _with_gh(fake, go)
+    memory, base, unreadable = _with_gh(fake, go)
 
     assert list(memory.items) == ["1"]
     assert base is None
+    assert not unreadable
     assert notes == ["memory: no state branch yet; built from PR metadata"]
 
 
@@ -119,20 +136,18 @@ def test_unreadable_state_is_rebuilt_on_top_of_its_revision() -> None:
     _add_pr(fake, state="open")
     notes: list[str] = []
 
-    async def go(gh: GitHubClient) -> tuple[str, RepoMemory, Snapshot | None]:
+    async def go(gh: GitHubClient) -> tuple[str, Loaded]:
         sha = await gh.commit_file(
             path="memory.json", content='{"version": 99}', message="m", parent=None
         )
         await gh.create_ref("apimend/state", sha)
-        memory, base = await load_memory(
-            BranchStore(gh, run_id="r"), await gh.list_tracked(), notes
-        )
-        return sha, memory, base
+        return sha, await load_memory(BranchStore(gh, run_id="r"), await gh.list_tracked(), notes)
 
-    sha, memory, base = _with_gh(fake, go)
+    sha, (memory, base, unreadable) = _with_gh(fake, go)
 
     assert list(memory.items) == ["1"]
     assert base == Snapshot(RepoMemory(), sha)
+    assert unreadable
     assert len(notes) == 1
     assert notes[0].startswith("memory: state unreadable (")
     assert notes[0].endswith("); rebuilt from PR metadata")
@@ -144,11 +159,10 @@ def test_github_state_wins_over_stored_memory() -> None:
 
     async def go(gh: GitHubClient) -> RepoMemory:
         store = BranchStore(gh, run_id="r")
-        stored, _ = await load_memory(store, await gh.list_tracked(), [])
-        await store.save(stored, base=None)
+        stored = await load_memory(store, await gh.list_tracked(), [])
+        await store.save(stored.memory, base=None)
         fake.close(1, merged=True)
-        memory, _ = await load_memory(store, await gh.list_tracked(), [])
-        return memory
+        return (await load_memory(store, await gh.list_tracked(), [])).memory
 
     memory = _with_gh(fake, go)
 
@@ -270,6 +284,43 @@ def test_failed_body_patch_skips_the_outcome_with_a_note() -> None:
     assert notes[0].startswith("memory: outcome of #1 not recorded (")
 
 
+def test_changed_numbers_are_recorded_and_stripped_outcomes_only() -> None:
+    fake = FakeGitHub()
+    _add_pr(fake)  # #1 closed: outcome recorded
+    _add_pr(fake, state="open", outcome=Outcome(status="closed", learned=False))  # #2 reopened
+    _add_pr(fake, state="open")  # #3 open: only synced
+    fake.fail_next(500, "boom", on="PATCH /repos/acme/shop/issues/4")
+    _add_pr(fake)  # #4 closed, body patch fails
+
+    _, changed, _ = _record_changed(fake, None)
+
+    assert changed == {1, 2}
+
+
+def test_untracked_closed_records_do_not_starve_tracked_ones() -> None:
+    """Older closed records GitHub no longer lists must not take the ten places."""
+    fake = FakeGitHub()
+    for _ in range(11):  # #1-#11: unlabelled now, so not listed
+        fake.add_item(body="gone", state="closed", labels=())
+    number = _add_pr(fake)  # #12
+    stale = {
+        n: r.model_copy(update={"state": "closed"}) for n, r in _memory(*range(1, 12)).items.items()
+    }
+
+    async def go(gh: GitHubClient) -> RepoMemory:
+        store = BranchStore(gh, run_id="r")
+        await store.save(RepoMemory(items=stale), base=None)
+        tracked = await gh.list_tracked()
+        loaded = await load_memory(store, tracked, [])
+        memory, _ = await record_outcomes(gh, loaded.memory, None, [], tracked=tracked, write=True)
+        return memory
+
+    memory = _with_gh(fake, go)
+
+    assert memory.items[str(number)].outcome == Outcome(status="closed", learned=False)
+    assert all(memory.items[n].outcome is None for n in stale)
+
+
 # --- save_memory ---------------------------------------------------------------
 
 
@@ -323,6 +374,22 @@ def test_save_conflict_reloads_and_reapplies_this_runs_changes() -> None:
 
     assert store.saved == [_memory(1, 101)]
     assert notes == []
+
+
+def test_reapply_puts_only_this_runs_records_on_fresh_memory() -> None:
+    ours = _memory(1, 2)
+    theirs = RepoMemory(
+        items={
+            "2": _memory(2)
+            .items["2"]
+            .model_copy(update={"outcome": Outcome(status="closed", learned=False)}),
+            "5": _memory(5).items["5"],
+        }
+    )
+
+    merged = reapply(ours, {1})(theirs)
+
+    assert merged.items == {**theirs.items, "1": ours.items["1"]}
 
 
 def test_save_gives_up_after_three_conflicts_with_a_note() -> None:

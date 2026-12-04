@@ -8,9 +8,9 @@ become run notes; any other GitHub error still fails the run.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Collection, Sequence
 from pathlib import Path
-from typing import Literal
+from typing import Literal, NamedTuple
 
 from apimend.agents.liaison import OutcomeLearner
 from apimend.errors import (
@@ -36,9 +36,15 @@ SAVE_ATTEMPTS = 3
 _MAX_SUFFIX = 99
 
 
+class Loaded(NamedTuple):
+    memory: RepoMemory  # synced with GitHub
+    base: Snapshot | None  # what to save on top of
+    unreadable: bool  # the stored memory was unreadable: save even if nothing changed
+
+
 async def load_memory(
     store: MemoryStore, tracked: Sequence[TrackedItem], notes: list[str]
-) -> tuple[RepoMemory, Snapshot | None]:
+) -> Loaded:
     """Memory synced with `tracked`, and the snapshot to save on top of. Missing or
     unreadable memory is rebuilt from the PR metadata."""
     base: Snapshot | None
@@ -47,12 +53,12 @@ async def load_memory(
     except MemoryStoreError as err:
         notes.append(f"memory: state unreadable ({err}); rebuilt from PR metadata")
         base = Snapshot(RepoMemory(), err.revision) if err.revision is not None else None
-        return rebuild(tracked), base
+        return Loaded(rebuild(tracked), base, unreadable=True)
     if base is None:
         if tracked:
             notes.append("memory: no state branch yet; built from PR metadata")
-        return rebuild(tracked), None
-    return apply_tracked(base.memory, tracked).memory, base
+        return Loaded(rebuild(tracked), None, unreadable=False)
+    return Loaded(apply_tracked(base.memory, tracked).memory, base, unreadable=False)
 
 
 async def record_outcomes(
@@ -63,26 +69,27 @@ async def record_outcomes(
     *,
     tracked: Sequence[TrackedItem],
     write: bool,
-) -> RepoMemory:
+) -> tuple[RepoMemory, set[int]]:
     """Spec §5.4: strip the outcome of reopened PRs, then record (and learn from) closed
     PRs that have none, at most ten. The PR body is written first (the recovery layer);
-    an item whose body could not be written keeps no outcome this run. With `write`
-    off, nothing is written and memory is returned as it is."""
+    an item whose body could not be written keeps no outcome this run. Returns the
+    memory and the numbers whose outcome this run wrote. With `write` off, nothing is
+    written and memory is returned as it is."""
+    changed: set[int] = set()
     if not write:
-        return memory
+        return memory, changed
     items = {t.number: t for t in tracked}
-    for item in tracked:
-        if item.state == "open" and item.meta.outcome is not None:
-            await _patch_meta(gh, item, None, notes)
-    for record in pending_outcomes(memory):
-        item = items.get(record.number)
-        if item is None:  # kept from an earlier run but not listed now: no body to write
-            _log.info("memory_run.outcome_deferred", number=record.number)
-            continue
+    reopened = [t for t in tracked if t.state == "open" and t.meta.outcome is not None]
+    for item in reopened:
+        if await _patch_meta(gh, item, None, notes):
+            changed.add(item.number)
+    # Only listed items have a body to write; the rest wait until GitHub lists them.
+    for record in pending_outcomes(memory, among=items):
         outcome, learner = await _outcome(gh, record, learner, notes)
-        if await _patch_meta(gh, item, outcome, notes):
+        if await _patch_meta(gh, items[record.number], outcome, notes):
             memory = with_outcome(memory, record.number, outcome)
-    return memory
+            changed.add(record.number)
+    return memory, changed
 
 
 async def _outcome(
@@ -128,10 +135,12 @@ async def _patch_meta(
     return True
 
 
-def reapply(before: RepoMemory, after: RepoMemory) -> Callable[[RepoMemory], RepoMemory]:
-    """What this run changed (records that differ from `before`), as a function that
-    puts those records on top of fresher memory."""
-    changed = {k: v for k, v in after.items.items() if before.items.get(k) != v}
+def reapply(memory: RepoMemory, numbers: Collection[int]) -> Callable[[RepoMemory], RepoMemory]:
+    """Spec §5.2: what this run changed (the records `numbers` of `memory`: items it
+    opened, outcomes it recorded or stripped), as a function that puts those records on
+    top of fresher memory. Sync-only updates are not re-applied: the fresh memory is a
+    valid cache and the next run syncs it."""
+    changed = {str(n): memory.items[str(n)] for n in numbers}
 
     def apply(fresh: RepoMemory) -> RepoMemory:
         return fresh.model_copy(update={"items": {**fresh.items, **changed}})

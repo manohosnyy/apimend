@@ -6,6 +6,7 @@ GitHub is `FakeGitHub` (in-memory REST API) and pushes go to a local bare repo.
 from __future__ import annotations
 
 import asyncio
+import re
 from collections.abc import Callable, Mapping
 from pathlib import Path
 
@@ -372,6 +373,13 @@ def test_memory_holds_no_code_payloads_or_secrets(
         if record.outcome is not None:
             for text in [record.outcome.reason or "", *record.outcome.rules]:
                 assert text == "" or clean_text(text, limit=200) == text
+    for item in fake.items:  # the meta blocks, the recovery layer
+        meta = parse_meta(item["body"])
+        assert meta is not None
+        assert meta.outcome == memory.items[str(item["number"])].outcome
+        block = re.findall(r"<!-- apimend:meta .*? -->", item["body"], re.DOTALL)[-1]
+        for needle in ("session.post", "sk_live_", "amount", "```", "`"):
+            assert needle not in block
     stored = (fake.memory_json() or "") + "".join(str(i["body"]) for i in fake.items)
     assert "sk_live_" not in stored
     assert "session.post" not in stored
@@ -506,11 +514,12 @@ def test_report_autonomy_writes_nothing_to_github_including_memory(
 
 
 class _RacingStore:
-    """Another run saves memory (item #99) between this run's load and save."""
+    """Another run saves memory (adding `other`) between this run's load and save."""
 
-    def __init__(self, gh: GitHubClient) -> None:
+    def __init__(self, gh: GitHubClient, other: ItemRecord | None = None) -> None:
         self._ours = BranchStore(gh, run_id="ours")
         self._theirs = BranchStore(gh, run_id="theirs")
+        self._other = other or _OTHER
         self._raced = False
 
     async def load(self) -> Snapshot | None:
@@ -520,7 +529,7 @@ class _RacingStore:
         if not self._raced:
             self._raced = True
             current = await self._theirs.load()
-            theirs = with_item(current.memory if current else RepoMemory(), _OTHER)
+            theirs = with_item(current.memory if current else RepoMemory(), self._other)
             await self._theirs.save(theirs, base=current)
         return await self._ours.save(memory, base=base)
 
@@ -548,6 +557,72 @@ def test_concurrent_memory_write_retries_and_keeps_both(
     assert result.notes == []
     head = fake.refs["apimend/state"]
     assert len(fake.commit_parents(head)) == 1  # on top of the other run's commit
+
+
+def test_concurrent_write_keeps_an_outcome_this_run_did_not_record(
+    sample_git_repo: Path, sample_python: Path, remote: Path
+) -> None:
+    """Spec §5.2: a retry re-applies only what this run changed, so another run's outcome
+    on a record this run merely synced survives."""
+    fake = FakeGitHub()
+    for _ in range(2):
+        _old_pr(fake, release="acmepay-2026-11-01", change_ids=(CHANGE, WEBHOOK_CHANGE))
+    fake.fail_next(502, "Bad gateway", on=f"PATCH /repos/{fake.repo}/issues/1")
+    theirs = Outcome(status="closed", reason="Recorded by another run", learned=True)
+    pr1 = ItemRecord(
+        number=1,
+        kind="pull_request",
+        state="closed",
+        merged=False,
+        url=f"https://github.test/{fake.repo}/pull/1",
+        release="acmepay-2026-11-01",
+        action="draft_pr",
+        change_ids=[CHANGE, WEBHOOK_CHANGE],
+        outcome=theirs,
+    )
+
+    _run(sample_git_repo, sample_python, fake, remote, store=lambda gh: _RacingStore(gh, pr1))
+
+    stored = _stored(fake)
+    assert stored.items["1"].outcome == theirs
+    assert stored.items["2"].outcome == Outcome(status="closed", learned=False)
+
+
+@pytest.fixture
+def unaffected_git_repo(tmp_path: Path) -> Path:
+    """A repo with no AcmePay code: every change is skipped and nothing is opened."""
+    repo = tmp_path / "unaffected"
+    repo.mkdir()
+    (repo / "README.md").write_text("nothing here\n")
+    _git(repo, "init", "-q", "-b", "main")
+    _git(repo, "add", "-A")
+    _git(repo, "-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "-m", "i")
+    return repo
+
+
+def test_unreadable_state_is_replaced_even_with_nothing_tracked(
+    unaffected_git_repo: Path, sample_python: Path, remote: Path
+) -> None:
+    fake = FakeGitHub()
+
+    async def garbage() -> None:
+        async with GitHubClient(fake.repo, TOKEN, api_url=API_URL, transport=fake.transport) as gh:
+            sha = await gh.commit_file(
+                path="memory.json", content="not json", message="m", parent=None
+            )
+            await gh.create_ref("apimend/state", sha)
+
+    asyncio.run(garbage())
+
+    first = _run(unaffected_git_repo, sample_python, fake, remote)
+
+    assert first.opened == []
+    assert any("state unreadable" in n for n in first.notes)
+    assert _stored(fake) == RepoMemory()
+
+    second = _run(unaffected_git_repo, sample_python, fake, remote)
+
+    assert second.notes == []
 
 
 def test_learned_rules_reach_the_pr_body(

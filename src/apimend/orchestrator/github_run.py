@@ -121,15 +121,16 @@ async def run_github(
     ) as gh:
         store = memory_store or BranchStore(gh, run_id=initial.run_id)
         tracked = await gh.list_tracked()
-        loaded, base = await load_memory(store, tracked, notes)
-        memory = await record_outcomes(
-            gh, loaded, stages.outcome_learner, notes, tracked=tracked, write=write
+        loaded = await load_memory(store, tracked, notes)
+        base = loaded.base
+        memory, changed = await record_outcomes(
+            gh, loaded.memory, stages.outcome_learner, notes, tracked=tracked, write=write
         )
         before = base.memory if base is not None else RepoMemory()
 
         async def save(final: RepoMemory) -> None:
-            if write and final != before:
-                await save_memory(store, final, base, reapply(before, final), notes)
+            if write and (final != before or loaded.unreadable):
+                await save_memory(store, final, base, reapply(final, changed), notes)
 
         digests = {c.id: change_digest(c) for c in manifest.changes}
         found = handled_changes(memory, digests)
@@ -243,6 +244,7 @@ async def run_github(
             opened.append((issue, await gh.open_issue(title=issue.title, body=issue.body)))
         for delivery, created in opened:
             memory = with_item(memory, _record(delivery, created))
+            changed.add(created.number)
         await save(memory)
 
     _log.info("github_run.done", opened=len(opened), duplicates=len(duplicates))

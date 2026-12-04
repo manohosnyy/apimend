@@ -5,7 +5,7 @@ Pure functions: GitHub's live state always wins; nothing here does I/O.
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Container, Mapping, Sequence
 from dataclasses import dataclass
 
 from apimend.models.memory import ItemRecord, Outcome, RepoMemory, TrackedItem
@@ -38,12 +38,19 @@ def apply_tracked(memory: RepoMemory, tracked: Sequence[TrackedItem]) -> SyncRes
     return SyncResult(memory=memory.model_copy(update={"items": items}), reopened=reopened)
 
 
-def pending_outcomes(memory: RepoMemory, *, limit: int = 10) -> list[ItemRecord]:
-    """Closed PRs with no recorded outcome, oldest first, at most `limit`."""
+def pending_outcomes(
+    memory: RepoMemory, *, limit: int = 10, among: Container[int] | None = None
+) -> list[ItemRecord]:
+    """Closed PRs with no recorded outcome, oldest first, at most `limit`. With `among`,
+    only those numbers count, before the limit (records GitHub no longer lists must not
+    take the places of ones it does)."""
     pending = [
         r
         for r in memory.items.values()
-        if r.kind == "pull_request" and r.state == "closed" and r.outcome is None
+        if r.kind == "pull_request"
+        and r.state == "closed"
+        and r.outcome is None
+        and (among is None or r.number in among)
     ]
     pending.sort(key=lambda r: r.number)
     return pending[:limit]

@@ -14,11 +14,11 @@ from apimend.tools.memory_text import REASON_LIMIT, RULE_LIMIT, clean_text
         "Never log tokens",
         "Rotate tokens through the secrets manager, never by hand",
         "Use our wrapper (not requests) for retries",
-        "Bearer tokens expire hourly",
-        "Use Bearer authentication for calls",
-        "Send the Bearer header on every call",
-        "Bearer credentials live in the vault",
         "Follow risk-management-guidelines for retries",
+        "Retry on 429 with exponential backoff",
+        "Amounts are in minor units (cents)",
+        "Always pass idempotency-key header on creates",
+        "Использовать Decimal для денег",
     ],
 )
 def test_keeps_plain_sentences(text: str) -> None:
@@ -58,6 +58,24 @@ def test_keeps_plain_sentences(text: str) -> None:
         "Bearer abcdef",
         "Authorization: Bearer abcdef",
         "Authorization: Bearer abcdef1",
+        "Bearer: xK9mP2qRtZ",
+        "Bearer: abcdefghijklmnopqrstuv",
+        "Bearer token abcdefghij",
+        "Bearer header abcdefghijk",
+        "bearer authorization zzzzzzz",
+        "Bearer token AbCdEfGhIjKl",
+        "Bearer tokens expire hourly",
+        "token xK9mP2qRtZab",
+        "pass the token aBcdefg",
+        "the password correcthorsebattery",
+        "private key hunter22",
+        "\u0412earer\u0435rAbcdefgh1234",
+        "B\u0435arer abc12345",
+        "use the \u03b1lpha client",
+        "Bearer\u200babcdefghijk",
+        "Prefer ht\u200btpx",
+        "\uff22earer abcdefghijk",
+        "see \uff48\uff54\uff54\uff50\uff53://example.com",
         "x" * 161,
         "   \n\t ",
         "\u200b",
@@ -69,6 +87,10 @@ def test_drops_code_secrets_urls_and_long_text(text: str) -> None:
 
 def test_collapses_whitespace_and_control_chars() -> None:
     assert clean_text("  Prefer\u200b  httpx\n", limit=160) == "Prefer httpx"
+
+
+def test_normalises_with_nfkc() -> None:
+    assert clean_text("Prefer \uff48\uff54\uff54\uff50\uff58", limit=160) == "Prefer httpx"
 
 
 def test_limit_is_inclusive() -> None:

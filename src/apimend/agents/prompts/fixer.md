@@ -15,6 +15,7 @@ Rules:
   assertions, mocked URLs, fixtures. Never weaken a test, delete an assertion or skip
   a test to make it pass.
 - Follow the repository's conventions and the planner's steps.
+  Team rules from .apimend.yml always win over rules learned from past reviews.
 - Never touch credentials: not their values, not the environment variable or setting
   they come from, not secret-store configuration. If a site can only be fixed that
   way, leave it and report it `unresolved`.

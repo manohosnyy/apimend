@@ -18,13 +18,14 @@ from pydantic_ai.models.function import AgentInfo, FunctionModel
 
 from apimend.agents.analyst import StaticAnalyst
 from apimend.agents.base import RunBudget
-from apimend.agents.fixer import LLMFixer, StaticFixer
+from apimend.agents.fixer import LLMFixer, StaticFixer, build_fixer_prompt
 from apimend.agents.planner import StaticPlanner
 from apimend.agents.watcher import StaticWatcher
 from apimend.config import Conventions
 from apimend.models import (
     AddRequiredFieldSpec,
     CallSite,
+    LearnedRule,
     MigrationPlan,
     OperationRef,
     Patch,
@@ -552,3 +553,28 @@ def _rounds(
         return ModelResponse(parts=[ToolCallPart(info.output_tools[0].name, {"sites": report})])
 
     return FunctionModel(script)
+
+
+def test_fixer_prompt_has_learned_block_after_team_rules() -> None:
+    args = (None, _llm_plan(), [REFUND_SITE], "{}", Conventions(notes=["Use httpx"]), None, None)
+
+    prompt = build_fixer_prompt(*args, learned=[LearnedRule(text="Use requests", pr=4)])
+
+    assert prompt.index("these always win") < prompt.index("Learned from past reviews")
+    assert "- Use requests (PR #4)" in prompt
+    assert prompt.index("<repo-data>") < prompt.index("Learned from past reviews")
+    assert "Learned from past reviews" not in build_fixer_prompt(*args)
+
+
+def test_llm_fixer_passes_learned_rules_from_state(refunds_repo: Path) -> None:
+    prompts: list[str] = []
+    fixer = _fixer(_scripted([], [_applied()], prompts))
+    state = RunState(
+        repo=refunds_repo,
+        workspace=refunds_repo,
+        learned_rules=[LearnedRule(text="Keep reason strings short", pr=9)],
+    )
+
+    asyncio.run(fixer.fix([_llm_plan()], state))
+
+    assert "- Keep reason strings short (PR #9)" in prompts[0]

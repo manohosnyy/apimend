@@ -16,6 +16,7 @@ Decide, for each call site, whether the Fixer can fix it from the code alone:
 - Otherwise choose `llm_edit` and write `steps`: at most 8 concrete edit instructions
   the Fixer can follow (which argument to add or change, which value or source to use,
   which tests to update). Follow the repository's conventions.
+  Team rules from .apimend.yml always win over rules learned from past reviews.
 - `reason`: one short sentence a reviewer can check.
 
 You may read the code with `list_files`, `read_file` and `search_code`.

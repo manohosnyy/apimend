@@ -12,8 +12,13 @@ from apimend.errors import MemoryConflictError, MemoryStoreError
 from apimend.memory.store import Snapshot, parse_memory
 from apimend.models import RepoMemory
 
+CORRUPT = "corrupt"  # revision reported when the file's outer document is unreadable
+
 
 class LocalStore:
+    """Single-user store. Its compare-and-swap is best-effort: two processes can still
+    race between the re-read in `save` and `os.replace`."""
+
     def __init__(self, path: Path) -> None:
         self._path = path
 
@@ -33,7 +38,7 @@ class LocalStore:
         expected = base.revision if base is not None else None
         if current_revision != expected:
             raise MemoryConflictError(f"{self._path.name} changed since it was read")
-        revision = (int(current_revision) if current_revision is not None else 0) + 1
+        revision = (int(current_revision) if (current_revision or CORRUPT).isdigit() else 0) + 1
         document = {"revision": revision, "memory": memory.model_dump(mode="json")}
         self._path.parent.mkdir(parents=True, exist_ok=True)
         fd, tmp = tempfile.mkstemp(dir=self._path.parent, prefix=".state-", suffix=".tmp")
@@ -58,9 +63,11 @@ class LocalStore:
             revision = document["revision"]
             memory_doc = document["memory"]
         except (ValueError, KeyError, TypeError) as exc:
-            raise MemoryStoreError(f"{self._path.name} is not a memory file") from exc
+            raise MemoryStoreError(
+                f"{self._path.name} is not a memory file", revision=CORRUPT
+            ) from exc
         if not isinstance(revision, int) or isinstance(revision, bool) or revision < 0:
-            raise MemoryStoreError(f"{self._path.name} has an invalid revision")
+            raise MemoryStoreError(f"{self._path.name} has an invalid revision", revision=CORRUPT)
         try:
             memory = parse_memory(json.dumps(memory_doc))
         except MemoryStoreError as exc:

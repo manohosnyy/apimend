@@ -172,6 +172,31 @@ def test_local_store_corrupt_file_raises_and_is_replaced_by_its_revision(tmp_pat
     assert asyncio.run(go()).revision == "5"
 
 
+@pytest.mark.parametrize(
+    "text", ["{nope", "[1]", '{"memory": {}}', '{"revision": "x", "memory": {}}']
+)
+def test_local_store_garbage_file_is_replaced_via_corrupt_revision(
+    tmp_path: Path, text: str
+) -> None:
+    path = tmp_path / "state.json"
+    path.write_text(text)
+
+    async def go() -> Snapshot | None:
+        store = LocalStore(path)
+        with pytest.raises(MemoryStoreError) as err:
+            await store.load()
+        assert err.value.revision == "corrupt"
+        with pytest.raises(MemoryStoreError):
+            await store.save(_mem(1), base=None)
+        saved = await store.save(_mem(1), base=Snapshot(RepoMemory(), "corrupt"))
+        assert await store.load() == saved
+        with pytest.raises(MemoryConflictError):
+            await store.save(_mem(2), base=Snapshot(RepoMemory(), "corrupt"))
+        return saved
+
+    assert asyncio.run(go()) is not None
+
+
 def test_local_store_unreadable_file_is_an_error(tmp_path: Path) -> None:
     path = tmp_path / "state.json"
     path.write_text("[1]")

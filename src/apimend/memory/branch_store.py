@@ -30,6 +30,8 @@ class BranchStore:
         return Snapshot(memory, sha)
 
     async def save(self, memory: RepoMemory, *, base: Snapshot | None) -> Snapshot:
+        """Commit on top of `base` and move the branch. If the branch was deleted after
+        `load`, `update_ref` fails with `MemoryConflictError`; the caller reloads."""
         parent = base.revision if base is not None else None
         sha = await self._gh.commit_file(
             path=MEMORY_FILE,

@@ -5,7 +5,9 @@ The token is sent only as a request header (REST) or through git's environment
 config (push), never on a command line, in a log line or in an exception message.
 Every PR and issue apimend opens carries the `apimend` label and a hidden
 `<!-- apimend:meta {...} -->` block (design doc §9, recovery layer), which is what
-dedup reads back. Nothing here merges anything.
+dedup reads back. Repo memory lives on an orphan branch written through the Git Data
+API; a ref only moves by fast-forward, which is the memory store's compare-and-swap.
+Nothing here merges anything.
 """
 
 from __future__ import annotations
@@ -17,20 +19,22 @@ import re
 import tempfile
 from pathlib import Path
 from types import TracebackType
-from typing import Any, Self, cast
+from typing import Any, Literal, Self, cast
+from urllib.parse import quote
 
 import httpx
 from pydantic import BaseModel, ConfigDict, ValidationError
 
-from apimend.errors import ConfigError, GitHubError
+from apimend.errors import ConfigError, GitHubError, MemoryConflictError
 from apimend.log import get_logger
-from apimend.models import PRMeta, TrackedItem
+from apimend.models import PRMeta, ReviewComment, TrackedItem
 from apimend.tools import sandbox
 
 _log = get_logger("apimend.tools.github")
 
 LABEL = "apimend"
 META_PREFIX = "<!-- apimend:meta "
+REPLY_MARKER = "<!-- apimend:reply -->"
 _META_RE = re.compile(r"<!-- apimend:meta (\{.*?\}) -->", re.DOTALL)
 _REPO_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
 _MAX_PAGES = 20
@@ -63,6 +67,21 @@ def parse_meta(body: str | None) -> PRMeta | None:
         except (ValueError, ValidationError):
             return None
     return None
+
+
+def replace_meta(body: str, meta: PRMeta) -> str:
+    """`body` with its last metadata block replaced by `meta`'s, every other byte kept
+    (a human may have edited the text around it). With no block, one is appended after
+    a blank line."""
+    block = render_meta(meta)
+    matches = list(_META_RE.finditer(body))
+    if matches:
+        last = matches[-1]
+        return body[: last.start()] + block + body[last.end() :]
+    if not body:
+        return block
+    separator = "" if body.endswith("\n\n") else "\n" if body.endswith("\n") else "\n\n"
+    return body + separator + block
 
 
 def check_repo_name(repo: str) -> str:
@@ -117,44 +136,57 @@ class GitHubClient:
         await self._http.aclose()
 
     async def _request(
-        self, method: str, url: str, *, json_body: dict[str, Any] | None = None
+        self,
+        method: str,
+        url: str,
+        *,
+        json_body: dict[str, Any] | None = None,
+        ok_statuses: frozenset[int] = frozenset(),
     ) -> httpx.Response:
+        """Send one request. A non-2xx status raises `GitHubError`, unless it is listed
+        in `ok_statuses`: then the response is returned for the caller to read."""
         path = httpx.URL(url).path
         try:
             response = await self._http.request(method, url, json=json_body)
         except httpx.HTTPError as exc:
             message = _scrub(str(exc), self._token)
             raise GitHubError(f"GitHub {method} {path} failed: {message}") from None
-        if response.is_success:
+        if response.is_success or response.status_code in ok_statuses:
             return response
+        message = self._error_message(response)
+        raise GitHubError(f"GitHub {method} {path} failed ({response.status_code}): {message}")
+
+    def _error_message(self, response: httpx.Response) -> str:
         try:
             message = str(cast(dict[str, Any], response.json()).get("message", ""))
         except (ValueError, AttributeError):
             message = ""
-        message = _scrub(message, self._token)[:_MAX_MESSAGE]
-        raise GitHubError(f"GitHub {method} {path} failed ({response.status_code}): {message}")
+        return _scrub(message, self._token)[:_MAX_MESSAGE]
+
+    async def _get_all(self, url: str) -> list[dict[str, Any]]:
+        """Every element of a paginated list. Follows pagination (at most 20 pages),
+        only within the API host."""
+        next_url: str | None = url
+        out: list[dict[str, Any]] = []
+        for _ in range(_MAX_PAGES):
+            if next_url is None:
+                break
+            response = await self._request("GET", next_url)
+            out.extend(cast(list[dict[str, Any]], response.json()))
+            next_url = self._next_page(response)
+        else:
+            if next_url is not None:
+                _log.warning("github.list_truncated", pages=_MAX_PAGES)
+        return out
 
     async def list_tracked(self) -> list[TrackedItem]:
         """Every PR and issue with the `apimend` label and a valid metadata block, in any
-        state. Follows pagination (at most 20 pages), only within the API host."""
-        url: str | None = (
+        state."""
+        raws = await self._get_all(
             f"/repos/{self._repo}/issues?state=all&labels={LABEL}&per_page=100&sort=created"
             "&direction=asc"
         )
-        items: list[TrackedItem] = []
-        for _ in range(_MAX_PAGES):
-            if url is None:
-                break
-            response = await self._request("GET", url)
-            for raw in cast(list[dict[str, Any]], response.json()):
-                item = self._tracked(raw)
-                if item is not None:
-                    items.append(item)
-            url = self._next_page(response)
-        else:
-            if url is not None:
-                _log.warning("github.list_truncated", pages=_MAX_PAGES)
-        return items
+        return [item for item in map(self._tracked, raws) if item is not None]
 
     def _next_page(self, response: httpx.Response) -> str | None:
         nxt = response.links.get("next", {}).get("url")
@@ -178,6 +210,8 @@ class GitHubClient:
             merged=bool(pull and pull.get("merged_at")),
             url=str(raw.get("html_url", "")),
             meta=meta,
+            body=str(raw.get("body") or ""),
+            closed_at=cast(str | None, raw.get("closed_at")),
         )
 
     async def default_branch(self) -> str:
@@ -215,6 +249,130 @@ class GitHubClient:
     def _created(response: httpx.Response) -> CreatedItem:
         data = cast(dict[str, Any], response.json())
         return CreatedItem(number=int(data["number"]), url=str(data["html_url"]))
+
+    async def update_meta(self, number: int, body: str, meta: PRMeta) -> None:
+        """Rewrite the metadata block of PR/issue `number`, whose current body is `body`;
+        the human text around the block is kept byte-for-byte."""
+        await self._request(
+            "PATCH",
+            f"/repos/{self._repo}/issues/{number}",
+            json_body={"body": replace_meta(body, meta)},
+        )
+        _log.info("github.meta_updated", number=number)
+
+    async def list_pr_comments(self, number: int) -> list[ReviewComment]:
+        """The human comments on PR `number`: conversation comments, review bodies and
+        inline review comments, oldest id first. Bots and apimend's own replies are
+        left out."""
+        base = f"/repos/{self._repo}"
+        sources: list[tuple[Literal["comment", "review", "inline"], str]] = [
+            ("comment", f"{base}/issues/{number}/comments?per_page=100"),
+            ("review", f"{base}/pulls/{number}/reviews?per_page=100"),
+            ("inline", f"{base}/pulls/{number}/comments?per_page=100"),
+        ]
+        comments: list[ReviewComment] = []
+        for kind, url in sources:
+            for raw in await self._get_all(url):
+                comment = self._comment(raw, kind)
+                if comment is not None:
+                    comments.append(comment)
+        return sorted(comments, key=lambda c: c.id)
+
+    @staticmethod
+    def _comment(
+        raw: dict[str, Any], kind: Literal["comment", "review", "inline"]
+    ) -> ReviewComment | None:
+        user = cast(dict[str, Any], raw.get("user") or {})
+        body = str(raw.get("body") or "")
+        if user.get("type") == "Bot" or not body.strip() or REPLY_MARKER in body:
+            return None
+        line = raw.get("line") if kind == "inline" else None
+        return ReviewComment(
+            id=int(raw["id"]),
+            author=str(user.get("login") or "ghost"),
+            kind=kind,
+            body=body,
+            path=str(raw["path"]) if kind == "inline" and raw.get("path") else None,
+            line=int(line) if line is not None else None,
+        )
+
+    # --- Git Data API: the repo-memory branch -----------------------------------
+
+    async def get_ref(self, branch: str) -> str | None:
+        """The commit sha `branch` points at, or None if it does not exist."""
+        response = await self._request(
+            "GET",
+            f"/repos/{self._repo}/git/ref/heads/{quote(branch, safe='/')}",
+            ok_statuses=frozenset({404}),
+        )
+        if response.status_code == 404:
+            return None
+        data = cast(dict[str, Any], response.json())
+        return str(cast(dict[str, Any], data["object"])["sha"])
+
+    async def read_file(self, path: str, ref: str) -> str | None:
+        """The text of `path` at commit `ref`, or None if there is no such file. Bytes
+        that are not UTF-8 are replaced, so a corrupt file reads as invalid text."""
+        response = await self._request(
+            "GET",
+            f"/repos/{self._repo}/contents/{quote(path, safe='/')}?ref={quote(ref, safe='')}",
+            ok_statuses=frozenset({404}),
+        )
+        if response.status_code == 404:
+            return None
+        data = cast(dict[str, Any], response.json())
+        if data.get("encoding") != "base64":
+            raise GitHubError(f"GitHub returned {path} without base64 content")
+        return base64.b64decode(str(data.get("content", ""))).decode("utf-8", errors="replace")
+
+    async def commit_file(
+        self, *, path: str, content: str, message: str, parent: str | None
+    ) -> str:
+        """A new commit whose tree holds only `path` with `content`, on top of `parent`
+        (or a root commit when None). Moves no ref; returns the commit sha."""
+        tree = await self._request(
+            "POST",
+            f"/repos/{self._repo}/git/trees",
+            json_body={
+                "tree": [{"path": path, "mode": "100644", "type": "blob", "content": content}]
+            },
+        )
+        tree_sha = str(cast(dict[str, Any], tree.json())["sha"])
+        commit = await self._request(
+            "POST",
+            f"/repos/{self._repo}/git/commits",
+            json_body={
+                "message": message,
+                "tree": tree_sha,
+                "parents": [parent] if parent is not None else [],
+            },
+        )
+        return str(cast(dict[str, Any], commit.json())["sha"])
+
+    async def create_ref(self, branch: str, sha: str) -> None:
+        """Create `branch` at `sha`; `MemoryConflictError` if it already exists."""
+        response = await self._request(
+            "POST",
+            f"/repos/{self._repo}/git/refs",
+            json_body={"ref": f"refs/heads/{branch}", "sha": sha},
+            ok_statuses=frozenset({422}),
+        )
+        if response.status_code == 422:
+            raise MemoryConflictError(f"{branch} was not created: {self._error_message(response)}")
+        _log.info("github.ref_created", branch=branch)
+
+    async def update_ref(self, branch: str, sha: str) -> None:
+        """Move `branch` to `sha`, only as a fast-forward (`force: false`); if the branch
+        moved since `sha`'s parent was read, `MemoryConflictError`."""
+        response = await self._request(
+            "PATCH",
+            f"/repos/{self._repo}/git/refs/heads/{quote(branch, safe='/')}",
+            json_body={"sha": sha, "force": False},
+            ok_statuses=frozenset({422}),
+        )
+        if response.status_code == 422:
+            raise MemoryConflictError(f"{branch} was not updated: {self._error_message(response)}")
+        _log.info("github.ref_updated", branch=branch)
 
 
 # Git runs with no hooks and none of the user's global or system config: the repo's

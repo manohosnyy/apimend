@@ -69,7 +69,8 @@ class PRMeta(BaseModel):
 
 
 class TrackedItem(BaseModel):
-    """An existing apimend PR or issue, read back for dedup."""
+    """An existing apimend PR or issue, read back for dedup. `body` is kept so an outcome
+    can be written into it without touching the human text around the meta block."""
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
@@ -79,6 +80,8 @@ class TrackedItem(BaseModel):
     merged: bool
     url: str
     meta: PRMeta
+    body: str = ""
+    closed_at: str | None = None
 
 
 class LearnedRule(BaseModel):

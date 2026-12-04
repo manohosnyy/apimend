@@ -9,10 +9,17 @@ from pathlib import Path
 import pytest
 from github_fake import API_URL, FakeGitHub
 
-from apimend.errors import ConfigError, GitHubError
-from apimend.models import PRMeta
+from apimend.errors import ConfigError, GitHubError, MemoryConflictError
+from apimend.models import Outcome, PRMeta, ReviewComment
 from apimend.tools import github, sandbox
-from apimend.tools.github import GitHubClient, parse_meta, push_branch, render_meta
+from apimend.tools.github import (
+    REPLY_MARKER,
+    GitHubClient,
+    parse_meta,
+    push_branch,
+    render_meta,
+    replace_meta,
+)
 from apimend.tools.sandbox import CommandResult, run_git
 
 TOKEN = "ghs_FAKEtoken0123456789"
@@ -188,6 +195,245 @@ def test_http_error_becomes_github_error_without_token() -> None:
 def test_bad_repo_name_is_config_error(repo: str) -> None:
     with pytest.raises(ConfigError):
         GitHubClient(repo, TOKEN)
+
+
+# --- body updates ---------------------------------------------------------------
+
+
+def test_replace_meta_keeps_human_text_and_replaces_only_the_last_block() -> None:
+    old = render_meta(PRMeta(version=1, release="r", run_id="1", action="pr", change_ids=["a/b/c"]))
+    body = f"Intro by a human\n\n{old}\n\nNote added later by a reviewer\n"
+    new = PRMeta(
+        release="r",
+        run_id="1",
+        action="pr",
+        change_ids=["a/b/c"],
+        outcome=Outcome(status="closed", reason="Not now", learned=True),
+    )
+
+    out = replace_meta(body, new)
+
+    assert out.startswith("Intro by a human\n\n")
+    assert out.endswith("Note added later by a reviewer\n")
+    assert parse_meta(out) == new
+
+
+def test_replace_meta_leaves_earlier_blocks_alone() -> None:
+    first = render_meta(META.model_copy(update={"run_id": "quoted"}))
+    body = f"A human quoted {first} here\n\n{render_meta(META)}\n"
+    new = META.model_copy(update={"run_id": "r9"})
+
+    out = replace_meta(body, new)
+
+    assert out == f"A human quoted {first} here\n\n{render_meta(new)}\n"
+
+
+@pytest.mark.parametrize(
+    ("body", "expected_prefix"),
+    [("", ""), ("Text", "Text\n\n"), ("Text\n", "Text\n\n"), ("Text\n\n", "Text\n\n")],
+)
+def test_replace_meta_appends_a_block_after_a_blank_line(body: str, expected_prefix: str) -> None:
+    assert replace_meta(body, META) == expected_prefix + render_meta(META)
+
+
+def test_list_tracked_reads_body_and_closed_at() -> None:
+    fake = FakeGitHub()
+    body = f"Human text\n\n{render_meta(META)}\n"
+    fake.add_item(body=body)
+    fake.close(1, merged=False)
+
+    async def go() -> tuple[str, str | None, str, bool]:
+        async with _client(fake) as gh:
+            (item,) = await gh.list_tracked()
+        return item.body, item.closed_at, item.state, item.merged
+
+    assert asyncio.run(go()) == (body, fake.items[0]["closed_at"], "closed", False)
+    assert fake.items[0]["closed_at"] is not None
+
+
+def test_update_meta_patches_the_body_keeping_human_text() -> None:
+    fake = FakeGitHub()
+    body = f"Intro\n\n{render_meta(META)}\n\nA reviewer's note\n"
+    fake.add_item(body=body)
+    new = META.model_copy(update={"outcome": Outcome(status="merged", learned=False)})
+
+    async def go() -> None:
+        async with _client(fake) as gh:
+            await gh.update_meta(1, body, new)
+
+    asyncio.run(go())
+
+    (call,) = fake.writes
+    assert (call.method, call.path) == ("PATCH", f"/repos/{fake.repo}/issues/1")
+    assert call.json == {"body": f"Intro\n\n{render_meta(new)}\n\nA reviewer's note\n"}
+    assert parse_meta(fake.items[0]["body"]) == new
+    assert fake.delivery_writes == []
+
+
+# --- Git Data API ---------------------------------------------------------------
+
+STATE = "apimend/state"
+
+
+def test_get_ref_missing_is_none() -> None:
+    fake = FakeGitHub()
+
+    async def go() -> str | None:
+        async with _client(fake) as gh:
+            return await gh.get_ref(STATE)
+
+    assert asyncio.run(go()) is None
+
+
+def test_read_file_round_trips_committed_content() -> None:
+    fake = FakeGitHub()
+    content = '{"version": 1, "items": {}, "note": "café ✓"}\n' * 40
+
+    async def go() -> tuple[str | None, str | None, str | None]:
+        async with _client(fake) as gh:
+            sha = await gh.commit_file(
+                path="memory.json", content=content, message="m", parent=None
+            )
+            await gh.create_ref(STATE, sha)
+            ref = await gh.get_ref(STATE)
+            assert ref is not None
+            return ref, await gh.read_file("memory.json", ref), await gh.read_file("nope", ref)
+
+    ref, read, missing = asyncio.run(go())
+
+    assert read == content
+    assert missing is None
+    assert fake.memory_json() == content
+    assert ref is not None
+    assert fake.commit_parents(ref) == []
+
+
+def test_commit_file_sends_one_inline_entry_and_the_parent() -> None:
+    fake = FakeGitHub()
+
+    async def go() -> tuple[str, str]:
+        async with _client(fake) as gh:
+            first = await gh.commit_file(path="memory.json", content="a", message="m1", parent=None)
+            second = await gh.commit_file(
+                path="memory.json", content="b", message="m2", parent=first
+            )
+        return first, second
+
+    first, second = asyncio.run(go())
+
+    tree = fake.writes[0]
+    assert tree.path == f"/repos/{fake.repo}/git/trees"
+    assert tree.json == {
+        "tree": [{"path": "memory.json", "mode": "100644", "type": "blob", "content": "a"}]
+    }
+    commits = [c.json for c in fake.writes if c.path.endswith("/git/commits")]
+    assert [c["parents"] for c in commits] == [[], [first]]
+    assert [c["message"] for c in commits] == ["m1", "m2"]
+    assert fake.commit_parents(second) == [first]
+
+
+def test_update_ref_conflict_when_not_fast_forward() -> None:
+    fake = FakeGitHub()
+
+    async def go() -> None:
+        async with _client(fake) as gh:
+            c1 = await gh.commit_file(path="memory.json", content="1", message="m", parent=None)
+            await gh.create_ref(STATE, c1)
+            c2 = await gh.commit_file(path="memory.json", content="2", message="m", parent=c1)
+            c3 = await gh.commit_file(path="memory.json", content="3", message="m", parent=c1)
+            await gh.update_ref(STATE, c2)
+            assert await gh.get_ref(STATE) == c2
+            await gh.update_ref(STATE, c3)
+
+    with pytest.raises(MemoryConflictError):
+        asyncio.run(go())
+    assert fake.memory_json() == "2"
+    patch = next(c for c in fake.writes if c.method == "PATCH")
+    assert patch.path == f"/repos/{fake.repo}/git/refs/heads/{STATE}"
+    assert patch.json is not None
+    assert patch.json["force"] is False
+
+
+def test_create_ref_conflict_when_the_ref_exists() -> None:
+    fake = FakeGitHub()
+
+    async def go() -> None:
+        async with _client(fake) as gh:
+            c1 = await gh.commit_file(path="memory.json", content="1", message="m", parent=None)
+            await gh.create_ref(STATE, c1)
+            c2 = await gh.commit_file(path="memory.json", content="2", message="m", parent=None)
+            await gh.create_ref(STATE, c2)
+
+    with pytest.raises(MemoryConflictError):
+        asyncio.run(go())
+    assert fake.memory_json() == "1"
+
+
+def test_deleted_state_branch_reads_as_missing() -> None:
+    fake = FakeGitHub()
+
+    async def go() -> str | None:
+        async with _client(fake) as gh:
+            c1 = await gh.commit_file(path="memory.json", content="1", message="m", parent=None)
+            await gh.create_ref(STATE, c1)
+            fake.delete_branch_ref(STATE)
+            return await gh.get_ref(STATE)
+
+    assert asyncio.run(go()) is None
+    assert fake.memory_json() is None
+
+
+@pytest.mark.parametrize(
+    "on", ["/git/trees", "/git/commits", "/git/refs", f"/git/refs/heads/{STATE}"]
+)
+def test_token_never_in_git_data_error_messages(on: str) -> None:
+    fake = FakeGitHub()
+
+    async def go() -> None:
+        async with _client(fake) as gh:
+            c1 = await gh.commit_file(path="memory.json", content="1", message="m", parent=None)
+            await gh.create_ref(STATE, c1)
+            fake.fail_next(500, f"boom {TOKEN}", on=on)
+            c2 = await gh.commit_file(path="memory.json", content="2", message="m", parent=c1)
+            await gh.create_ref("other", c2)
+            await gh.update_ref(STATE, c2)
+
+    with pytest.raises(GitHubError, match=r"failed \(500\)") as info:
+        asyncio.run(go())
+    assert TOKEN not in str(info.value)
+
+
+# --- PR comments ----------------------------------------------------------------
+
+
+def test_list_pr_comments_drops_bots_and_apimend_replies_and_sorts() -> None:
+    fake = FakeGitHub(page_size=1)
+    fake.add_item(body=render_meta(META))
+    fake.add_comment(1, "Approach looks off", kind="review")
+    fake.add_comment(1, "Use the helper here", kind="inline", path="app.py", line=4)
+    fake.add_comment(1, "We're moving off AcmePay")
+    fake.add_comment(1, "CI passed", bot=True)
+    fake.add_comment(1, f"{REPLY_MARKER}\nUpdated as asked")
+    fake.add_comment(1, "", kind="review")
+    fake.add_comment(2, "another PR")
+
+    async def go() -> list[ReviewComment]:
+        async with _client(fake) as gh:
+            return await gh.list_pr_comments(1)
+
+    comments = asyncio.run(go())
+
+    assert [(c.id, c.kind) for c in comments] == [(1, "review"), (2, "inline"), (3, "comment")]
+    assert (comments[1].path, comments[1].line) == ("app.py", 4)
+    assert comments[2].body == "We're moving off AcmePay"
+    assert comments[2].author != ""
+    paths = {c.path for c in fake.calls}
+    assert paths == {
+        f"/repos/{fake.repo}/issues/1/comments",
+        f"/repos/{fake.repo}/pulls/1/reviews",
+        f"/repos/{fake.repo}/pulls/1/comments",
+    }
+    assert len(fake.calls) > 3  # followed pagination
 
 
 # --- push ----------------------------------------------------------------------

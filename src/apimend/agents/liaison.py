@@ -13,16 +13,24 @@ import re
 from collections.abc import Sequence
 from typing import Literal
 
+from pydantic import BaseModel, ConfigDict, Field
+
+from apimend.agents.base import ModelSpec, RunBudget, load_prompt, make_agent, run_structured
+from apimend.agents.repo_tools import repo_data
 from apimend.models import (
     ChangeEvent,
     Decision,
     Delivery,
+    Outcome,
     PRMeta,
+    ReviewComment,
     RunState,
     SiteOutcome,
     VerificationReport,
 )
+from apimend.models.memory import MAX_RULES
 from apimend.tools.github import render_meta
+from apimend.tools.memory_text import REASON_LIMIT, RULE_LIMIT, clean_text
 
 _NEVER_MERGES = "apimend never merges: a human reviews and merges this change."
 
@@ -188,6 +196,20 @@ def _repair_section(state: RunState) -> list[str]:
     return [*lines, ""]
 
 
+def _learned_section(state: RunState) -> list[str]:
+    if not state.learned_rules:
+        return []
+    lines = ["## Learned from past reviews", ""]
+    lines += [f"- {_text(r.text)} (from #{r.pr})" for r in state.learned_rules]
+    lines += [
+        "",
+        "A rule in `.apimend.yml` `conventions:` overrides these; "
+        "`conventions.learn: false` turns learning off.",
+        "",
+    ]
+    return lines
+
+
 def _notes_section(state: RunState) -> list[str]:
     if not state.notes:
         return []
@@ -303,8 +325,16 @@ class StaticLiaison:
             lines += _change_section(state, events[decision.change_id], decision)
         lines += _verification_section(state.verification)
         lines += _repair_section(state)
+        lines += _learned_section(state)
         lines += _notes_section(state)
-        meta = PRMeta(release=first.release, run_id=state.run_id, action=action, change_ids=ids)
+        meta = PRMeta(
+            release=first.release,
+            run_id=state.run_id,
+            action=action,
+            change_ids=ids,
+            branch=state.branch,
+            change_digests={i: events[i].content_digest for i in ids if events[i].content_digest},
+        )
         lines += ["---", "", _NEVER_MERGES, "", render_meta(meta)]
         return Delivery(
             kind=kind,
@@ -313,3 +343,84 @@ class StaticLiaison:
             body="\n".join(lines) + "\n",
             change_ids=ids,
         )
+
+
+COMMENT_CHARS = 2_000
+THREAD_CHARS = 20_000
+
+
+class LearnedOutcome(BaseModel):
+    """The model's raw reading of a closed PR's review thread (scrubbed before use)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    reason: str | None = Field(
+        default=None, description="Why the PR was closed, one sentence; null if not stated"
+    )
+    rules: list[str] = Field(
+        default_factory=list[str],
+        description="General team preferences a reviewer stated, one short sentence each",
+    )
+
+
+def build_outcome_prompt(*, merged: bool, title: str, comments: Sequence[ReviewComment]) -> str:
+    """The review thread (oldest first), bounded, inside a `<repo-data>` block."""
+    lines: list[str] = []
+    used = 0
+    for c in comments:
+        where = f" {c.path}:{c.line}" if c.path else ""
+        line = f"{c.author} [{c.kind}]{where}: {c.body[:COMMENT_CHARS]}"
+        if used + len(line) > THREAD_CHARS:
+            lines.append("... (cut)")
+            break
+        lines.append(line)
+        used += len(line)
+    return "\n".join(
+        [
+            f"The pull request was {'merged' if merged else 'closed without merging'}.",
+            f"Title: {title[:200]}",
+            "",
+            "<repo-data>",
+            repo_data("\n".join(lines)),
+            "</repo-data>",
+            "",
+            "Return the reason (closed only) and the team rules.",
+        ]
+    )
+
+
+class OutcomeLearner:
+    """Reads a closed apimend PR's human comments once; returns a scrubbed `Outcome`."""
+
+    def __init__(self, *, model: ModelSpec, budget: RunBudget) -> None:
+        self._budget = budget
+        self._agent = make_agent(
+            role="liaison",
+            model=model,
+            output_type=LearnedOutcome,
+            deps_type=type(None),
+            instructions=load_prompt("outcome"),
+        )
+
+    async def learn(
+        self, *, merged: bool, title: str, comments: Sequence[ReviewComment]
+    ) -> tuple[Outcome, int]:
+        """The outcome and how many model items the scrubber dropped."""
+        status: Literal["merged", "closed"] = "merged" if merged else "closed"
+        if not comments:
+            return Outcome(status=status, learned=True), 0
+        prompt = build_outcome_prompt(merged=merged, title=title, comments=comments)
+        raw = await run_structured(self._agent, prompt, deps=None, budget=self._budget)
+        dropped = 0
+        reason: str | None = None
+        if not merged and raw.reason is not None:
+            reason = clean_text(raw.reason, limit=REASON_LIMIT)
+            dropped += reason is None
+        rules: list[str] = []
+        for rule in raw.rules:
+            cleaned = clean_text(rule, limit=RULE_LIMIT)
+            if cleaned is None or len(rules) >= MAX_RULES:
+                dropped += 1
+            else:
+                rules.append(cleaned)
+        return Outcome(status=status, reason=reason, rules=rules, learned=True), dropped

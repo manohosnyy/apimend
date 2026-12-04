@@ -4,7 +4,8 @@ Each transition maps the stage a run has completed to the step that advances it.
 Steps return a new `RunState`; they never mutate the one they were given. A stage
 whose implementation isn't given has no transition, so the run stops before it.
 Watcher -> Analyst -> Planner -> Fixer -> Verifier -> (policy + Liaison). Changes in
-`handled` (already delivered on GitHub) are dropped after the Watcher with a `skip`.
+`handled` (already delivered on GitHub; change id -> why) are dropped after the Watcher
+with a `skip` that gives that reason.
 
 Verification includes the repair loop: while a fix fails verification for a reason a
 repair can address, a `RepairingFixer` gets the feedback, up to `max_repair_rounds`.
@@ -111,7 +112,7 @@ class Pipeline:
             Decision(
                 change_id=e.change_id,
                 action="skip",
-                reasons=[f"already handled in {self._handled[e.change_id]}"],
+                reasons=[self._handled[e.change_id]],
             )
             for e in watched
             if e.change_id in self._handled

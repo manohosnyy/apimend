@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import json
 import re
 import sys
@@ -451,3 +452,101 @@ def test_tampered_pin_is_refused(pinned: Path, tmp_path: Path) -> None:
 
     assert result.exit_code == 1
     assert "pinned sha256" in result.stderr
+
+
+# --- learned rules in local fix (S8) -------------------------------------------------
+
+
+class _RecordingPlanner:
+    """Records the rules the run state carries, then stops the run."""
+
+    def __init__(self, seen: list[list[str]]) -> None:
+        self._seen = seen
+
+    async def plan(self, event: object, impact: object, state: object) -> object:
+        from apimend.models import RunState
+
+        assert isinstance(state, RunState)
+        self._seen.append([rule.text for rule in state.learned_rules])
+        raise ConfigError("planner reached")
+
+
+def _spy_planner(monkeypatch: pytest.MonkeyPatch) -> list[list[str]]:
+    import dataclasses
+
+    seen: list[list[str]] = []
+    from apimend.orchestrator.stages import build_stages as real
+
+    def build(config: object, **kwargs: object) -> object:
+        stages = real(config, **kwargs)  # type: ignore[arg-type]
+        return dataclasses.replace(stages, planner=_RecordingPlanner(seen))
+
+    monkeypatch.setattr(cli, "build_stages", build)
+    monkeypatch.setattr(cli, "find_python", _this_python)
+    return seen
+
+
+def _learned_state(repo: Path) -> Path:
+    from apimend.memory.local_store import LocalStore
+    from apimend.models.memory import ItemRecord, Outcome, RepoMemory
+
+    record = ItemRecord(
+        number=7,
+        kind="pull_request",
+        state="closed",
+        merged=False,
+        url="https://github.test/acme/shop/pull/7",
+        release="acmepay-2026-11-01",
+        action="draft_pr",
+        change_ids=["acmepay/2026-11-01/charges-source-renamed"],
+        outcome=Outcome(status="closed", rules=["Keep the legacy source alias"], learned=True),
+    )
+    path = repo / ".apimend" / "state.json"
+    asyncio.run(LocalStore(path).save(RepoMemory(items={"7": record}), base=None))
+    return path
+
+
+def test_fix_local_uses_learned_rules_from_local_state(
+    sample_git_repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    seen = _spy_planner(monkeypatch)
+    state_file = _learned_state(sample_git_repo)
+    before = state_file.read_bytes()
+
+    result = runner.invoke(app, ["fix", str(sample_git_repo), "--local", "--static", *FIX_OPTIONS])
+
+    assert "planner reached" in result.stderr, result.stderr
+    assert seen == [["Keep the legacy source alias"]]
+    assert state_file.read_bytes() == before
+
+
+def test_fix_local_skips_learned_rules_when_learning_is_off(
+    sample_git_repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    seen = _spy_planner(monkeypatch)
+    _learned_state(sample_git_repo)
+    config = tmp_path / "mine.yml"
+    config.write_text("conventions:\n  learn: false\n", encoding="utf-8")
+
+    runner.invoke(
+        app,
+        ["fix", str(sample_git_repo), "--local", "--static", "--config", str(config), *FIX_OPTIONS],
+    )
+
+    assert seen == [[]]
+
+
+def test_fix_local_ignores_unreadable_state_with_a_warning(
+    sample_git_repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    seen = _spy_planner(monkeypatch)
+    state_file = sample_git_repo / ".apimend" / "state.json"
+    state_file.parent.mkdir()
+    state_file.write_text("not json", encoding="utf-8")
+
+    result = runner.invoke(app, ["fix", str(sample_git_repo), "--local", "--static", *FIX_OPTIONS])
+
+    assert "planner reached" in result.stderr, result.stderr
+    assert "warning: ignoring .apimend/state.json" in result.stderr
+    assert seen == [[]]
+    assert state_file.read_text(encoding="utf-8") == "not json"

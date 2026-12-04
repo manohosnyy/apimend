@@ -31,6 +31,7 @@ from apimend.log import get_logger
 from apimend.models import (
     Autonomy,
     Decision,
+    LearnedRule,
     MigrationPlan,
     Patch,
     RepairRound,
@@ -416,6 +417,7 @@ async def fix(
     test_env: Mapping[str, str] | None = None,
     from_document: Mapping[str, Any] | None = None,
     stages: Stages | None = None,
+    learned_rules: list[LearnedRule] | None = None,
 ) -> FixResult:
     """Fix, verify and (if verified) commit a local branch, in an isolated worktree.
 
@@ -449,7 +451,8 @@ async def fix(
     commit_error: str | None = None
     async with sandbox.worktree(repo) as wt:
         state = await pipeline.run(
-            RunState(repo=repo, workspace=wt.repo_dir), stop_after=Stage.VERIFIED
+            RunState(repo=repo, workspace=wt.repo_dir, learned_rules=learned_rules or []),
+            stop_after=Stage.VERIFIED,
         )
         patch, report = state.patch, state.verification
         if patch is not None and patch.files and report is not None and report.passed:

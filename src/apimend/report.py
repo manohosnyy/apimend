@@ -149,4 +149,6 @@ def render_summary(result: RunResult) -> str:
         lines += ["### Verification", "", "| Check | Status | Summary |", "|---|---|---|"]
         lines += [f"| {c.name} | {c.status} | {_cell(c.summary)} |" for c in report.checks]
         lines.append("")
+    if result.notes:
+        lines += ["### Memory", "", *(f"- {_cell(note)}" for note in result.notes), ""]
     return "\n".join(lines)

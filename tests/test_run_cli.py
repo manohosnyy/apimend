@@ -258,3 +258,42 @@ def test_run_accepts_pinned_specs(
 
     assert result.exit_code == 0, result.stderr + result.stdout
     assert result.stdout.strip() == "Opened draft PR https://github.test/acme/shop/pull/1"
+
+
+def test_run_summary_shows_memory_notes(
+    sample_git_repo: Path,
+    sample_python: Path,
+    remote: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    fake = FakeGitHub()
+    monkeypatch.setattr(cli, "_github_transport", lambda: fake.transport)
+    summary = tmp_path / "summary.md"
+    env: dict[str, str | None] = {
+        "GITHUB_TOKEN": TOKEN,
+        "GITHUB_REPOSITORY": "acme/shop",
+        "GITHUB_STEP_SUMMARY": str(summary),
+        "APIMEND_GITHUB_API_URL": API_URL,
+        "APIMEND_GITHUB_SERVER_URL": remote.as_uri(),
+    }
+
+    first = _invoke(sample_git_repo, env, "--python", str(sample_python))
+
+    assert first.exit_code == 0, first.stderr
+    from apimend.orchestrator.github_run import run_github as real
+
+    async def with_notes(*args: object, **kwargs: object) -> object:
+        result = await real(*args, **kwargs)  # type: ignore[arg-type]
+        result.notes[:] = ["learned from PR #7", "memory rebuilt: state was unreadable"]
+        return result
+
+    monkeypatch.setattr(cli, "run_github", with_notes)
+    summary.write_text("")
+
+    again = _invoke(sample_git_repo, env, "--python", str(sample_python))
+
+    assert again.exit_code == 0, again.stderr
+    text = summary.read_text()
+    assert "### Memory\n\n- learned from PR #7\n- memory rebuilt: state was unreadable" in text
+    assert "memory rebuilt: state was unreadable" in again.stdout

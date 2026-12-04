@@ -3,10 +3,26 @@ GitHub-mode `run`."""
 
 from __future__ import annotations
 
+import re
+
+from apimend.agents.repo_tools import sanitize
 from apimend.models import CheckResult, MigrationPlan, RunState, SiteOutcome
 from apimend.orchestrator.github_run import RunResult
 from apimend.orchestrator.pipeline import FixResult
 from apimend.orchestrator.policy import unfollowed_in
+
+_WORD_JOINER = "\u2060"
+
+
+def memory_line(note: str) -> str:
+    """A memory note as one inert Markdown line: notes can carry model or API text, so
+    markup, links, mentions and issue references must not render."""
+    text = sanitize(note, 500).replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+    for ch in "`[]*_":
+        text = text.replace(ch, "\\" + ch)
+    text = text.replace("@", "@" + _WORD_JOINER)
+    text = re.sub(r"#(?=\d)", "#" + _WORD_JOINER, text)
+    return _cell(text)
 
 
 def _cell(text: str) -> str:
@@ -150,5 +166,5 @@ def render_summary(result: RunResult) -> str:
         lines += [f"| {c.name} | {c.status} | {_cell(c.summary)} |" for c in report.checks]
         lines.append("")
     if result.notes:
-        lines += ["### Memory", "", *(f"- {_cell(note)}" for note in result.notes), ""]
+        lines += ["### Memory", "", *(f"- {memory_line(note)}" for note in result.notes), ""]
     return "\n".join(lines)

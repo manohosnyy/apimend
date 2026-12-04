@@ -454,7 +454,12 @@ def fix(
 def _local_learned_rules(repo: Path, settings: ApimendConfig) -> list[LearnedRule]:
     """Rules in `<repo>/.apimend/state.json`, read-only; none if off, absent or unreadable."""
     path = repo / ".apimend" / "state.json"
-    if not settings.conventions.learn or not path.is_file():
+    if not settings.conventions.learn:
+        return []
+    if path.is_symlink():
+        typer.echo("warning: ignoring .apimend/state.json (symlink)", err=True)
+        return []
+    if not path.is_file():
         return []
     try:
         snapshot = asyncio.run(LocalStore(path).load())

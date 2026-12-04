@@ -22,7 +22,7 @@ from apimend.models import (
     VerificationReport,
 )
 from apimend.orchestrator.pipeline import FixResult
-from apimend.report import render_report
+from apimend.report import memory_line, render_report
 
 CHANGE = "acmepay/2026-11-01/charges-source-renamed"
 OP = OperationRef(method="POST", path="/v1/charges")
@@ -193,3 +193,14 @@ def test_report_lists_escalated_sites() -> None:
     report = render_report(replace(result, state=state))
 
     assert "| acme_shop/billing.py:40:16 | requests | escalated |" in report
+
+
+def testmemory_line_is_inert_markdown() -> None:
+    line = memory_line("@octocat <img src=x> [x](http://e) #12 `code`")
+
+    assert "@octocat" not in line
+    assert "<img" not in line
+    assert "[x](" not in line
+    assert "#12" not in line
+    assert "`" not in line.replace("\\`", "")
+    assert len(memory_line("x" * 900)) <= 500

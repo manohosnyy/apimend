@@ -542,11 +542,29 @@ def test_fix_local_ignores_unreadable_state_with_a_warning(
     seen = _spy_planner(monkeypatch)
     state_file = sample_git_repo / ".apimend" / "state.json"
     state_file.parent.mkdir()
-    state_file.write_text("not json", encoding="utf-8")
+    state_file.write_text("MARKER-7f3a not json", encoding="utf-8")
 
     result = runner.invoke(app, ["fix", str(sample_git_repo), "--local", "--static", *FIX_OPTIONS])
 
     assert "planner reached" in result.stderr, result.stderr
     assert "warning: ignoring .apimend/state.json" in result.stderr
     assert seen == [[]]
-    assert state_file.read_text(encoding="utf-8") == "not json"
+    assert "MARKER-7f3a" not in result.stdout + result.stderr
+    assert state_file.read_text(encoding="utf-8") == "MARKER-7f3a not json"
+
+
+def test_fix_local_ignores_a_symlinked_state_file(
+    sample_git_repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    seen = _spy_planner(monkeypatch)
+    real = _learned_state(sample_git_repo)
+    outside = tmp_path / "elsewhere.json"
+    outside.write_bytes(real.read_bytes())
+    real.unlink()
+    real.symlink_to(outside)
+
+    result = runner.invoke(app, ["fix", str(sample_git_repo), "--local", "--static", *FIX_OPTIONS])
+
+    assert "planner reached" in result.stderr, result.stderr
+    assert "warning: ignoring .apimend/state.json (symlink)" in result.stderr
+    assert seen == [[]]

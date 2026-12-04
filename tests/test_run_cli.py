@@ -285,7 +285,7 @@ def test_run_summary_shows_memory_notes(
 
     async def with_notes(*args: object, **kwargs: object) -> object:
         result = await real(*args, **kwargs)  # type: ignore[arg-type]
-        result.notes[:] = ["learned from PR #7", "memory rebuilt: state was unreadable"]
+        result.notes[:] = ["learned from PR 7", "memory rebuilt: state was unreadable"]
         return result
 
     monkeypatch.setattr(cli, "run_github", with_notes)
@@ -295,5 +295,5 @@ def test_run_summary_shows_memory_notes(
 
     assert again.exit_code == 0, again.stderr
     text = summary.read_text()
-    assert "### Memory\n\n- learned from PR #7\n- memory rebuilt: state was unreadable" in text
+    assert "### Memory\n\n- learned from PR 7\n- memory rebuilt: state was unreadable" in text
     assert "memory rebuilt: state was unreadable" in again.stdout

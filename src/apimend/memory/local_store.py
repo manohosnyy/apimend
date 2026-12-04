@@ -38,7 +38,8 @@ class LocalStore:
         expected = base.revision if base is not None else None
         if current_revision != expected:
             raise MemoryConflictError(f"{self._path.name} changed since it was read")
-        revision = (int(current_revision) if (current_revision or CORRUPT).isdigit() else 0) + 1
+        previous = current_revision if current_revision is not None else CORRUPT
+        revision = (int(previous) if previous.isdigit() else 0) + 1
         document = {"revision": revision, "memory": memory.model_dump(mode="json")}
         self._path.parent.mkdir(parents=True, exist_ok=True)
         fd, tmp = tempfile.mkstemp(dir=self._path.parent, prefix=".state-", suffix=".tmp")

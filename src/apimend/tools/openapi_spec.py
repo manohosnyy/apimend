@@ -11,7 +11,7 @@ import yaml
 from pydantic import BaseModel, ConfigDict
 
 from apimend.errors import ToolError
-from apimend.models import Location, OperationRef
+from apimend.models import Location, OperationRef, WebhookRef
 
 HTTP_METHODS = frozenset({"get", "put", "post", "delete", "options", "head", "patch", "trace"})
 
@@ -23,6 +23,7 @@ class SpecIndex(BaseModel):
 
     servers: tuple[str, ...]
     operations: frozenset[OperationRef]
+    webhooks: frozenset[str] | None = None  # events with an operation; None: no `webhooks`
 
     @property
     def paths(self) -> frozenset[str]:
@@ -48,7 +49,20 @@ class SpecIndex(BaseModel):
                 for key in cast(Mapping[Any, Any], item):
                     if isinstance(key, str) and key.lower() in HTTP_METHODS:
                         operations.add(OperationRef(method=key, path=path))
-        return cls(servers=tuple(servers), operations=frozenset(operations))
+        raw_hooks = doc.get("webhooks")
+        # Only events with an operation (`webhook_operation`): an entry without one has
+        # no payload to verify a handler against. None only without a `webhooks` object
+        # (the OpenAPI 3.0 fallback, decision 7).
+        webhooks = (
+            frozenset(
+                k
+                for k in cast(Mapping[Any, Any], raw_hooks)
+                if isinstance(k, str) and webhook_operation(doc, k) is not None
+            )
+            if isinstance(raw_hooks, Mapping)
+            else None
+        )
+        return cls(servers=tuple(servers), operations=frozenset(operations), webhooks=webhooks)
 
 
 def _as_list(value: object) -> list[Any]:
@@ -116,10 +130,17 @@ def _inline(node: object, document: Mapping[str, Any], depth: int, budget: list[
 
 
 def operation_excerpt(
-    document: Mapping[str, Any], operation: OperationRef, *, limit: int = 4000
+    document: Mapping[str, Any], operation: OperationRef | WebhookRef, *, limit: int = 4000
 ) -> str:
     """The operation's parameters and request body, in-document `$ref`s inlined (depth
     at most 4), as compact JSON cut to `limit` characters. "" if the spec lacks it."""
+    if isinstance(operation, WebhookRef):
+        hook = webhook_operation(document, operation.event)
+        if hook is None or hook.get("requestBody") is None:
+            return ""
+        return _compact(
+            _inline({"requestBody": hook["requestBody"]}, document, 0, [_MAX_NODES]), limit
+        )
     paths = document.get("paths")
     item = (
         cast(Mapping[str, Any], paths).get(operation.path) if isinstance(paths, Mapping) else None
@@ -136,8 +157,11 @@ def operation_excerpt(
     }
     if body.get("requestBody") is not None:
         excerpt["requestBody"] = body["requestBody"]
-    inlined = _inline(excerpt, document, 0, [_MAX_NODES])
-    text = json.dumps(inlined, separators=(",", ":"), ensure_ascii=False)
+    return _compact(_inline(excerpt, document, 0, [_MAX_NODES]), limit)
+
+
+def _compact(node: object, limit: int) -> str:
+    text = json.dumps(node, separators=(",", ":"), ensure_ascii=False)
     return text if len(text) <= limit else text[: limit - 1] + "…"
 
 
@@ -187,6 +211,11 @@ def _resolve(node: object, document: Mapping[str, Any], seen: frozenset[str]) ->
         seen = seen | {ref}
         node = _pointer(document, ref)
     return node
+
+
+def resolve_ref(node: object, document: Mapping[str, Any]) -> object:
+    """Follow local `$ref`s in `node`; a cycle or an external/unresolved ref gives None."""
+    return _resolve(node, document, frozenset())
 
 
 def _body_fields(
@@ -268,3 +297,41 @@ def request_fields(
         if mapping.get("in") == where and isinstance(name, str):
             names.add(normalize_pointer(name, location))
     return frozenset(names)
+
+
+def webhook_operation(document: Mapping[str, Any], event: str) -> Mapping[str, Any] | None:
+    """`webhooks[event]`'s `post` operation, else its first HTTP-method operation."""
+    hooks = document.get("webhooks")
+    if not isinstance(hooks, Mapping):
+        return None
+    item = _resolve(cast(Mapping[str, Any], hooks).get(event), document, frozenset())
+    if not isinstance(item, Mapping):
+        return None
+    path_item = cast(Mapping[object, Any], item)  # YAML keys can be ints or bools
+    keys = ["post", *(k for k in path_item if isinstance(k, str) and k.lower() in HTTP_METHODS)]
+    for key in keys:
+        op = path_item.get(key)
+        if isinstance(op, Mapping):
+            return cast(Mapping[str, Any], op)
+    return None
+
+
+def webhook_payload_fields(document: Mapping[str, Any], event: str) -> frozenset[str] | None:
+    """Pointers of the properties of the webhook's JSON request body, walked like
+    `request_fields`' body branch. None if the event or its body is missing."""
+    op = webhook_operation(document, event)
+    if op is None:
+        return None
+    body = _resolve(op.get("requestBody"), document, frozenset())
+    content = cast(Mapping[str, Any], body).get("content") if isinstance(body, Mapping) else None
+    if not isinstance(content, Mapping):
+        return None
+    out: set[str] = set()
+    budget = [_MAX_NODES]
+    found = False
+    for media_type, media in cast(Mapping[str, Any], content).items():
+        if "json" in str(media_type).lower() and isinstance(media, Mapping):
+            found = True
+            schema = cast(Mapping[str, Any], media).get("schema")
+            _body_fields(schema, document, "", 0, frozenset(), budget, out)
+    return frozenset(out) if found else None

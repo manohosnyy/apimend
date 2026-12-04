@@ -55,7 +55,7 @@ def test_evaluate_with_function_model() -> None:
     assert table.splitlines()[0] == (
         "| model | expected | found | TP | precision | recall | cost | pass |"
     )
-    assert "| oracle | 11 | 11 | 11 | 100.0% | 100.0% |" in table
+    assert "| oracle | 12 | 12 | 12 | 100.0% | 100.0% |" in table
     assert table.splitlines()[-1].endswith("| yes |")
 
 
@@ -77,7 +77,7 @@ def test_main_filters_cases(capsys: pytest.CaptureFixture[str]) -> None:
     code = main(["--model", "test", "--case", "sample-repo"])
 
     assert code == 0  # static analysis alone finds all of sample-repo's sites
-    assert "| test | 3 | 3 | 3 |" in capsys.readouterr().out
+    assert "| test | 4 | 4 | 4 |" in capsys.readouterr().out
 
 
 def test_main_unknown_model_is_a_one_line_error(capsys: pytest.CaptureFixture[str]) -> None:

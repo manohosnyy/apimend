@@ -6,6 +6,7 @@ from __future__ import annotations
 from apimend.models import CheckResult, MigrationPlan, RunState, SiteOutcome
 from apimend.orchestrator.github_run import RunResult
 from apimend.orchestrator.pipeline import FixResult
+from apimend.orchestrator.policy import unfollowed_in
 
 
 def _cell(text: str) -> str:
@@ -15,6 +16,11 @@ def _cell(text: str) -> str:
 def _verdict(result: FixResult) -> str:
     state = result.state
     if not state.plans:
+        if unfollowed_in(state):
+            return (
+                "**Not fixed**: no call sites found, but some handler references could not"
+                " be followed; see the notes."
+            )
         return "Nothing to fix: no affected call sites."
     if state.verification is None:
         return "**Not verified**: no call site could be rewritten automatically."

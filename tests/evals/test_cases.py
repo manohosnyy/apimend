@@ -25,10 +25,16 @@ def test_every_case_is_consistent(case: EvalCase) -> None:
     manifest = load_manifest(case.manifest)
     load_spec(case.spec)
     assert set(case.expected) <= {c.id for c in manifest.changes}
-    for sites in case.expected.values():
+    webhook_changes = {c.id for c in manifest.changes if c.target.type == "webhook"}
+    for change_id, sites in case.expected.items():
         for site in sites:
             file, line = site.rsplit(":", 1)
             source = (case.repo / file).read_text(encoding="utf-8")
+            if change_id in webhook_changes:
+                # a webhook site is the handler's `def`, not a call
+                handler = source.splitlines()[int(line) - 1].lstrip()
+                assert handler.startswith(("def ", "async def ")), site
+                continue
             located = locate_call(source, int(line))
             assert located is not None, site
             assert located[0] == int(line), site

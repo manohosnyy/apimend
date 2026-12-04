@@ -2,6 +2,7 @@
 
 from apimend.models.change import (
     DETERMINISTIC_TRANSFORMS,
+    WEBHOOK_CODEMODS,
     AddRequiredFieldSpec,
     BumpVersionSpec,
     Category,
@@ -10,11 +11,16 @@ from apimend.models.change import (
     Location,
     ManualSpec,
     OperationRef,
+    PayloadShapeChangeSpec,
     Provenance,
     RenameFieldSpec,
     ReplaceOperationSpec,
     Severity,
+    TargetLocation,
+    TargetRef,
     TransformSpec,
+    WebhookLocation,
+    WebhookRef,
 )
 from apimend.models.delivery import Action, Autonomy, Decision, Delivery
 from apimend.models.fix import EditedBy, Patch, RepairFeedback, SiteOutcome, SiteStatus
@@ -33,6 +39,7 @@ from apimend.models.verification import (
 
 __all__ = [
     "DETERMINISTIC_TRANSFORMS",
+    "WEBHOOK_CODEMODS",
     "Action",
     "AddRequiredFieldSpec",
     "Autonomy",
@@ -57,6 +64,7 @@ __all__ = [
     "OperationRef",
     "PRMeta",
     "Patch",
+    "PayloadShapeChangeSpec",
     "Provenance",
     "RenameFieldSpec",
     "RepairFeedback",
@@ -67,7 +75,11 @@ __all__ = [
     "SiteOutcome",
     "SiteStatus",
     "Stage",
+    "TargetLocation",
+    "TargetRef",
     "TrackedItem",
     "TransformSpec",
     "VerificationReport",
+    "WebhookLocation",
+    "WebhookRef",
 ]

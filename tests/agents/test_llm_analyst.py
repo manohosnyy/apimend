@@ -75,7 +75,9 @@ def repo(tmp_path: Path) -> Path:
 
 
 def _event(repo: Path) -> ChangeEvent:
-    [event] = asyncio.run(StaticWatcher(load_manifest(MANIFEST)).watch(RunState(repo=repo)))
+    [event, _webhook] = asyncio.run(
+        StaticWatcher(load_manifest(MANIFEST)).watch(RunState(repo=repo))
+    )
     return event
 
 
@@ -329,3 +331,18 @@ def test_prompt_lists_are_capped(repo: Path) -> None:
 
 def test_budget_limits_bound_each_request() -> None:
     assert RunBudget(1).limits(5).per_request_input_tokens_limit == MAX_REQUEST_INPUT_TOKENS
+
+
+def test_llm_analyst_skips_the_model_for_webhooks(tmp_path: Path) -> None:
+    from tests.agents.test_static_agents import WEBHOOK_APP, webhook_event
+
+    (tmp_path / "hooks.py").write_text(WEBHOOK_APP, encoding="utf-8")
+
+    def never(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        pytest.fail("the model must not be called for a webhook event")
+
+    analyst = LLMAnalyst(load_spec(OLD_SPEC), model=FunctionModel(never), budget=RunBudget(1))
+
+    report = asyncio.run(analyst.analyze(webhook_event(), RunState(repo=tmp_path)))
+
+    assert [s.client for s in report.call_sites] == ["webhook:table"]

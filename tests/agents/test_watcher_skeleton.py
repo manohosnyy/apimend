@@ -21,11 +21,11 @@ def _entry(check: str, path: str, text: str, level: int = 3) -> OasdiffChange:
 def test_skeleton_from_acmepay_diff() -> None:
     manifest, notes = draft_skeleton(inputs(), oasdiff_entries(), load_kinds())
 
-    triples = {(c.kind, c.target.operation, c.target.pointer) for c in manifest.changes}
+    triples = {(c.kind, str(c.target.ref), c.target.pointer) for c in manifest.changes}
     assert ("new-required-request-property", "POST /v1/charges", "/payment_method") in triples
     assert ("request-property-removed", "POST /v1/charges", "/source") in triples
     assert all(not c.kind.endswith("enum-value-added") for c in manifest.changes)
-    assert all(c.target.operation.split(" ")[1].startswith("/") for c in manifest.changes)
+    assert all(str(c.target.ref).split(" ")[1].startswith("/") for c in manifest.changes)
     assert all(c.id.startswith("acmepay/2026-11-01/") for c in manifest.changes)
     assert all(c.severity != "info" for c in manifest.changes)
     assert manifest.manifest == "0.3.1"
@@ -71,7 +71,7 @@ def test_only_filters_paths() -> None:
     manifest, _ = draft_skeleton(inputs(only=("/v1/charges",)), oasdiff_entries(), load_kinds())
 
     assert manifest.changes
-    assert all(c.target.operation.split(" ")[1].startswith("/v1/charges") for c in manifest.changes)
+    assert all(str(c.target.ref).split(" ")[1].startswith("/v1/charges") for c in manifest.changes)
 
     with pytest.raises(ManifestError, match="no breaking or deprecation changes"):
         draft_skeleton(inputs(only=("/v9",)), oasdiff_entries(), load_kinds())

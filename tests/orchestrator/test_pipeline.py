@@ -6,6 +6,9 @@ from pathlib import Path
 
 import pytest
 
+from apimend.agents.analyst import StaticAnalyst
+from apimend.agents.liaison import StaticLiaison
+from apimend.agents.watcher import StaticWatcher
 from apimend.errors import ManifestError, ToolError
 from apimend.models import (
     CallSite,
@@ -21,6 +24,7 @@ from apimend.models import (
 )
 from apimend.orchestrator.pipeline import Pipeline, check_fix_inputs, scan
 from apimend.registry.loader import load_manifest
+from apimend.registry.schema import Change, Manifest
 from apimend.tools.openapi_spec import SpecIndex, load_spec, load_spec_document
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -73,6 +77,24 @@ def test_pipeline_walks_start_watched_analyzed(tmp_path: Path) -> None:
     assert final.run_id == start.run_id
     assert start.stage is Stage.START
     assert start.events == []
+
+
+class NotingAnalyst:
+    async def analyze(self, event: ChangeEvent, state: RunState) -> ImpactReport:
+        note = f"hooks.py:{event.change_id[-1]}: routing table maps an imported name"
+        return ImpactReport(change_id=event.change_id, notes=[note])
+
+
+def test_analysis_notes_become_run_notes(tmp_path: Path) -> None:
+    start = RunState(repo=tmp_path, notes=["earlier"])
+
+    final = asyncio.run(Pipeline(watcher=FakeWatcher(), analyst=NotingAnalyst()).run(start))
+
+    assert final.notes == [
+        "earlier",
+        "acmepay/2026-11-01/change-1: hooks.py:1: routing table maps an imported name",
+        "acmepay/2026-11-01/change-2: hooks.py:2: routing table maps an imported name",
+    ]
 
 
 def test_stop_after_watched_skips_analysis(tmp_path: Path) -> None:
@@ -245,7 +267,8 @@ def test_check_fix_inputs_reports_a_removed_target() -> None:
 
     checked = check_fix_inputs(manifest, from_spec, to_spec)
 
-    (change,) = checked.changes
+    change, webhook = checked.changes
+    assert webhook == manifest.changes[1]  # the webhook change is untouched
     assert change.fixability == "report_only"
     assert [type(t).__name__ for t in change.migration.transforms] == ["ManualTransform"]
     assert "POST /v1/charges" in change.migration.transforms[0].manual.guidance  # type: ignore[union-attr]
@@ -257,3 +280,94 @@ def test_check_fix_inputs_keeps_present_targets() -> None:
     to_spec = load_spec_document(ROOT / "tests/fixtures/acmepay/openapi-2026-11-01.json")
 
     assert check_fix_inputs(manifest, from_spec, to_spec) == manifest
+
+
+def _webhook_manifest() -> Manifest:
+    manifest = load_manifest(MANIFEST)
+    data = manifest.changes[0].model_dump(mode="json", by_alias=True, exclude_none=True)
+    data.update(
+        id="acmepay/2026-11-01/webhook-charge-source-renamed",
+        kind="webhook-payload-changed",
+        target={
+            "type": "webhook",
+            "event": "charge.succeeded",
+            "location": "payload",
+            "pointer": "/data/object/source",
+        },
+        fixability="auto",
+        migration={
+            "transforms": [
+                {
+                    "payload_shape_change": {
+                        "pointer": "/data/object",
+                        "from": "/source",
+                        "to": "/payment_method",
+                    }
+                }
+            ]
+        },
+    )
+    return manifest.model_copy(update={"changes": [Change.model_validate(data)]})
+
+
+def test_check_fix_inputs_caps_webhook_without_contract() -> None:
+    manifest = _webhook_manifest()
+    from_spec = load_spec(ROOT / "tests/fixtures/acmepay/openapi-2026-05-01.json")
+    to_spec = load_spec_document(ROOT / "tests/fixtures/acmepay/openapi-2026-11-01.json")
+
+    assert check_fix_inputs(manifest, from_spec, to_spec) == manifest
+    del to_spec["webhooks"]
+
+    (change,) = check_fix_inputs(manifest, from_spec, to_spec).changes
+    assert change.fixability == "assisted"
+    assert change.target == manifest.changes[0].target
+
+
+def test_check_fix_inputs_caps_webhook_without_an_operation() -> None:
+    """A `webhooks` entry with no operation has no payload to verify a handler against."""
+    manifest = _webhook_manifest()
+    from_spec = load_spec(ROOT / "tests/fixtures/acmepay/openapi-2026-05-01.json")
+    to_spec = load_spec_document(ROOT / "tests/fixtures/acmepay/openapi-2026-11-01.json")
+    to_spec["webhooks"]["charge.succeeded"] = {"summary": "A charge succeeded"}
+
+    (change,) = check_fix_inputs(manifest, from_spec, to_spec).changes
+
+    assert change.fixability == "assisted"
+
+
+def test_preflight_refuses_unknown_webhook(tmp_path: Path) -> None:
+    manifest = _webhook_manifest()
+    data = manifest.changes[0].model_dump(mode="json", by_alias=True, exclude_none=True)
+    data["target"]["event"] = "charge.exploded"
+    manifest = manifest.model_copy(update={"changes": [Change.model_validate(data)]})
+    spec = load_spec(ROOT / "tests/fixtures/acmepay/openapi-2026-05-01.json")
+
+    with pytest.raises(ManifestError, match=r"webhook charge\.exploded not in spec"):
+        asyncio.run(scan(tmp_path, manifest, spec))
+
+
+def test_run_routes_an_unfollowed_webhook_handler_to_an_issue(tmp_path: Path) -> None:
+    (tmp_path / "hooks.py").write_text(
+        'from acme_handlers import on_charge\n\nHANDLERS = {"charge.succeeded": on_charge}\n',
+        encoding="utf-8",
+    )
+    spec = load_spec(ROOT / "tests/fixtures/acmepay/openapi-2026-05-01.json")
+    pipeline = Pipeline(
+        watcher=StaticWatcher(load_manifest(MANIFEST)),
+        analyst=StaticAnalyst(spec),
+        planner=FakePlanner(),
+        fixer=FakeFixer(diff=""),
+        verifier=FakeVerifier(),
+        liaison=StaticLiaison(),
+        autonomy="pr",
+    )
+
+    final = asyncio.run(pipeline.run(RunState(repo=tmp_path), stop_after=Stage.ROUTED))
+
+    webhook = "acmepay/2026-11-01/webhook-charge-source-renamed"
+    actions = {d.change_id: d.action for d in final.decisions}
+    assert actions.pop(webhook) == "issue"
+    assert set(actions.values()) == {"skip"}  # the HTTP changes have no sites here
+    [issue] = final.deliveries
+    assert (issue.kind, issue.change_ids) == ("issue", [webhook])
+    assert "imported name on_charge; not followed" in issue.body

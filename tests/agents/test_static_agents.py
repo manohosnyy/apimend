@@ -9,6 +9,7 @@ from apimend.agents.watcher import StaticWatcher
 from apimend.models import (
     AddRequiredFieldSpec,
     BumpVersionSpec,
+    ChangeEvent,
     ManualSpec,
     OperationRef,
     RenameFieldSpec,
@@ -26,7 +27,7 @@ OLD_SPEC = ROOT / "tests/fixtures/acmepay/openapi-2026-05-01.json"
 def test_static_watcher_emits_one_event_per_change(tmp_path: Path) -> None:
     events = asyncio.run(StaticWatcher(load_manifest(MANIFEST)).watch(RunState(repo=tmp_path)))
 
-    assert len(events) == 1
+    assert len(events) == 2
     event = events[0]
     assert event.change_id == "acmepay/2026-11-01/charges-source-renamed"
     assert event.provider == "acmepay"
@@ -42,7 +43,9 @@ def test_static_watcher_emits_one_event_per_change(tmp_path: Path) -> None:
 
 
 def test_static_watcher_carries_transforms_and_guidance(tmp_path: Path) -> None:
-    [event] = asyncio.run(StaticWatcher(load_manifest(MANIFEST)).watch(RunState(repo=tmp_path)))
+    [event, _webhook] = asyncio.run(
+        StaticWatcher(load_manifest(MANIFEST)).watch(RunState(repo=tmp_path))
+    )
 
     assert event.transforms == [
         RenameFieldSpec(from_pointer="/source", to_pointer="/payment_method")
@@ -60,7 +63,7 @@ def test_static_analyst_scans_the_workspace_when_set(tmp_path: Path) -> None:
         encoding="utf-8",
     )
     state = RunState(repo=repo, workspace=workspace)
-    [event] = asyncio.run(StaticWatcher(load_manifest(MANIFEST)).watch(state))
+    [event, _webhook] = asyncio.run(StaticWatcher(load_manifest(MANIFEST)).watch(state))
 
     report = asyncio.run(StaticAnalyst(load_spec(OLD_SPEC)).analyze(event, state))
 
@@ -76,7 +79,7 @@ def test_static_analyst_reports_only_the_target_operation(tmp_path: Path) -> Non
         encoding="utf-8",
     )
     state = RunState(repo=tmp_path)
-    [event] = asyncio.run(StaticWatcher(load_manifest(MANIFEST)).watch(state))
+    [event, _webhook] = asyncio.run(StaticWatcher(load_manifest(MANIFEST)).watch(state))
 
     report = asyncio.run(StaticAnalyst(load_spec(OLD_SPEC)).analyze(event, state))
 
@@ -88,7 +91,9 @@ def test_static_analyst_reports_only_the_target_operation(tmp_path: Path) -> Non
 
 
 def test_static_watcher_carries_sdk_symbols(tmp_path: Path) -> None:
-    [event] = asyncio.run(StaticWatcher(load_manifest(MANIFEST)).watch(RunState(repo=tmp_path)))
+    [event, _webhook] = asyncio.run(
+        StaticWatcher(load_manifest(MANIFEST)).watch(RunState(repo=tmp_path))
+    )
 
     assert event.sdk_symbols == ["acmepay.Charge.create"]
 
@@ -98,7 +103,7 @@ def test_static_analyst_reports_sdk_calls(tmp_path: Path) -> None:
         'import acmepay\n\nacmepay.Charge.create(amount=1, source="tok")\n', encoding="utf-8"
     )
     state = RunState(repo=tmp_path)
-    [event] = asyncio.run(StaticWatcher(load_manifest(MANIFEST)).watch(state))
+    [event, _webhook] = asyncio.run(StaticWatcher(load_manifest(MANIFEST)).watch(state))
 
     report = asyncio.run(StaticAnalyst(load_spec(OLD_SPEC)).analyze(event, state))
 
@@ -140,3 +145,72 @@ def test_watcher_maps_every_transform_kind(tmp_path: Path) -> None:
         header="Acme-Version", from_version="2026-05-01", to_version="2026-11-01"
     )
     assert {e.fixability for e in events.values()} == {"assisted", "auto"}
+
+
+def test_static_watcher_maps_a_webhook_change(tmp_path: Path) -> None:
+    from apimend.models import PayloadShapeChangeSpec, WebhookRef
+
+    events = asyncio.run(StaticWatcher(load_manifest(MANIFEST)).watch(RunState(repo=tmp_path)))
+
+    event = events[-1]
+    assert event.operation == WebhookRef(event="charge.succeeded")
+    assert event.location == "payload"
+    assert event.pointer == "/data/object/source"
+    assert event.transforms == [
+        PayloadShapeChangeSpec(
+            transform="payload_shape_change",
+            pointer="/data/object",
+            from_pointer="/source",
+            to_pointer="/payment_method",
+        )
+    ]
+
+
+WEBHOOK_APP = (
+    "def on_succeeded(event):\n"
+    '    charge = event["data"]["object"]\n'
+    '    return charge["source"]\n'
+    "\n\n"
+    'TABLE = {"charge.succeeded": on_succeeded}\n'
+)
+
+
+def webhook_event(**update: object) -> ChangeEvent:
+    from apimend.models import PayloadShapeChangeSpec, WebhookRef
+
+    event = ChangeEvent(
+        change_id="acmepay/2026-11-01/webhook-charge-source-renamed",
+        provider="acmepay",
+        release="acmepay-2026-11-01",
+        from_version="2026-05-01",
+        to_version="2026-11-01",
+        kind="webhook-payload-changed",
+        category="breaking",
+        severity="error",
+        operation=WebhookRef(event="charge.succeeded"),
+        location="payload",
+        pointer="/data/object/source",
+        fixability="auto",
+        provenance="community",
+        summary="s",
+        transforms=[
+            PayloadShapeChangeSpec(
+                transform="payload_shape_change",
+                pointer="/data/object",
+                from_pointer="/source",
+                to_pointer="/payment_method",
+            )
+        ],
+    )
+    return event.model_copy(update=update)
+
+
+def test_static_analyst_finds_webhook_handlers(tmp_path: Path) -> None:
+    (tmp_path / "hooks.py").write_text(WEBHOOK_APP, encoding="utf-8")
+    event = webhook_event(sdk_symbols=["acmepay.Charge.create"])
+
+    report = asyncio.run(StaticAnalyst(load_spec(OLD_SPEC)).analyze(event, RunState(repo=tmp_path)))
+
+    [site] = report.call_sites
+    assert (site.file, site.line, site.client) == ("hooks.py", 1, "webhook:table")
+    assert (site.operation, site.confidence, site.found_by) == (event.operation, 1.0, "static")

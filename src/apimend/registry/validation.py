@@ -17,11 +17,19 @@ from apimend.registry.schema import (
     AddRequiredFieldTransform,
     Change,
     Manifest,
+    OperationTarget,
+    PayloadShapeChangeTransform,
     RenameFieldTransform,
     ReplaceOperation,
     ReplaceOperationTransform,
+    WebhookTarget,
 )
-from apimend.tools.openapi_spec import SpecIndex, normalize_pointer, request_fields
+from apimend.tools.openapi_spec import (
+    SpecIndex,
+    normalize_pointer,
+    request_fields,
+    webhook_payload_fields,
+)
 
 FIXABILITY_RANK: Mapping[Fixability, int] = {"report_only": 0, "assisted": 1, "auto": 2}
 
@@ -35,9 +43,55 @@ class SpecPair:
 
 
 def _missing_from(change: Change, operations: Collection[OperationRef]) -> list[str]:
-    if change.target.ref in operations:
+    if not isinstance(change.target, OperationTarget) or change.target.ref in operations:
         return []
     return [f"{change.id}: {change.target.ref} not in spec"]
+
+
+def _missing_webhook(change: Change, webhooks: frozenset[str] | None) -> list[str]:
+    target = change.target
+    if webhooks is None or not isinstance(target, WebhookTarget) or target.event in webhooks:
+        return []
+    return [f"{change.id}: webhook {target.event} not in spec"]
+
+
+def missing_webhook_targets(manifest: Manifest, webhooks: frozenset[str] | None) -> list[str]:
+    """One message per webhook target absent from a spec that has a `webhooks` object;
+    nothing when `webhooks` is None (an OpenAPI 3.0 spec cannot describe them)."""
+    return [line for change in manifest.changes for line in _missing_webhook(change, webhooks)]
+
+
+def _webhook_problems(change: Change, target: WebhookTarget, specs: SpecPair) -> list[str]:
+    from_webhooks = SpecIndex.from_document(specs.from_document).webhooks
+    if from_webhooks is None:
+        problems: list[str] = []
+        prefix = f"{change.id}: the spec has no webhooks object"
+        if not change.evidence:
+            problems.append(f"{prefix}: webhook changes need evidence")
+        if change.fixability == "auto":
+            problems.append(f"{prefix}: fixability is capped at assisted")
+        return problems
+    problems = _missing_webhook(change, from_webhooks)
+    if problems:
+        return problems
+    event = target.event
+    from_fields = webhook_payload_fields(specs.from_document, event)
+    to_fields = webhook_payload_fields(specs.to_document, event)
+    for transform in change.migration.transforms:
+        if not isinstance(transform, PayloadShapeChangeTransform):
+            continue
+        shape = transform.payload_shape_change
+        for label, suffix, fields, which in (
+            ("from", shape.from_, from_fields, "from_version"),
+            ("to", shape.to, to_fields, "to_version"),
+        ):
+            path = shape.pointer + suffix
+            if fields is not None and path not in fields:
+                problems.append(
+                    f"{change.id}: payload_shape_change.{label} {path} is not a payload "
+                    f"field of webhook {event} in the {which} spec"
+                )
+    return problems
 
 
 def _replacements(change: Change) -> list[ReplaceOperation]:
@@ -62,7 +116,8 @@ def removed_targets(manifest: Manifest, operations: Collection[OperationRef]) ->
     return {
         change.id
         for change in manifest.changes
-        if change.target.ref not in operations
+        if isinstance(change.target, OperationTarget)
+        and change.target.ref not in operations
         and not any(r.from_ref == change.target.ref for r in _replacements(change))
     }
 
@@ -107,6 +162,9 @@ def _target_problems(change: Change, specs: SpecPair) -> list[str]:
     """Operation targets (from- and to-spec) and field-level transform targets."""
     # Manifest spec §9: the target exists in from_version; only replacement operations
     # must exist in to_version (a removed operation is a valid, unfixable change).
+    target = change.target
+    if isinstance(target, WebhookTarget):
+        return _webhook_problems(change, target, specs)
     problems = _missing_from(change, _operations(specs.from_document))
     to_operations = _operations(specs.to_document)
     problems += [
@@ -115,10 +173,10 @@ def _target_problems(change: Change, specs: SpecPair) -> list[str]:
         if isinstance(t, ReplaceOperationTransform)
         and t.replace_operation.to_ref not in to_operations
     ]
-    location = change.target.location
+    location = target.location
     if location.startswith("response."):
         return problems
-    op = change.target.ref
+    op = target.ref
     from_fields = request_fields(specs.from_document, op, location)
     to_fields = request_fields(specs.to_document, op, location)
 

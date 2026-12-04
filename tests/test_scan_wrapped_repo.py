@@ -28,7 +28,8 @@ STATIC_SITES = [
 
 
 def _sites(state: RunState) -> list[tuple[str, int, str, str]]:
-    [report] = state.impacts
+    report, webhook_report = state.impacts
+    assert webhook_report.call_sites == []  # the wrapped repo has no webhook handlers
     return [(s.file, s.line, s.client, s.found_by) for s in report.call_sites]
 
 

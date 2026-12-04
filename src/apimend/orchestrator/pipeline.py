@@ -50,10 +50,11 @@ from apimend.orchestrator.interface import (
 )
 from apimend.orchestrator.repair import feedback_from
 from apimend.orchestrator.stages import Stages, build_stages
-from apimend.registry.schema import Change, Manifest
+from apimend.registry.schema import Change, Manifest, WebhookTarget
 from apimend.registry.validation import (
     missing_operation_targets,
     missing_to_version_targets,
+    missing_webhook_targets,
     removed_targets,
 )
 from apimend.tools import sandbox
@@ -136,7 +137,12 @@ class Pipeline:
             stage=Stage.ANALYZED.value,
             call_sites=sum(len(r.call_sites) for r in impacts),
         )
-        return state.model_copy(update={"stage": Stage.ANALYZED, "impacts": impacts})
+        # The report and the Liaison render run notes: an analysis note (a handler the
+        # resolver could not follow, an LLM pass that stopped) must reach them too.
+        notes = [*state.notes, *(f"{r.change_id}: {note}" for r in impacts for note in r.notes)]
+        return state.model_copy(
+            update={"stage": Stage.ANALYZED, "impacts": impacts, "notes": notes}
+        )
 
     @staticmethod
     def _planning(planner: Planner) -> Step:
@@ -309,6 +315,9 @@ def _preflight(manifest: Manifest, spec: SpecIndex) -> None:
     missing = missing_operation_targets(manifest, spec.operations)
     if missing:
         raise ManifestError("manifest targets are missing from the spec: " + "; ".join(missing))
+    unknown = missing_webhook_targets(manifest, spec.webhooks)
+    if unknown:
+        raise ManifestError("manifest targets are missing from the spec: " + "; ".join(unknown))
     if not spec.servers:
         # Without one, no URL can resolve and the scan would report a false all-clear.
         raise ToolError("the OpenAPI spec has no absolute server URL; cannot resolve call sites")
@@ -321,7 +330,8 @@ def check_fix_inputs(
     Returns the manifest to run: a change whose operation is gone from to_version runs as
     `report_only` (reported, never edited), since no code edit migrates a removal."""
     _preflight(manifest, from_spec)
-    operations = SpecIndex.from_document(to_spec).operations
+    to_index = SpecIndex.from_document(to_spec)
+    operations = to_index.operations
     missing = missing_to_version_targets(manifest, operations)
     if missing:
         raise ManifestError(
@@ -329,18 +339,35 @@ def check_fix_inputs(
         )
     check_spec(to_spec)
     removed = removed_targets(manifest, operations)
-    if not removed:
-        return manifest
     changes = [
-        _removal(change, manifest.release.to_version) if change.id in removed else change
-        for change in manifest.changes
+        _checked(change, manifest, removed, to_index.webhooks) for change in manifest.changes
     ]
+    if changes == manifest.changes:
+        return manifest
     return manifest.model_copy(update={"changes": changes})
+
+
+def _checked(
+    change: Change, manifest: Manifest, removed: set[str], to_webhooks: frozenset[str] | None
+) -> Change:
+    if change.id in removed:
+        return _removal(change, manifest.release.to_version)
+    target = change.target
+    if (
+        isinstance(target, WebhookTarget)
+        and change.fixability == "auto"
+        and (to_webhooks is None or target.event not in to_webhooks)
+    ):
+        # No to_version contract to verify a handler against: a person reviews it.
+        data = change.model_dump(mode="json", by_alias=True, exclude_none=True)
+        data["fixability"] = "assisted"
+        return Change.model_validate(data)
+    return change
 
 
 def _removal(change: Change, to_version: str) -> Change:
     guidance = (
-        f"{change.target.operation} is not in the {to_version} spec: the operation was "
+        f"{change.target.ref} is not in the {to_version} spec: the operation was "
         "removed. Move these calls to its replacement by hand; apimend does not edit them."
     )
     data = change.model_dump(mode="json", by_alias=True, exclude_none=True)

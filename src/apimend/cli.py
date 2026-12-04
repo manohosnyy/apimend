@@ -33,6 +33,7 @@ from apimend.orchestrator.interface import Analyst
 from apimend.orchestrator.pipeline import FixResult
 from apimend.orchestrator.pipeline import fix as run_fix
 from apimend.orchestrator.pipeline import scan as run_scan
+from apimend.orchestrator.policy import unfollowed_in
 from apimend.orchestrator.stages import build_stages
 from apimend.registry.ci import check_registry, registry_manifests
 from apimend.registry.kinds import load_kinds
@@ -302,6 +303,14 @@ def _plural(n: int, word: str) -> str:
 def _fix_summary(result: FixResult, report: Path) -> tuple[str, int]:
     state = result.state
     if not state.plans:
+        unfollowed = unfollowed_in(state)
+        if unfollowed:  # not an all-clear: a person checks what the resolver couldn't
+            return (
+                "Not fixed: no call sites found, but "
+                f"{_plural(len(unfollowed), 'handler reference')} could not be followed. "
+                f"No branch created. Report: {report}",
+                1,
+            )
         return f"No affected call sites; nothing to fix. Report: {report}", 0
     if state.verification is None or state.patch is None:
         return (
@@ -432,6 +441,8 @@ def fix(
             raise ConfigError(f"cannot write report {report}: {exc}") from exc
         line, code = _fix_summary(result, report)
         typer.echo(line)
+        for note in unfollowed_in(result.state):
+            typer.echo(f"note: {sanitize(note, _NOTE_CHARS)}")
         if stages.budget is not None:
             typer.echo(_cost_line(stages.budget))
         if code:

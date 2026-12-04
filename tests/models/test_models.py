@@ -19,6 +19,7 @@ from apimend.models import (
     MigrationPlan,
     OperationRef,
     Patch,
+    PayloadShapeChangeSpec,
     RenameFieldSpec,
     ReplaceOperationSpec,
     RunState,
@@ -26,6 +27,7 @@ from apimend.models import (
     Stage,
     TransformSpec,
     VerificationReport,
+    WebhookRef,
 )
 
 
@@ -194,7 +196,7 @@ def test_migration_plan_and_full_run_state_round_trip() -> None:
                 ContractViolation(
                     method="POST",
                     path="/v1/charges",
-                    operation=_event().operation,
+                    operation=OperationRef(method="POST", path="/v1/charges"),
                     message="'payment_method' is a required property",
                 )
             ],
@@ -236,3 +238,41 @@ def test_transform_spec_round_trips_by_discriminator() -> None:
     assert restored.transforms == transforms
     assert [type(t) for t in restored.transforms] == [type(t) for t in transforms]
     assert {t.transform for t in transforms} >= DETERMINISTIC_TRANSFORMS
+
+
+def test_webhook_ref_str_and_hash() -> None:
+    ref = WebhookRef(event="charge.succeeded")
+
+    assert str(ref) == "webhook charge.succeeded"
+    assert {ref, WebhookRef(event="charge.succeeded")} == {ref}
+
+
+def test_change_event_round_trips_a_webhook() -> None:
+    event = _event().model_copy(
+        update={
+            "operation": WebhookRef(event="charge.succeeded"),
+            "location": "payload",
+            "transforms": [
+                PayloadShapeChangeSpec(
+                    transform="payload_shape_change",
+                    pointer="/data/object",
+                    from_pointer="/source",
+                    to_pointer="/payment_method",
+                )
+            ],
+        }
+    )
+
+    assert ChangeEvent.model_validate(event.model_dump(mode="json")) == event
+
+
+def test_payload_shape_change_paths() -> None:
+    spec = PayloadShapeChangeSpec(
+        transform="payload_shape_change",
+        pointer="/data/object",
+        from_pointer="/source",
+        to_pointer="/payment_method",
+    )
+
+    assert spec.old_path == "/data/object/source"
+    assert spec.new_path == "/data/object/payment_method"

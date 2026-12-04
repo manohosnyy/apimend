@@ -291,3 +291,84 @@ def test_adoption_replaces_must_be_a_change_id() -> None:
         Manifest.model_validate(data)
     _change(data)["adoption"] = {**_ADOPTION, "replaces": "acmepay/2026-05-01/old-polling"}
     assert Manifest.model_validate(data).changes[0].adoption is not None
+
+
+_WEBHOOK_CHANGE: dict[str, Any] = {
+    "id": "acmepay/2026-11-01/webhook-charge-source-renamed",
+    "kind": "webhook-payload-changed",
+    "category": "breaking",
+    "severity": "error",
+    "target": {
+        "type": "webhook",
+        "event": "charge.succeeded",
+        "location": "payload",
+        "pointer": "/data/object/source",
+    },
+    "fixability": "auto",
+    "summary": "`charge.succeeded` payloads carry `payment_method` instead of `source`.",
+    "migration": {
+        "transforms": [
+            {
+                "payload_shape_change": {
+                    "pointer": "/data/object",
+                    "from": "/source",
+                    "to": "/payment_method",
+                }
+            }
+        ]
+    },
+    "verification": {"contract": True, "fixture_from_spec": True},
+    "evidence": ["https://docs.acmepay.example/changelog#2026-11-01"],
+}
+
+
+def _with_change(change: dict[str, Any]) -> dict[str, Any]:
+    data = yaml.safe_load(ACMEPAY_MANIFEST.read_text())
+    # the shipped manifest already carries the webhook change; replace it by id
+    data["changes"] = [c for c in data["changes"] if c["id"] != change["id"]]
+    data["changes"].append(change)
+    return data
+
+
+def test_webhook_change_loads() -> None:
+    manifest = Manifest.model_validate(_with_change(copy.deepcopy(_WEBHOOK_CHANGE)))
+
+    change = manifest.changes[-1]
+    assert str(change.target.ref) == "webhook charge.succeeded"
+
+
+def test_webhook_target_rejects_rename_field() -> None:
+    change = copy.deepcopy(_WEBHOOK_CHANGE)
+    change["migration"]["transforms"] = [
+        {"rename_field": {"from": "/source", "to": "/payment_method"}}
+    ]
+
+    with pytest.raises(ValidationError, match="webhook targets take only payload_shape_change"):
+        Manifest.model_validate(_with_change(change))
+
+
+def test_payload_shape_change_rejected_on_request_targets() -> None:
+    change = copy.deepcopy(_WEBHOOK_CHANGE)
+    change["target"] = {
+        "type": "operation",
+        "operation": "POST /v1/charges",
+        "location": "request.body",
+        "pointer": "/source",
+    }
+
+    with pytest.raises(ValidationError, match="payload_shape_change applies only to webhook"):
+        Manifest.model_validate(_with_change(change))
+
+
+def test_payload_shape_change_allowed_on_response_body() -> None:
+    change = copy.deepcopy(_WEBHOOK_CHANGE)
+    change["target"] = {
+        "type": "operation",
+        "operation": "POST /v1/charges",
+        "location": "response.body",
+        "pointer": "/source",
+    }
+
+    manifest = Manifest.model_validate(_with_change(change))
+
+    assert manifest.changes[-1].target.type == "operation"

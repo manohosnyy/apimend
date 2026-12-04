@@ -247,3 +247,52 @@ def test_planner_passes_conventions_into_prompt(repo: Path) -> None:
     assert "use shop.http.client" in prompt
     assert "httpx" in prompt
     assert prompt.index("use shop.http.client") > prompt.index("<repo-data>")
+
+
+def _webhook_event(
+    fixability: Fixability, transforms: list[TransformSpec] | None = None
+) -> ChangeEvent:
+    from apimend.models import PayloadShapeChangeSpec, WebhookRef
+
+    shape = PayloadShapeChangeSpec(
+        transform="payload_shape_change",
+        pointer="/data/object",
+        from_pointer="/source",
+        to_pointer="/payment_method",
+    )
+    return _event(fixability, [shape] if transforms is None else transforms).model_copy(
+        update={
+            "operation": WebhookRef(event="charge.succeeded"),
+            "location": "payload",
+            "pointer": "/data/object/source",
+        }
+    )
+
+
+def test_route_webhook_payload_codemod() -> None:
+    assert route(_webhook_event("auto"), llm=True) == ("codemod", "auto: webhook payload codemod")
+    site = CallSite(
+        file="a.py",
+        line=1,
+        column=1,
+        client="webhook:table",
+        operation=_webhook_event("auto").operation,
+    )
+    event = _webhook_event("auto")
+    impact = ImpactReport(change_id=event.change_id, call_sites=[site])
+    plan = asyncio.run(
+        LLMPlanner(
+            model=None, fixer_available=True, budget=RunBudget(1), conventions=Conventions()
+        ).plan(event, impact, RunState(repo=Path("/r")))
+    )
+    assert plan.strategy == "codemod"
+    assert plan.llm_glue is False
+
+
+def test_route_assisted_webhook_escalates() -> None:
+    assert route(_webhook_event("assisted"), llm=True) == (
+        "escalate",
+        "webhook handlers are fixed by codemods only",
+    )
+    assert route(_webhook_event("auto", [ADD]), llm=True)[0] == "escalate"
+    assert route(_webhook_event("report_only"), llm=True)[0] == "report_only"

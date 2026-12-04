@@ -25,12 +25,14 @@ from apimend.errors import AgentError
 from apimend.log import get_logger
 from apimend.models import (
     DETERMINISTIC_TRANSFORMS,
+    WEBHOOK_CODEMODS,
     CallSite,
     ChangeEvent,
     FixStrategy,
     ImpactReport,
     MigrationPlan,
     RunState,
+    WebhookRef,
 )
 from apimend.tools.repo_files import RepoFiles
 
@@ -47,6 +49,11 @@ def route(event: ChangeEvent, *, llm: bool) -> tuple[FixStrategy, str]:
     if event.fixability == "report_only":
         return "report_only", "report_only: no code fix exists"
     names = {t.transform for t in event.transforms}
+    if isinstance(event.operation, WebhookRef):
+        # Decision 8: no LLM edits a webhook handler, so only codemods apply.
+        if event.fixability == "auto" and names and names <= WEBHOOK_CODEMODS:
+            return "codemod", "auto: webhook payload codemod"
+        return "escalate", "webhook handlers are fixed by codemods only"
     if event.fixability == "auto" and names and names <= DETERMINISTIC_TRANSFORMS:
         return "codemod", "auto: deterministic transforms"
     if llm:
@@ -71,7 +78,7 @@ def _base_plan(event: ChangeEvent, impact: ImpactReport, *, llm: bool) -> Migrat
         transforms=list(event.transforms),
         sites=sites,
         escalated=escalated,
-        llm_glue=strategy == "codemod" and llm,
+        llm_glue=strategy == "codemod" and llm and not isinstance(event.operation, WebhookRef),
         reason=reason,
     )
 

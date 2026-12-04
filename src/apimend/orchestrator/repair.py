@@ -14,11 +14,13 @@ MAX_LINES = 20
 def feedback_from(report: VerificationReport, round: int) -> RepairFeedback | None:
     """Feedback for repair round `round`; None when a repair can't help: the secret
     guard blocked the diff (fixing it is never the model's call) or no check failed
-    (an error is a tool problem, not a wrong fix)."""
+    (an error is a tool problem, not a wrong fix) other than `webhooks`."""
     guard = report.check("secret_guard")
     if guard is not None and guard.status != "passed":
         return None
-    failed = [c for c in report.checks if c.status == "failed"]
+    # Decision 8: no model edits a webhook handler, so a failed `webhooks` check never
+    # reaches the Fixer and alone starts no repair round.
+    failed = [c for c in report.checks if c.status == "failed" and c.name != "webhooks"]
     if not failed:
         return None
     tests = report.check("tests")

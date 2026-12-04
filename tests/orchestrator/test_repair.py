@@ -328,3 +328,36 @@ def test_fallback_also_drops_llm_edits_the_fixer_did_not_claim(tmp_path: Path) -
     assert not state.patch.llm_edits
     assert "# llm" not in (repo / "refunds.py").read_text(encoding="utf-8")
     assert "LLM edits dropped; codemod changes verified on their own" in state.notes
+
+
+WEBHOOK_DETAIL = "shop/hooks.py:1 charge.succeeded: still reads /data/object/source"
+WEBHOOKS_FAILED = _check(
+    "webhooks",
+    "failed",
+    "1 webhook handler does not match the 2026-11-01 payload",
+    [WEBHOOK_DETAIL],
+)
+
+
+def test_feedback_excludes_webhook_details() -> None:
+    """Decision 8: a mixed run's feedback carries the operation findings only."""
+    violation = ContractViolation(
+        method="POST", path="/v1/refunds", operation=OP, message="does not send /reason"
+    )
+    report = _report(False, contract_violations=[violation])
+    report = report.model_copy(update={"checks": [*report.checks, WEBHOOKS_FAILED]})
+
+    feedback = feedback_from(report, 1)
+
+    assert feedback is not None
+    assert feedback.failed_checks == ["tests: failed"]
+    assert feedback.contract_violations == ["POST /v1/refunds: does not send /reason"]
+    assert "webhook" not in feedback.model_dump_json()
+
+
+def test_no_feedback_when_only_webhooks_failed() -> None:
+    report = _report(True)
+    report = report.model_copy(update={"checks": [*report.checks, WEBHOOKS_FAILED]})
+
+    assert not report.passed
+    assert feedback_from(report, 1) is None

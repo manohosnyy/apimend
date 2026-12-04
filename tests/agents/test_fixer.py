@@ -44,7 +44,7 @@ OLD_SPEC = ROOT / "tests/fixtures/acmepay/openapi-2026-05-01.json"
 
 
 async def _plan(state: RunState) -> MigrationPlan:
-    [event] = await StaticWatcher(load_manifest(MANIFEST)).watch(state)
+    [event, _webhook] = await StaticWatcher(load_manifest(MANIFEST)).watch(state)
     impact = await StaticAnalyst(load_spec(OLD_SPEC)).analyze(event, state)
     return await StaticPlanner().plan(event, impact, state)
 
@@ -184,6 +184,49 @@ def test_static_fixer_bumps_the_version_header(sample_git_repo: Path) -> None:
     assert {o.status for o in patch.outcomes} == {"applied"}
     assert all("acme_shop/acmepay.py:7" in o.detail for o in patch.outcomes)
     assert '+ACME_VERSION = "2026-11-01"' in patch.diff
+
+
+def test_static_fixer_rewrites_a_webhook_handler(tmp_path: Path) -> None:
+    from tests.agents.test_static_agents import WEBHOOK_APP, webhook_event
+
+    (tmp_path / "hooks.py").write_text(WEBHOOK_APP, encoding="utf-8")
+    asyncio.run(run_git(["init", "-q"], cwd=tmp_path))
+    asyncio.run(_commit_all(tmp_path))
+    state = RunState(repo=tmp_path, workspace=tmp_path)
+    event = webhook_event()
+
+    async def scenario() -> Patch:
+        impact = await StaticAnalyst(load_spec(OLD_SPEC)).analyze(event, state)
+        plan = await StaticPlanner().plan(event, impact, state)
+        return await StaticFixer().fix([plan], state)
+
+    patch = asyncio.run(scenario())
+
+    assert [(o.status, o.by) for o in patch.outcomes] == [("applied", "codemod")]
+    assert patch.files == ["hooks.py"]
+    assert '-    return charge["source"]' in patch.diff
+    assert '+    return charge["payment_method"]' in patch.diff
+
+
+def test_static_fixer_webhook_rename_field_is_unsupported(tmp_path: Path) -> None:
+    from tests.agents.test_static_agents import WEBHOOK_APP, webhook_event
+
+    (tmp_path / "hooks.py").write_text(WEBHOOK_APP, encoding="utf-8")
+    event = webhook_event()
+    site = CallSite(
+        file="hooks.py", line=1, column=1, client="webhook:table", operation=event.operation
+    )
+    plan = _plan_for(
+        site,
+        RenameFieldSpec(from_pointer="/source", to_pointer="/x"),
+        operation=event.operation,
+        location="payload",
+    )
+
+    [outcome] = StaticFixer().apply(plan, RunState(repo=tmp_path, workspace=tmp_path))
+
+    assert outcome.status == "unresolved"
+    assert "`rename_field` is not supported for webhook handlers" in outcome.detail
 
 
 # --- LLMFixer -------------------------------------------------------------------------

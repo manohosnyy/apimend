@@ -138,7 +138,8 @@ def test_registry_draft_rejects_traversal_version(tmp_path: Path) -> None:
 
 def _offline_manifests() -> list[Path]:
     """Packaged manifests without spec pins: checkable against the fixture specs."""
-    return [p for p in registry_manifests() if "from_spec:" not in p.read_text()]
+    # `fixture_from_spec:` (a verification flag) is not a spec pin
+    return [p for p in registry_manifests() if "\n  from_spec:" not in p.read_text()]
 
 
 def test_registry_check_offline_manifests() -> None:

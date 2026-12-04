@@ -93,7 +93,7 @@ def test_run_opens_draft_pr_and_writes_summary(
     again = _invoke(sample_git_repo, env, "--python", str(sample_python))
 
     assert again.exit_code == 0, again.stderr
-    assert again.stdout.strip() == "Nothing opened: 1 already handled."
+    assert again.stdout.strip() == "Nothing opened: 2 already handled."
     assert f"| `{CHANGE}` | skip |" in summary.read_text()
 
 

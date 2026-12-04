@@ -26,6 +26,7 @@ MANIFEST = ROOT / "src/apimend/registry/providers/acmepay/acmepay-2026-11-01.yam
 OLD_SPEC = ROOT / "tests/fixtures/acmepay/openapi-2026-05-01.json"
 NEW_SPEC = ROOT / "tests/fixtures/acmepay/openapi-2026-11-01.json"
 CHANGE = "acmepay/2026-11-01/charges-source-renamed"
+WEBHOOK_CHANGE = "acmepay/2026-11-01/webhook-charge-source-renamed"
 BRANCH = "apimend/acmepay-2026-11-01"
 TOKEN = "ghs_FAKEtoken0123456789"
 
@@ -75,7 +76,12 @@ def _run(
 
 def _wrong_manifest(tmp_path: Path) -> Manifest:
     path = tmp_path / "wrong.yaml"
-    path.write_text(MANIFEST.read_text().replace("to: /payment_method", "to: /payment_methods"))
+    path.write_text(  # only the HTTP change's rename is wrong
+        MANIFEST.read_text().replace(
+            "rename_field: { from: /source, to: /payment_method }",
+            "rename_field: { from: /source, to: /payment_methods }",
+        )
+    )
     return load_manifest(path)
 
 
@@ -94,7 +100,7 @@ def test_first_run_opens_exactly_one_draft_pr_and_pushes_the_branch(
     assert not [c for c in fake.writes if c.path == f"/repos/{fake.repo}/issues"]
     meta = parse_meta(pulls[0].json["body"])
     assert meta is not None
-    assert meta.change_ids == [CHANGE]
+    assert meta.change_ids == [CHANGE, WEBHOOK_CHANGE]
     assert result.branch == BRANCH
     assert [(d.kind, item.number) for d, item in result.opened] == [("pull_request", 1)]
     pushed = _git(remote / "acme" / "shop.git", "rev-parse", f"refs/heads/{BRANCH}")
@@ -110,8 +116,12 @@ def test_second_run_opens_nothing(sample_git_repo: Path, sample_python: Path, re
 
     assert len(fake.writes) == writes
     assert result.opened == []
-    assert result.duplicates == {CHANGE: f"https://github.test/{fake.repo}/pull/1"}
-    assert [(d.change_id, d.action) for d in result.state.decisions] == [(CHANGE, "skip")]
+    pull = f"https://github.test/{fake.repo}/pull/1"
+    assert result.duplicates == {CHANGE: pull, WEBHOOK_CHANGE: pull}
+    assert [(d.change_id, d.action) for d in result.state.decisions] == [
+        (CHANGE, "skip"),
+        (WEBHOOK_CHANGE, "skip"),
+    ]
 
 
 @pytest.mark.parametrize(
@@ -123,7 +133,10 @@ def test_closed_unmerged_pr_and_issues_also_dedup(
 ) -> None:
     fake = FakeGitHub()
     meta = PRMeta(
-        release="acmepay-2026-11-01", run_id="old", action="draft_pr", change_ids=[CHANGE]
+        release="acmepay-2026-11-01",
+        run_id="old",
+        action="draft_pr",
+        change_ids=[CHANGE, WEBHOOK_CHANGE],
     )
     fake.add_item(body=render_meta(meta), kind=kind, state=state, merged=merged)
 
@@ -156,7 +169,10 @@ def test_autonomy_report_writes_nothing_to_github(
 
     assert fake.writes == []
     assert result.opened == []
-    assert [(d.change_id, d.action) for d in result.state.decisions] == [(CHANGE, "report")]
+    assert [(d.change_id, d.action) for d in result.state.decisions] == [
+        (CHANGE, "report"),
+        (WEBHOOK_CHANGE, "report"),
+    ]
     assert result.state.verification is not None
     assert result.state.verification.passed
 
@@ -181,6 +197,7 @@ def test_failed_verification_opens_an_issue_and_pushes_nothing(
     assert _git(remote / "acme" / "shop.git", "for-each-ref") == ""
     body = fake.writes[0].json["body"]
     assert "| contract | failed |" in body
+    assert "| webhooks | passed |" in body
 
 
 def test_existing_remote_branch_fails_without_opening_anything(

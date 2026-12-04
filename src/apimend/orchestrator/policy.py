@@ -3,20 +3,27 @@
 Each change gets the **most conservative** of four caps: its `fixability`, the
 manifest's trust tier, the Verifier's result for that change, and the repo's
 `autonomy`. Nothing here ever merges: `pr` is the most a change can get.
+
+A change with no call sites is `skip`, unless it is a webhook change whose analysis
+left notes: handler references the resolver saw but could not follow (an imported
+table value, a lambda). That is not an all-clear, so it goes to a person as an
+`issue` (still capped by `autonomy`).
 """
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 
 from apimend.models import (
     Action,
     Autonomy,
     ChangeEvent,
     Decision,
+    ImpactReport,
     Patch,
     RunState,
     VerificationReport,
+    WebhookRef,
 )
 
 ACTION_ORDER: tuple[Action, ...] = ("skip", "report", "issue", "draft_pr", "pr")
@@ -87,8 +94,18 @@ def route(
     verification: VerificationReport | None,
     autonomy: Autonomy,
     llm_found: bool = False,
+    unfollowed: Sequence[str] = (),
 ) -> Decision:
-    """The action for one change and the reasons that bound it."""
+    """The action for one change and the reasons that bound it. `unfollowed`: the
+    change's `unfollowed_notes`."""
+    if call_sites == 0 and unfollowed:
+        n = len(unfollowed)
+        noun = "handler reference" if n == 1 else "handler references"
+        caps: list[tuple[Action, str]] = [
+            ("issue", f"no call sites found, but {n} {noun} could not be followed (see notes)"),
+            (autonomy, f"autonomy `{autonomy}`"),
+        ]
+        return _decision(event, caps)
     if call_sites == 0:
         return Decision(
             change_id=event.change_id, action="skip", reasons=["no affected call sites"]
@@ -100,13 +117,36 @@ def route(
         _verifier_cap(event, patch, verification),
         (autonomy, f"autonomy `{autonomy}`"),
     ]
+    return _decision(event, caps)
+
+
+def _decision(event: ChangeEvent, caps: Sequence[tuple[Action, str]]) -> Decision:
     action = most_conservative(cap for cap, _reason in caps)
     reasons = [reason for cap, reason in caps if cap == action]
     return Decision(change_id=event.change_id, action=action, reasons=reasons)
 
 
+def unfollowed_notes(event: ChangeEvent, impact: ImpactReport | None) -> list[str]:
+    """The notes of a webhook change's analysis: handler references the resolver saw
+    but could not follow. Other changes' notes (an LLM pass that stopped) don't count."""
+    if impact is None or not isinstance(event.operation, WebhookRef):
+        return []
+    return list(impact.notes)
+
+
+def unfollowed_in(state: RunState) -> list[str]:
+    """Every change's `unfollowed_notes`, as `<change id>: <note>` (the run-note form)."""
+    impacts = {r.change_id: r for r in state.impacts}
+    return [
+        f"{event.change_id}: {note}"
+        for event in state.events
+        for note in unfollowed_notes(event, impacts.get(event.change_id))
+    ]
+
+
 def route_all(state: RunState, autonomy: Autonomy) -> list[Decision]:
     """`route` for every change of a run."""
+    impacts = {r.change_id: r for r in state.impacts}
     sites = {r.change_id: len(r.call_sites) for r in state.impacts}
     llm_found = {
         r.change_id for r in state.impacts if any(s.found_by == "llm" for s in r.call_sites)
@@ -119,6 +159,7 @@ def route_all(state: RunState, autonomy: Autonomy) -> list[Decision]:
             verification=state.verification,
             autonomy=autonomy,
             llm_found=event.change_id in llm_found,
+            unfollowed=unfollowed_notes(event, impacts.get(event.change_id)),
         )
         for event in state.events
     ]

@@ -6,6 +6,9 @@ from pathlib import Path
 
 import pytest
 
+from apimend.agents.analyst import StaticAnalyst
+from apimend.agents.liaison import StaticLiaison
+from apimend.agents.watcher import StaticWatcher
 from apimend.errors import ManifestError, ToolError
 from apimend.models import (
     CallSite,
@@ -74,6 +77,24 @@ def test_pipeline_walks_start_watched_analyzed(tmp_path: Path) -> None:
     assert final.run_id == start.run_id
     assert start.stage is Stage.START
     assert start.events == []
+
+
+class NotingAnalyst:
+    async def analyze(self, event: ChangeEvent, state: RunState) -> ImpactReport:
+        note = f"hooks.py:{event.change_id[-1]}: routing table maps an imported name"
+        return ImpactReport(change_id=event.change_id, notes=[note])
+
+
+def test_analysis_notes_become_run_notes(tmp_path: Path) -> None:
+    start = RunState(repo=tmp_path, notes=["earlier"])
+
+    final = asyncio.run(Pipeline(watcher=FakeWatcher(), analyst=NotingAnalyst()).run(start))
+
+    assert final.notes == [
+        "earlier",
+        "acmepay/2026-11-01/change-1: hooks.py:1: routing table maps an imported name",
+        "acmepay/2026-11-01/change-2: hooks.py:2: routing table maps an imported name",
+    ]
 
 
 def test_stop_after_watched_skips_analysis(tmp_path: Path) -> None:
@@ -323,3 +344,30 @@ def test_preflight_refuses_unknown_webhook(tmp_path: Path) -> None:
 
     with pytest.raises(ManifestError, match=r"webhook charge\.exploded not in spec"):
         asyncio.run(scan(tmp_path, manifest, spec))
+
+
+def test_run_routes_an_unfollowed_webhook_handler_to_an_issue(tmp_path: Path) -> None:
+    (tmp_path / "hooks.py").write_text(
+        'from acme_handlers import on_charge\n\nHANDLERS = {"charge.succeeded": on_charge}\n',
+        encoding="utf-8",
+    )
+    spec = load_spec(ROOT / "tests/fixtures/acmepay/openapi-2026-05-01.json")
+    pipeline = Pipeline(
+        watcher=StaticWatcher(load_manifest(MANIFEST)),
+        analyst=StaticAnalyst(spec),
+        planner=FakePlanner(),
+        fixer=FakeFixer(diff=""),
+        verifier=FakeVerifier(),
+        liaison=StaticLiaison(),
+        autonomy="pr",
+    )
+
+    final = asyncio.run(pipeline.run(RunState(repo=tmp_path), stop_after=Stage.ROUTED))
+
+    webhook = "acmepay/2026-11-01/webhook-charge-source-renamed"
+    actions = {d.change_id: d.action for d in final.decisions}
+    assert actions.pop(webhook) == "issue"
+    assert set(actions.values()) == {"skip"}  # the HTTP changes have no sites here
+    [issue] = final.deliveries
+    assert (issue.kind, issue.change_ids) == ("issue", [webhook])
+    assert "imported name on_charge; not followed" in issue.body

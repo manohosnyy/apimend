@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from pathlib import Path
+
 import pytest
 
 from apimend.models import (
@@ -8,14 +10,17 @@ from apimend.models import (
     CheckResult,
     Decision,
     Fixability,
+    ImpactReport,
     OperationRef,
     Patch,
     Provenance,
+    RunState,
     SiteOutcome,
     SiteStatus,
     VerificationReport,
+    WebhookRef,
 )
-from apimend.orchestrator.policy import most_conservative, route
+from apimend.orchestrator.policy import most_conservative, route, route_all
 
 CHANGE = "acmepay/2026-11-01/charges-source-renamed"
 
@@ -266,3 +271,63 @@ def test_unclaimed_llm_edits_cap_every_change_of_the_patch_at_draft_pr() -> None
 
     assert decision.action == "draft_pr"
     assert "LLM-assisted change: reviewed as a draft PR" in decision.reasons
+
+
+# --- a webhook change whose handlers could not be followed --------------------------
+
+NOTE = "hooks.py:3: routing table maps charge.succeeded to imported name on_charge; not followed"
+
+
+def _webhook_event() -> ChangeEvent:
+    return _event().model_copy(
+        update={
+            "change_id": "acmepay/2026-11-01/webhook-charge-source-renamed",
+            "kind": "webhook-payload-changed",
+            "operation": WebhookRef(event="charge.succeeded"),
+            "location": "payload",
+            "pointer": "/data/object/source",
+        }
+    )
+
+
+@pytest.mark.parametrize(
+    ("autonomy", "action"),
+    [("report", "report"), ("issue", "issue"), ("draft_pr", "issue"), ("pr", "issue")],
+)
+def test_no_sites_but_unfollowed_handlers_needs_a_person(autonomy: Autonomy, action: str) -> None:
+    decision = route(
+        _webhook_event(),
+        call_sites=0,
+        patch=None,
+        verification=None,
+        autonomy=autonomy,
+        unfollowed=[NOTE],
+    )
+
+    assert decision.action == action
+    expected = (
+        "autonomy `report`"
+        if action == "report"
+        else "no call sites found, but 1 handler reference could not be followed (see notes)"
+    )
+    assert expected in decision.reasons
+
+
+def test_route_all_routes_unfollowed_webhook_handlers_to_an_issue() -> None:
+    webhook, http = _webhook_event(), _event()
+    state = RunState(
+        repo=Path("."),
+        events=[webhook, http],
+        impacts=[
+            ImpactReport(change_id=webhook.change_id, notes=[NOTE]),
+            # An LLM pass that stopped is not a handler the analysis failed to follow.
+            ImpactReport(change_id=http.change_id, notes=["LLM analysis stopped: budget"]),
+        ],
+    )
+
+    decisions = route_all(state, "pr")
+
+    assert [(d.change_id, d.action) for d in decisions] == [
+        (webhook.change_id, "issue"),
+        (http.change_id, "skip"),
+    ]

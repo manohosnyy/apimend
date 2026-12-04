@@ -278,3 +278,34 @@ def test_fix_with_a_wrong_webhook_rename_is_not_verified(
 
     assert result.exit_code == 1
     assert "raised KeyError: 'payment_methods'" in report.read_text(encoding="utf-8")
+
+
+def test_fix_with_only_an_unfollowed_webhook_handler_needs_a_person(
+    tmp_path: Path, sample_python: Path
+) -> None:
+    repo = tmp_path / "hooks"
+    repo.mkdir()
+    (repo / "hooks.py").write_text(
+        'from acme_handlers import on_charge\n\nHANDLERS = {"charge.succeeded": on_charge}\n',
+        encoding="utf-8",
+    )
+    _git(repo, "init", "-q", "-b", "main")
+    _git(repo, "add", "-A")
+    _git(repo, "-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "-m", "i")
+    report = tmp_path / "r.md"
+
+    result = _fix(repo, sample_python, report)
+
+    note = (
+        "hooks.py:3: routing table maps charge.succeeded to imported name on_charge; not followed"
+    )
+    assert result.exit_code == 1, result.stderr + result.stdout
+    assert result.stdout.startswith(
+        "Not fixed: no call sites found, but 1 handler reference could not be followed."
+        " No branch created."
+    )
+    assert f"note: acmepay/2026-11-01/webhook-charge-source-renamed: {note}" in result.stdout
+    text = report.read_text(encoding="utf-8")
+    assert "**Not fixed**" in text
+    assert f"- acmepay/2026-11-01/webhook-charge-source-renamed: {note}" in text
+    assert _git(repo, "branch", "--list", BRANCH).strip() == ""

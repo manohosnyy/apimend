@@ -34,7 +34,7 @@ _CODE_SHAPES = (
 )
 _CREDENTIAL_SHAPES = (
     re.compile(r"\b(?:password|passwd|secret|token|api[ _]?key)\s*(?:is|:|=)\s*\S", re.I),
-    re.compile(r"\bBearer\s+(?=\S*\d|\S{16})\S+", re.I),
+    re.compile(r"\bBearer\s+(?!(?:tokens?|auth\w*|scheme|header|credentials?)\b)\S{6,}", re.I),
     re.compile(r"\bAuthorization\s*:", re.I),
 )
 _CODE_SYMBOLS = re.compile(r"\{|\}|;|==|->|=>")

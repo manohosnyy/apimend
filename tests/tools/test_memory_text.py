@@ -15,6 +15,9 @@ from apimend.tools.memory_text import REASON_LIMIT, RULE_LIMIT, clean_text
         "Rotate tokens through the secrets manager, never by hand",
         "Use our wrapper (not requests) for retries",
         "Bearer tokens expire hourly",
+        "Use Bearer authentication for calls",
+        "Send the Bearer header on every call",
+        "Bearer credentials live in the vault",
         "Follow risk-management-guidelines for retries",
     ],
 )
@@ -48,6 +51,8 @@ def test_keeps_plain_sentences(text: str) -> None:
         "token: abc123",
         "secret = x",
         "Bearer 0123456789abcdef",
+        "Bearer abcdefghijk",
+        "Bearer abcdef",
         "Authorization: Bearer abcdef",
         "Authorization: Bearer abcdef1",
         "x" * 161,

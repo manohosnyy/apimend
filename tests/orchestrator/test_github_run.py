@@ -76,7 +76,12 @@ def _run(
 
 def _wrong_manifest(tmp_path: Path) -> Manifest:
     path = tmp_path / "wrong.yaml"
-    path.write_text(MANIFEST.read_text().replace("to: /payment_method", "to: /payment_methods"))
+    path.write_text(  # only the HTTP change's rename is wrong
+        MANIFEST.read_text().replace(
+            "rename_field: { from: /source, to: /payment_method }",
+            "rename_field: { from: /source, to: /payment_methods }",
+        )
+    )
     return load_manifest(path)
 
 
@@ -192,6 +197,7 @@ def test_failed_verification_opens_an_issue_and_pushes_nothing(
     assert _git(remote / "acme" / "shop.git", "for-each-ref") == ""
     body = fake.writes[0].json["body"]
     assert "| contract | failed |" in body
+    assert "| webhooks | passed |" in body
 
 
 def test_existing_remote_branch_fails_without_opening_anything(

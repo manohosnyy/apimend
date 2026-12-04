@@ -71,8 +71,11 @@ def test_fix_with_a_wrong_rename_is_not_verified(
     sample_git_repo: Path, sample_python: Path, tmp_path: Path
 ) -> None:
     manifest = tmp_path / "wrong.yaml"
-    manifest.write_text(
-        MANIFEST.read_text().replace("to: /payment_method", "to: /payment_methods"),
+    manifest.write_text(  # only the HTTP change's rename is wrong
+        MANIFEST.read_text().replace(
+            "rename_field: { from: /source, to: /payment_method }",
+            "rename_field: { from: /source, to: /payment_methods }",
+        ),
         encoding="utf-8",
     )
     report = tmp_path / "apimend-report.md"
@@ -80,7 +83,7 @@ def test_fix_with_a_wrong_rename_is_not_verified(
     result = _fix(sample_git_repo, sample_python, report, manifest=manifest)
 
     assert result.exit_code == 1
-    assert result.stdout.startswith("Not verified: contract, webhooks. No branch created.")
+    assert result.stdout.startswith("Not verified: contract. No branch created.")
     assert _git(sample_git_repo, "branch", "--list", BRANCH).strip() == ""
     text = report.read_text(encoding="utf-8")
     assert "'payment_methods' was unexpected" in text
@@ -277,6 +280,8 @@ def test_fix_with_a_wrong_webhook_rename_is_not_verified(
     result = _fix(sample_git_repo, sample_python, report, manifest=manifest)
 
     assert result.exit_code == 1
+    assert result.stdout.startswith("Not verified: webhooks. No branch created.")
+    assert _git(sample_git_repo, "branch", "--list", BRANCH).strip() == ""
     assert "raised KeyError: 'payment_methods'" in report.read_text(encoding="utf-8")
 
 

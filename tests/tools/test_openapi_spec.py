@@ -311,6 +311,14 @@ def test_spec_index_lists_webhooks(fixtures_dir: Path) -> None:
     assert SpecIndex.from_document({"paths": {}}).webhooks is None
 
 
+def test_spec_index_lists_only_webhooks_with_an_operation() -> None:
+    post = {"post": {"responses": {"200": {"description": "ok"}}}}
+    doc = {"paths": {}, "webhooks": {"charge.succeeded": {"summary": "s"}, "charge.failed": post}}
+
+    assert SpecIndex.from_document(doc).webhooks == frozenset({"charge.failed"})
+    assert SpecIndex.from_document({"paths": {}, "webhooks": {}}).webhooks == frozenset()
+
+
 def test_webhook_payload_fields(fixtures_dir: Path) -> None:
     old = json.loads((fixtures_dir / "acmepay" / "openapi-2026-05-01.json").read_text())
     new = json.loads((fixtures_dir / "acmepay" / "openapi-2026-11-01.json").read_text())

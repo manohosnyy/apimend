@@ -301,6 +301,18 @@ def test_check_fix_inputs_caps_webhook_without_contract() -> None:
     assert change.target == manifest.changes[0].target
 
 
+def test_check_fix_inputs_caps_webhook_without_an_operation() -> None:
+    """A `webhooks` entry with no operation has no payload to verify a handler against."""
+    manifest = _webhook_manifest()
+    from_spec = load_spec(ROOT / "tests/fixtures/acmepay/openapi-2026-05-01.json")
+    to_spec = load_spec_document(ROOT / "tests/fixtures/acmepay/openapi-2026-11-01.json")
+    to_spec["webhooks"]["charge.succeeded"] = {"summary": "A charge succeeded"}
+
+    (change,) = check_fix_inputs(manifest, from_spec, to_spec).changes
+
+    assert change.fixability == "assisted"
+
+
 def test_preflight_refuses_unknown_webhook(tmp_path: Path) -> None:
     manifest = _webhook_manifest()
     data = manifest.changes[0].model_dump(mode="json", by_alias=True, exclude_none=True)

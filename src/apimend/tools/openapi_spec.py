@@ -23,7 +23,7 @@ class SpecIndex(BaseModel):
 
     servers: tuple[str, ...]
     operations: frozenset[OperationRef]
-    webhooks: frozenset[str] | None = None
+    webhooks: frozenset[str] | None = None  # events with an operation; None: no `webhooks`
 
     @property
     def paths(self) -> frozenset[str]:
@@ -50,8 +50,15 @@ class SpecIndex(BaseModel):
                     if isinstance(key, str) and key.lower() in HTTP_METHODS:
                         operations.add(OperationRef(method=key, path=path))
         raw_hooks = doc.get("webhooks")
+        # Only events with an operation (`webhook_operation`): an entry without one has
+        # no payload to verify a handler against. None only without a `webhooks` object
+        # (the OpenAPI 3.0 fallback, decision 7).
         webhooks = (
-            frozenset(k for k in cast(Mapping[Any, Any], raw_hooks) if isinstance(k, str))
+            frozenset(
+                k
+                for k in cast(Mapping[Any, Any], raw_hooks)
+                if isinstance(k, str) and webhook_operation(doc, k) is not None
+            )
             if isinstance(raw_hooks, Mapping)
             else None
         )

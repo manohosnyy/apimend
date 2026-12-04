@@ -103,18 +103,26 @@ class FakeGitHub:
         bot: bool = False,
         path: str | None = None,
         line: int | None = None,
+        association: str = "COLLABORATOR",
+        created_at: str | None = None,
     ) -> dict[str, Any]:
         """A comment on PR `number`: `comment` (conversation), `review` (a review body)
-        or `inline` (a review comment on `path`/`line`). Ids are global and ascending."""
+        or `inline` (a review comment on `path`/`line`). Ids are global and ascending;
+        the time (`submitted_at` for a review, else `created_at`) defaults to one second
+        per id."""
         user = (
             {"login": "ci-bot[bot]", "type": "Bot"} if bot else {"login": "alice", "type": "User"}
         )
+        number_id = len(self.comments) + 1
+        when = created_at or f"2026-11-21T00:{number_id // 60:02d}:{number_id % 60:02d}Z"
         comment: dict[str, Any] = {
-            "id": len(self.comments) + 1,
+            "id": number_id,
             "number": number,
             "kind": kind,
             "user": user,
+            "author_association": association,
             "body": body,
+            "submitted_at" if kind == "review" else "created_at": when,
         }
         if kind == "inline":
             comment.update(path=path, line=line)

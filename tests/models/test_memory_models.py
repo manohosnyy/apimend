@@ -96,6 +96,6 @@ def test_item_record_from_tracked() -> None:
 
 
 def test_review_comment_defaults() -> None:
-    comment = ReviewComment(id=1, author="a", kind="comment", body="hi")
+    comment = ReviewComment(id=1, author="a", association="OWNER", kind="comment", body="hi")
     assert comment.path is None
     assert comment.line is None

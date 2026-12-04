@@ -8,10 +8,13 @@ from pydantic import BaseModel, ConfigDict
 
 
 class ReviewComment(BaseModel):
+    """`association` is GitHub's `author_association` (e.g. "OWNER", "MEMBER")."""
+
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     id: int
     author: str
+    association: str
     kind: Literal["comment", "review", "inline"]
     body: str
     path: str | None = None

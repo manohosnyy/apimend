@@ -6,6 +6,7 @@ import os
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 
+import httpx
 import pytest
 from github_fake import API_URL, FakeGitHub
 
@@ -14,6 +15,7 @@ from apimend.models import Outcome, PRMeta, ReviewComment
 from apimend.tools import github, sandbox
 from apimend.tools.github import (
     REPLY_MARKER,
+    TRUSTED_ASSOCIATIONS,
     GitHubClient,
     parse_meta,
     push_branch,
@@ -383,6 +385,62 @@ def test_deleted_state_branch_reads_as_missing() -> None:
     assert fake.memory_json() is None
 
 
+def _contents_response(payload: object) -> httpx.MockTransport:
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json=payload)
+
+    return httpx.MockTransport(handler)
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {"encoding": "base64", "content": "abc"},
+        {"encoding": "none", "content": ""},
+        ["not", "a", "file"],
+    ],
+)
+def test_read_file_malformed_response_is_github_error(payload: object) -> None:
+    async def go() -> str | None:
+        async with GitHubClient(
+            "acme/shop", TOKEN, api_url=API_URL, transport=_contents_response(payload)
+        ) as gh:
+            return await gh.read_file("memory.json", "abc123")
+
+    with pytest.raises(GitHubError, match=r"memory\.json") as info:
+        asyncio.run(go())
+    assert TOKEN not in str(info.value)
+
+
+def test_update_ref_conflict_message_never_contains_the_token() -> None:
+    fake = FakeGitHub()
+
+    async def go() -> None:
+        async with _client(fake) as gh:
+            c1 = await gh.commit_file(path="memory.json", content="1", message="m", parent=None)
+            await gh.create_ref(STATE, c1)
+            fake.fail_next(422, f"not a fast forward {TOKEN}", on=f"/git/refs/heads/{STATE}")
+            await gh.update_ref(STATE, c1)
+
+    with pytest.raises(MemoryConflictError) as info:
+        asyncio.run(go())
+    assert TOKEN not in str(info.value)
+    assert "not a fast forward" in str(info.value)
+
+
+def test_update_ref_on_a_missing_ref_is_a_conflict() -> None:
+    fake = FakeGitHub()
+
+    async def go() -> None:
+        async with _client(fake) as gh:
+            c1 = await gh.commit_file(path="memory.json", content="1", message="m", parent=None)
+            await gh.update_ref(STATE, c1)
+
+    with pytest.raises(MemoryConflictError):
+        asyncio.run(go())
+    assert fake.memory_json() is None
+
+
 @pytest.mark.parametrize(
     "on", ["/git/trees", "/git/commits", "/git/refs", f"/git/refs/heads/{STATE}"]
 )
@@ -406,12 +464,20 @@ def test_token_never_in_git_data_error_messages(on: str) -> None:
 # --- PR comments ----------------------------------------------------------------
 
 
-def test_list_pr_comments_drops_bots_and_apimend_replies_and_sorts() -> None:
+def test_list_pr_comments_drops_bots_and_apimend_replies_and_sorts_by_time() -> None:
     fake = FakeGitHub(page_size=1)
     fake.add_item(body=render_meta(META))
-    fake.add_comment(1, "Approach looks off", kind="review")
-    fake.add_comment(1, "Use the helper here", kind="inline", path="app.py", line=4)
-    fake.add_comment(1, "We're moving off AcmePay")
+    fake.add_comment(1, "Approach looks off", kind="review", created_at="2026-11-21T03:00:00Z")
+    fake.add_comment(
+        1,
+        "Use the helper here",
+        kind="inline",
+        path="app.py",
+        line=4,
+        created_at="2026-11-21T01:00:00Z",
+    )
+    fake.add_comment(1, "We're moving off AcmePay", created_at="2026-11-21T02:00:00Z")
+    fake.add_comment(1, "Same time, later id", created_at="2026-11-21T01:00:00Z")
     fake.add_comment(1, "CI passed", bot=True)
     fake.add_comment(1, f"{REPLY_MARKER}\nUpdated as asked")
     fake.add_comment(1, "", kind="review")
@@ -423,10 +489,16 @@ def test_list_pr_comments_drops_bots_and_apimend_replies_and_sorts() -> None:
 
     comments = asyncio.run(go())
 
-    assert [(c.id, c.kind) for c in comments] == [(1, "review"), (2, "inline"), (3, "comment")]
-    assert (comments[1].path, comments[1].line) == ("app.py", 4)
+    assert [(c.id, c.kind) for c in comments] == [
+        (2, "inline"),
+        (4, "comment"),
+        (3, "comment"),
+        (1, "review"),
+    ]
+    assert (comments[0].path, comments[0].line) == ("app.py", 4)
     assert comments[2].body == "We're moving off AcmePay"
-    assert comments[2].author != ""
+    assert comments[2].author == "alice"
+    assert comments[2].association == "COLLABORATOR"
     paths = {c.path for c in fake.calls}
     assert paths == {
         f"/repos/{fake.repo}/issues/1/comments",
@@ -434,6 +506,24 @@ def test_list_pr_comments_drops_bots_and_apimend_replies_and_sorts() -> None:
         f"/repos/{fake.repo}/pulls/1/comments",
     }
     assert len(fake.calls) > 3  # followed pagination
+
+
+def test_list_pr_comments_keeps_only_people_with_write_access() -> None:
+    fake = FakeGitHub()
+    fake.add_item(body=render_meta(META))
+    for association in ("OWNER", "MEMBER", "COLLABORATOR", "CONTRIBUTOR", "NONE"):
+        fake.add_comment(1, f"from {association}", association=association)
+    fake.add_comment(1, "drive-by inline", kind="inline", path="a.py", line=1, association="NONE")
+    fake.add_comment(1, "drive-by review", kind="review", association="CONTRIBUTOR")
+
+    async def go() -> list[ReviewComment]:
+        async with _client(fake) as gh:
+            return await gh.list_pr_comments(1)
+
+    comments = asyncio.run(go())
+
+    assert [c.body for c in comments] == ["from OWNER", "from MEMBER", "from COLLABORATOR"]
+    assert {"OWNER", "MEMBER", "COLLABORATOR"} == TRUSTED_ASSOCIATIONS
 
 
 # --- push ----------------------------------------------------------------------

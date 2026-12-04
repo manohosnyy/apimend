@@ -13,6 +13,7 @@ Nothing here merges anything.
 from __future__ import annotations
 
 import base64
+import binascii
 import json
 import os
 import re
@@ -35,6 +36,9 @@ _log = get_logger("apimend.tools.github")
 LABEL = "apimend"
 META_PREFIX = "<!-- apimend:meta "
 REPLY_MARKER = "<!-- apimend:reply -->"
+# Only people with write access to the repo teach apimend: on a public repo anyone can
+# comment on a closed PR, and those comments become learned team rules.
+TRUSTED_ASSOCIATIONS = frozenset({"OWNER", "MEMBER", "COLLABORATOR"})
 _META_RE = re.compile(r"<!-- apimend:meta (\{.*?\}) -->", re.DOTALL)
 _REPO_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
 _MAX_PAGES = 20
@@ -252,7 +256,10 @@ class GitHubClient:
 
     async def update_meta(self, number: int, body: str, meta: PRMeta) -> None:
         """Rewrite the metadata block of PR/issue `number`, whose current body is `body`;
-        the human text around the block is kept byte-for-byte."""
+        the human text around the block is kept byte-for-byte.
+
+        The issues API has no If-Match: a human edit made between reading `body` and
+        this PATCH is overwritten."""
         await self._request(
             "PATCH",
             f"/repos/{self._repo}/issues/{number}",
@@ -262,7 +269,8 @@ class GitHubClient:
 
     async def list_pr_comments(self, number: int) -> list[ReviewComment]:
         """The human comments on PR `number`: conversation comments, review bodies and
-        inline review comments, oldest id first. Bots and apimend's own replies are
+        inline review comments, oldest first (creation time, then id). Only people with
+        write access count (`TRUSTED_ASSOCIATIONS`); bots and apimend's own replies are
         left out."""
         base = f"/repos/{self._repo}"
         sources: list[tuple[Literal["comment", "review", "inline"], str]] = [
@@ -270,13 +278,14 @@ class GitHubClient:
             ("review", f"{base}/pulls/{number}/reviews?per_page=100"),
             ("inline", f"{base}/pulls/{number}/comments?per_page=100"),
         ]
-        comments: list[ReviewComment] = []
+        dated: list[tuple[str, int, ReviewComment]] = []
         for kind, url in sources:
             for raw in await self._get_all(url):
                 comment = self._comment(raw, kind)
                 if comment is not None:
-                    comments.append(comment)
-        return sorted(comments, key=lambda c: c.id)
+                    when = raw.get("submitted_at" if kind == "review" else "created_at")
+                    dated.append((str(when or ""), comment.id, comment))
+        return [comment for _, _, comment in sorted(dated, key=lambda d: (d[0], d[1]))]
 
     @staticmethod
     def _comment(
@@ -284,12 +293,19 @@ class GitHubClient:
     ) -> ReviewComment | None:
         user = cast(dict[str, Any], raw.get("user") or {})
         body = str(raw.get("body") or "")
-        if user.get("type") == "Bot" or not body.strip() or REPLY_MARKER in body:
+        association = str(raw.get("author_association") or "NONE")
+        if (
+            user.get("type") == "Bot"
+            or association not in TRUSTED_ASSOCIATIONS
+            or not body.strip()
+            or REPLY_MARKER in body
+        ):
             return None
         line = raw.get("line") if kind == "inline" else None
         return ReviewComment(
             id=int(raw["id"]),
             author=str(user.get("login") or "ghost"),
+            association=association,
             kind=kind,
             body=body,
             path=str(raw["path"]) if kind == "inline" and raw.get("path") else None,
@@ -320,10 +336,20 @@ class GitHubClient:
         )
         if response.status_code == 404:
             return None
-        data = cast(dict[str, Any], response.json())
-        if data.get("encoding") != "base64":
+        try:
+            data: object = response.json()
+        except ValueError:
+            data = None
+        if not isinstance(data, dict):
+            raise GitHubError(f"GitHub returned {path} as something other than a file")
+        file = cast(dict[str, Any], data)
+        if file.get("encoding") != "base64":
             raise GitHubError(f"GitHub returned {path} without base64 content")
-        return base64.b64decode(str(data.get("content", ""))).decode("utf-8", errors="replace")
+        try:
+            raw = base64.b64decode(str(file.get("content", "")))
+        except binascii.Error:
+            raise GitHubError(f"GitHub returned {path} with malformed base64 content") from None
+        return raw.decode("utf-8", errors="replace")
 
     async def commit_file(
         self, *, path: str, content: str, message: str, parent: str | None

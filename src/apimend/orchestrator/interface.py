@@ -12,6 +12,7 @@ from typing import Protocol, runtime_checkable
 
 from apimend.models import (
     ChangeEvent,
+    ChangeRequest,
     Delivery,
     ImpactReport,
     MigrationPlan,
@@ -48,6 +49,21 @@ class RepairingFixer(Fixer, Protocol):
 
     async def repair(
         self, plans: Sequence[MigrationPlan], feedback: RepairFeedback, state: RunState
+    ) -> Patch: ...
+
+
+@runtime_checkable
+class RevisingFixer(Fixer, Protocol):
+    """A Fixer that can revise an open PR by instruction (`apimend respond`)."""
+
+    async def revise(
+        self,
+        requests: Sequence[ChangeRequest],
+        state: RunState,
+        *,
+        base: str,
+        scope: frozenset[str],
+        feedback: RepairFeedback | None = None,
     ) -> Patch: ...
 
 

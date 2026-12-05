@@ -34,6 +34,7 @@ from apimend.models.review import (
     ReplyMeta,
     RespondEvent,
     ReviewComment,
+    RevisionResult,
 )
 from apimend.models.run import RepairRound, RunState, Stage
 from apimend.models.verification import (
@@ -88,6 +89,7 @@ __all__ = [
     "RepoMemory",
     "RespondEvent",
     "ReviewComment",
+    "RevisionResult",
     "RunState",
     "Severity",
     "SiteOutcome",

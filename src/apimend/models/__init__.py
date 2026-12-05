@@ -27,7 +27,15 @@ from apimend.models.fix import EditedBy, Patch, RepairFeedback, SiteOutcome, Sit
 from apimend.models.impact import CallSite, ImpactReport
 from apimend.models.memory import ItemRecord, LearnedRule, Outcome, PRMeta, RepoMemory, TrackedItem
 from apimend.models.plan import FixStrategy, MigrationPlan
-from apimend.models.review import ReviewComment
+from apimend.models.review import (
+    MAX_INSTRUCTION_CHARS,
+    MAX_REQUESTS,
+    ChangeRequest,
+    ReplyMeta,
+    RespondEvent,
+    ReviewComment,
+    RevisionResult,
+)
 from apimend.models.run import RepairRound, RunState, Stage
 from apimend.models.verification import (
     CheckName,
@@ -40,6 +48,8 @@ from apimend.models.verification import (
 
 __all__ = [
     "DETERMINISTIC_TRANSFORMS",
+    "MAX_INSTRUCTION_CHARS",
+    "MAX_REQUESTS",
     "WEBHOOK_CODEMODS",
     "Action",
     "AddRequiredFieldSpec",
@@ -48,6 +58,7 @@ __all__ = [
     "CallSite",
     "Category",
     "ChangeEvent",
+    "ChangeRequest",
     "CheckName",
     "CheckResult",
     "CheckStatus",
@@ -74,8 +85,11 @@ __all__ = [
     "RepairFeedback",
     "RepairRound",
     "ReplaceOperationSpec",
+    "ReplyMeta",
     "RepoMemory",
+    "RespondEvent",
     "ReviewComment",
+    "RevisionResult",
     "RunState",
     "Severity",
     "SiteOutcome",

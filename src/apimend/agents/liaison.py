@@ -19,11 +19,13 @@ from apimend.agents.base import ModelSpec, RunBudget, load_prompt, make_agent, r
 from apimend.agents.repo_tools import repo_data
 from apimend.models import (
     ChangeEvent,
+    ChangeRequest,
     Decision,
     Delivery,
     Outcome,
     PRMeta,
     ReviewComment,
+    RevisionResult,
     RunState,
     SiteOutcome,
     VerificationReport,
@@ -278,6 +280,68 @@ def _verification_section(report: VerificationReport | None) -> list[str]:
         ]
         lines.append("")
     return lines
+
+
+# --- Replies to review comments (`apimend respond`) -----------------------------------
+
+NO_FIXER_NOTE = "apimend can't revise PRs without a fixer model (`models.fixer`)."
+_MOVED = "The branch moved while apimend worked on it; nothing was pushed. Comment again to retry."
+_NO_CHANGE = "apimend made no change for this request. Nothing was pushed."
+_NOT_VERIFIED = "The revision did not pass verification. Nothing was pushed."
+_NOTHING_PUSHED = "Nothing was pushed."
+
+
+def release_mismatch_note(pr_release: str, ran_release: str) -> str:
+    """The reply when the workflow's manifest is for another release than the PR."""
+    pr, ran = _inert_refs(_cell(pr_release)), _inert_refs(_cell(ran_release))
+    return f"This PR is for release {pr}; the workflow ran with {ran}."
+
+
+def error_note(error: BaseException) -> str:
+    """A known error as reply text: its type, and its message masked like validator
+    messages in PR bodies (a tool message can quote anything)."""
+    return (
+        f"apimend could not finish this revision ({type(error).__name__}: "
+        f"{_cell(_mask_values(str(error)))}). Comment again to retry."
+    )
+
+
+def _reply_checks(report: VerificationReport | None) -> list[str]:
+    """The PR body's verification table. Critic objections are model text, which a
+    reply never carries."""
+    shown = report.model_copy(update={"objections": []}) if report is not None else None
+    return _verification_section(shown)
+
+
+def render_reply(
+    result: RevisionResult, requests: Sequence[ChangeRequest], run_id: str, cost: str | None
+) -> str:
+    """The reply to a batch of review requests: deterministic text only (no model or
+    comment text), ending with the run id and cost. The reply marker is added by
+    `GitHubClient.post_reply`."""
+    n = len(requests)
+    lines = [f"apimend revision for {n} {'request' if n == 1 else 'requests'}.", ""] if n else []
+    report = result.verification
+    notes = result.notes
+    if result.moved:
+        lines += [_MOVED, ""]
+    elif result.pushed is not None:
+        files = ", ".join(f"`{_code(f)}`" for f in result.files)
+        lines += [f"Pushed {result.pushed[:7]}: changed {files}.", "", *_reply_checks(report)]
+    elif report is not None and not report.passed:
+        lines += [_NOT_VERIFIED, "", *_reply_checks(report)]
+    elif notes:
+        lines += [*notes, "", _NOTHING_PUSHED, ""]
+        notes = []
+    else:
+        lines += [_NO_CHANGE, ""]
+    if notes:
+        lines += ["## Notes", "", *(f"- {note}" for note in notes), ""]
+    footer = f"Run `{_code(run_id)}`"
+    if cost:
+        footer += f" · LLM cost: {_cell(cost)}"
+    lines += ["---", "", footer, "", _NEVER_MERGES]
+    return "\n".join(lines) + "\n"
 
 
 class StaticLiaison:

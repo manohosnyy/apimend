@@ -38,7 +38,7 @@ def _reset_structlog() -> Iterator[None]:
     structlog.reset_defaults()
 
 
-@pytest.fixture
+@pytest.fixture(scope="session")
 def sample_python() -> Path:
     """The sample repo's own interpreter (`uv sync --directory examples/sample-repo`).
 

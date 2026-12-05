@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import os
 from collections.abc import Generator
 from contextlib import contextmanager
@@ -35,6 +36,7 @@ from apimend.orchestrator.pipeline import FixResult
 from apimend.orchestrator.pipeline import fix as run_fix
 from apimend.orchestrator.pipeline import scan as run_scan
 from apimend.orchestrator.policy import unfollowed_in
+from apimend.orchestrator.respond import RespondResult, respond_github, screen_event
 from apimend.orchestrator.stages import build_stages
 from apimend.registry.ci import check_registry, registry_manifests
 from apimend.registry.kinds import load_kinds
@@ -499,6 +501,27 @@ def _github_transport() -> httpx.AsyncBaseTransport | None:
     return None
 
 
+def _github_target(github_repo: str | None) -> GitHubTarget:
+    """The repository, token and API endpoints for GitHub mode (`run` and `respond`)."""
+    token = _github_token()
+    repo_name = github_repo or os.environ.get("GITHUB_REPOSITORY", "")
+    if not repo_name:
+        raise ConfigError("no repository: pass --github-repo or set GITHUB_REPOSITORY")
+    return GitHubTarget(
+        repo=repo_name,
+        token=token,
+        # On GitHub Enterprise Server the runner sets GITHUB_API_URL / GITHUB_SERVER_URL:
+        # the token must never go to github.com instead.
+        api_url=os.environ.get("APIMEND_GITHUB_API_URL")
+        or os.environ.get("GITHUB_API_URL")
+        or "https://api.github.com",
+        server_url=os.environ.get("APIMEND_GITHUB_SERVER_URL")
+        or os.environ.get("GITHUB_SERVER_URL")
+        or "https://github.com",
+        transport=_github_transport(),
+    )
+
+
 def _run_summary(result: RunResult) -> str:
     if result.opened:
         lines: list[str] = []
@@ -557,24 +580,8 @@ def run(
     it is never passed to the repo's tests.
     """
     with _user_errors():
-        token = _github_token()
+        target = _github_target(github_repo)
         test_env = _passed_env(pass_env)
-        repo_name = github_repo or os.environ.get("GITHUB_REPOSITORY", "")
-        if not repo_name:
-            raise ConfigError("no repository: pass --github-repo or set GITHUB_REPOSITORY")
-        target = GitHubTarget(
-            repo=repo_name,
-            token=token,
-            # On GitHub Enterprise Server the runner sets GITHUB_API_URL / GITHUB_SERVER_URL:
-            # the token must never go to github.com instead.
-            api_url=os.environ.get("APIMEND_GITHUB_API_URL")
-            or os.environ.get("GITHUB_API_URL")
-            or "https://api.github.com",
-            server_url=os.environ.get("APIMEND_GITHUB_SERVER_URL")
-            or os.environ.get("GITHUB_SERVER_URL")
-            or "https://github.com",
-            transport=_github_transport(),
-        )
         manifest_doc = load_manifest(manifest)
         from_document = _spec_document(manifest_doc, spec, "from")
         to_document = _spec_document(manifest_doc, to_spec, "to")
@@ -610,6 +617,101 @@ def run(
             typer.echo("Memory:")
             for note in result.notes:
                 typer.echo(f"- {sanitize(note, _NOTE_CHARS)}")
+        if result.budget is not None:
+            typer.echo(_cost_line(result.budget))
+
+
+def _read_event(given: Path | None) -> dict[str, Any]:
+    """The GitHub Actions event payload: `--event`, else $GITHUB_EVENT_PATH."""
+    path = given or (
+        Path(os.environ["GITHUB_EVENT_PATH"]) if os.environ.get("GITHUB_EVENT_PATH") else None
+    )
+    if path is None:
+        raise ConfigError("no event: pass --event or set GITHUB_EVENT_PATH")
+    try:
+        data: object = json.loads(path.read_text(encoding="utf-8"))
+    except OSError as exc:
+        raise ConfigError(f"cannot read event file {path}: {exc.strerror}") from exc
+    except ValueError as exc:
+        raise ConfigError(f"event file {path} is not valid JSON") from exc
+    if not isinstance(data, dict):
+        raise ConfigError(f"event file {path} is not a JSON object")
+    return {str(k): v for k, v in data.items()}  # pyright: ignore[reportUnknownVariableType, reportUnknownArgumentType]
+
+
+@app.command()
+def respond(
+    repo: RepoArg,
+    manifest: ManifestOpt,
+    spec: SpecOpt = None,
+    to_spec: ToSpecOpt = None,
+    config: Annotated[
+        Path | None,
+        typer.Option(help="Config file (default: <repo>/.apimend.yml if present)."),
+    ] = None,
+    github_repo: Annotated[
+        str | None,
+        typer.Option(
+            "--github-repo",
+            metavar="OWNER/NAME",
+            help="Repository the PR is in (default: $GITHUB_REPOSITORY).",
+        ),
+    ] = None,
+    python: Annotated[
+        Path | None,
+        typer.Option(help="Interpreter for the repo's tests (default: <repo>/.venv)."),
+    ] = None,
+    pass_env: Annotated[
+        list[str] | None,
+        typer.Option(
+            "--pass-env",
+            metavar="NAME",
+            help="Pass this environment variable to the repo's tests (repeatable).",
+        ),
+    ] = None,
+    event: Annotated[
+        Path | None,
+        typer.Option(
+            "--event",
+            help="GitHub event payload (JSON) of the comment or review "
+            "(default: $GITHUB_EVENT_PATH).",
+        ),
+    ] = None,
+) -> None:
+    """Answer a collaborator's comment on an apimend PR: one verified revision, one reply.
+
+    Exits 0 when the event was ignored, had nothing to answer, or was answered; exits 1
+    on an error before a reply could be posted. The token is read as for `run`.
+    """
+    with _user_errors():
+        target = _github_target(github_repo)
+        test_env = _passed_env(pass_env)
+        payload = _read_event(event)
+        # Most comments are ignored: decide that before any manifest or spec fetch, so an
+        # ignored event costs no network and can't fail on it.
+        screened = screen_event(payload)
+        if isinstance(screened, RespondResult):
+            typer.echo(f"{screened.action}: {sanitize(screened.reason, _NOTE_CHARS)}")
+            return
+        manifest_doc = load_manifest(manifest)
+        from_document = _spec_document(manifest_doc, spec, "from")
+        to_document = _spec_document(manifest_doc, to_spec, "to")
+        result = asyncio.run(
+            respond_github(
+                repo,
+                manifest_doc,
+                SpecIndex.from_document(from_document),
+                to_document,
+                event=payload,
+                config=find_config(repo, config),
+                target=target,
+                python=python,
+                test_env=test_env,
+                from_document=from_document,
+                use_llm=True,
+            )
+        )
+        typer.echo(f"{result.action}: {sanitize(result.reason, _NOTE_CHARS)}")
         if result.budget is not None:
             typer.echo(_cost_line(result.budget))
 

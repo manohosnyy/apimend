@@ -557,7 +557,9 @@ class CriticVerifier:
         }
         if patch.llm_edits:
             # Edits the model didn't claim are reviewed too, against every change it had.
-            llm_changes |= {o.change_id for o in patch.outcomes if o.by == "llm"}
+            claimed = {o.change_id for o in patch.outcomes if o.by == "llm"}
+            # A revision edits by instruction, not by site: no outcomes, so every change.
+            llm_changes |= claimed or {e.change_id for e in state.events}
         if not llm_changes:
             return report
         objections: list[CriticObjection] = []

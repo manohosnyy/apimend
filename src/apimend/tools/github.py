@@ -18,6 +18,7 @@ import json
 import os
 import re
 import tempfile
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 from types import TracebackType
 from typing import Any, Literal, Self, cast
@@ -26,25 +27,63 @@ from urllib.parse import quote
 import httpx
 from pydantic import BaseModel, ConfigDict, ValidationError
 
-from apimend.errors import ConfigError, GitHubContentError, GitHubError, MemoryConflictError
+from apimend.errors import (
+    BranchMovedError,
+    ConfigError,
+    GitHubContentError,
+    GitHubError,
+    MemoryConflictError,
+)
 from apimend.log import get_logger
-from apimend.models import PRMeta, ReviewComment, TrackedItem
+from apimend.models import PRMeta, ReplyMeta, RespondEvent, ReviewComment, TrackedItem
 from apimend.tools import sandbox
 
 _log = get_logger("apimend.tools.github")
 
 LABEL = "apimend"
 META_PREFIX = "<!-- apimend:meta "
-REPLY_MARKER = "<!-- apimend:reply -->"
-# Only people with write access to the repo teach apimend: on a public repo anyone can
-# comment on a closed PR, and those comments become learned team rules.
+REPLY_PREFIX = "<!-- apimend:reply"
+REPLY_MARKER = f"{REPLY_PREFIX} -->"
+# A reply answers at most this many comment ids, so its marker always parses back whole.
+MAX_REPLY_ANSWERED = 100
+_MAX_REPLY_RUN_ID = 64
+_MAX_REPLY_JSON = 4096
+# An apimend PR's meta block lists every change id it delivers: room for a few hundred.
+_MAX_META_JSON = 60_000
+# A cheap pre-filter on a comment's author: on a public repo anyone can comment. These
+# associations do not imply write access (a MEMBER or COLLABORATOR can be read-only);
+# `GitHubClient.has_write_access` is the real check wherever a comment starts work.
 TRUSTED_ASSOCIATIONS = frozenset({"OWNER", "MEMBER", "COLLABORATOR"})
+# `permission` in the collaborator-permission answer: GitHub reports maintain as write,
+# triage as read, and a custom role as its base role.
+_WRITE_PERMISSIONS = frozenset({"admin", "write"})
 _META_RE = re.compile(r"<!-- apimend:meta (\{.*?\}) -->", re.DOTALL)
+_REPLY_RE = re.compile(r"<!-- apimend:reply(?: (\{[^<>]*\}))? -->")
 _REPO_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
 _MAX_PAGES = 20
 _MAX_MESSAGE = 200
 _TIMEOUT = 30.0
-_PUSH_TIMEOUT = 120.0
+# Staging transfers (copy in, authenticated fetch or push, copy back) can carry a
+# repository's full history.
+TRANSFER_TIMEOUT = 600.0
+
+
+class PullInfo(BaseModel):
+    """The parts of a pull request `respond` needs. `head_repo` is "" when the head
+    fork was deleted."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    number: int
+    state: str
+    head_ref: str
+    head_sha: str
+    head_repo: str
+    base_ref: str
+    base_repo: str
+    labels: list[str]
+    body: str
+    author: str
 
 
 class CreatedItem(BaseModel):
@@ -65,12 +104,77 @@ def render_meta(meta: PRMeta) -> str:
 def parse_meta(body: str | None) -> PRMeta | None:
     """The last metadata block in `body`, or None if there is none or it is invalid."""
     for raw in reversed(_META_RE.findall(body or "")):
+        if len(raw) > _MAX_META_JSON:
+            return None
         try:
             data = json.loads(raw)
             return PRMeta.model_validate(data)
-        except (ValueError, ValidationError):
+        except (ValueError, ValidationError, RecursionError):
             return None
     return None
+
+
+def render_reply_meta(meta: ReplyMeta) -> str:
+    """The marker on the last line of every apimend reply, escaped like the meta block.
+    Refuses a marker `parse_reply_meta` would not read back whole."""
+    if len(meta.answered) > MAX_REPLY_ANSWERED or len(meta.run_id) > _MAX_REPLY_RUN_ID:
+        raise ValueError("reply marker exceeds the size parse_reply_meta reads back")
+    payload = json.dumps(meta.model_dump(mode="json"), separators=(",", ":"))
+    payload = payload.replace("<", "\\u003c").replace(">", "\\u003e").replace("&", "\\u0026")
+    return f"{REPLY_PREFIX} {payload} -->"
+
+
+def parse_reply_meta(body: str) -> ReplyMeta | None:
+    """The last reply marker in `body`. A bare marker is `ReplyMeta("", [])`. Comment text
+    is untrusted: invalid JSON or schema gives None, `answered` is cut to 100 ids and
+    `run_id` to 64 chars. Never raises."""
+    found = _REPLY_RE.findall(body)
+    if not found:
+        return None
+    raw = found[-1]
+    if not raw:
+        return ReplyMeta(run_id="", answered=[])
+    if len(raw) > _MAX_REPLY_JSON:
+        return None
+    try:
+        meta = ReplyMeta.model_validate(json.loads(raw))
+    except (ValueError, ValidationError, RecursionError):
+        return None
+    return ReplyMeta(
+        run_id=meta.run_id[:_MAX_REPLY_RUN_ID], answered=meta.answered[:MAX_REPLY_ANSWERED]
+    )
+
+
+def _mapping(value: Any) -> Mapping[str, Any]:
+    return cast(Mapping[str, Any], value) if isinstance(value, Mapping) else {}
+
+
+def parse_event(payload: Mapping[str, Any]) -> RespondEvent | None:
+    """The comment that triggered a run, from a GitHub Actions event payload: an
+    `issue_comment` on a PR or a `pull_request_review`. Anything else gives None."""
+    issue = _mapping(payload.get("issue"))
+    review = _mapping(payload.get("review"))
+    action = payload.get("action")
+    if issue and payload.get("comment") is not None:
+        if action != "created" or not issue.get("pull_request"):
+            return None
+        number, comment = issue.get("number"), _mapping(payload["comment"])
+    elif review and action == "submitted":
+        number, comment = _mapping(payload.get("pull_request")).get("number"), review
+    else:
+        return None
+    user = _mapping(comment.get("user"))
+    comment_id = comment.get("id")
+    if not isinstance(number, int) or not isinstance(comment_id, int) or not user:
+        return None
+    return RespondEvent(
+        pr=number,
+        author=str(user.get("login") or ""),
+        association=str(comment.get("author_association") or "NONE"),
+        user_type=str(user.get("type") or ""),
+        body=str(comment.get("body") or ""),
+        comment_id=comment_id,
+    )
 
 
 def replace_meta(body: str, meta: PRMeta) -> str:
@@ -101,6 +205,18 @@ def _scrub(text: str, *secrets: str) -> str:
     return text
 
 
+def scrub_token(text: str, token: str) -> str:
+    """`text` without `token`, raw or in the basic-auth form git sends, for messages
+    that are logged."""
+    if not token:
+        return text
+    return _scrub(text, token, _basic_auth(token))
+
+
+def _basic_auth(token: str) -> str:
+    return base64.b64encode(f"x-access-token:{token}".encode()).decode()
+
+
 class GitHubClient:
     """REST client for one repository. Use as `async with GitHubClient(...) as gh:`."""
 
@@ -127,6 +243,7 @@ class GitHubClient:
             transport=transport,
             follow_redirects=False,
         )
+        self._write_access: dict[str, bool] = {}
 
     async def __aenter__(self) -> Self:
         return self
@@ -267,25 +384,107 @@ class GitHubClient:
         )
         _log.info("github.meta_updated", number=number)
 
-    async def list_pr_comments(self, number: int) -> list[ReviewComment]:
-        """The human comments on PR `number`: conversation comments, review bodies and
-        inline review comments, oldest first (creation time, then id). Only people with
-        write access count (`TRUSTED_ASSOCIATIONS`); bots and apimend's own replies are
-        left out."""
+    async def _fetch_comments(
+        self, number: int
+    ) -> list[tuple[Literal["comment", "review", "inline"], dict[str, Any]]]:
+        """Every raw conversation comment, review and inline comment on PR `number`,
+        oldest first (creation time, then id)."""
         base = f"/repos/{self._repo}"
         sources: list[tuple[Literal["comment", "review", "inline"], str]] = [
             ("comment", f"{base}/issues/{number}/comments?per_page=100"),
             ("review", f"{base}/pulls/{number}/reviews?per_page=100"),
             ("inline", f"{base}/pulls/{number}/comments?per_page=100"),
         ]
-        dated: list[tuple[str, int, ReviewComment]] = []
+        dated: list[tuple[str, int, Literal["comment", "review", "inline"], dict[str, Any]]] = []
         for kind, url in sources:
             for raw in await self._get_all(url):
-                comment = self._comment(raw, kind)
-                if comment is not None:
-                    when = raw.get("submitted_at" if kind == "review" else "created_at")
-                    dated.append((str(when or ""), comment.id, comment))
-        return [comment for _, _, comment in sorted(dated, key=lambda d: (d[0], d[1]))]
+                when = raw.get("submitted_at" if kind == "review" else "created_at")
+                dated.append((str(when or ""), int(raw["id"]), kind, raw))
+        dated.sort(key=lambda d: (d[0], d[1]))
+        return [(kind, raw) for _, _, kind, raw in dated]
+
+    async def list_pr_comments(self, number: int) -> list[ReviewComment]:
+        """The human comments on PR `number`: conversation comments, review bodies and
+        inline review comments, oldest first (creation time, then id). Only trusted
+        associations count (`TRUSTED_ASSOCIATIONS`, not proof of write access); bots and
+        apimend's own replies are left out."""
+        found = (self._comment(raw, kind) for kind, raw in await self._fetch_comments(number))
+        return [comment for comment in found if comment is not None]
+
+    async def unanswered_comments(self, number: int, *, replier: str) -> list[ReviewComment]:
+        """The trusted human comments on PR `number` that no apimend reply answers, oldest
+        first. A reply is a comment with the reply marker whose author is `replier` (the
+        PR's author); its `answered` ids join the answered set. A marker in anyone else's
+        comment answers nothing, and that comment is excluded itself."""
+        fetched = await self._fetch_comments(number)
+        answered: set[int] = set()
+        for _, raw in fetched:
+            login = _mapping(raw.get("user")).get("login")
+            body = str(raw.get("body") or "")
+            if replier and login == replier and REPLY_PREFIX in body:
+                meta = parse_reply_meta(body)
+                if meta is not None:
+                    answered.update(meta.answered)
+        found = (self._comment(raw, kind) for kind, raw in fetched)
+        return [c for c in found if c is not None and c.id not in answered]
+
+    async def get_pull(self, number: int) -> PullInfo:
+        """Head, base, labels and author of pull request `number`."""
+        response = await self._request("GET", f"/repos/{self._repo}/pulls/{number}")
+        raw = _mapping(response.json())
+        head, base = _mapping(raw.get("head")), _mapping(raw.get("base"))
+        return PullInfo(
+            number=int(raw["number"]),
+            state=str(raw.get("state") or ""),
+            head_ref=str(head.get("ref") or ""),
+            head_sha=str(head.get("sha") or ""),
+            head_repo=str(_mapping(head.get("repo")).get("full_name") or ""),
+            base_ref=str(base.get("ref") or ""),
+            base_repo=str(_mapping(base.get("repo")).get("full_name") or ""),
+            labels=[
+                str(_mapping(label).get("name") or "")
+                for label in cast(list[Any], raw.get("labels") or [])
+            ],
+            body=str(raw.get("body") or ""),
+            author=str(_mapping(raw.get("user")).get("login") or ""),
+        )
+
+    async def has_write_access(self, login: str) -> bool:
+        """Whether `login` has write, maintain or admin access to the repository (the
+        `permission` field of `GET /collaborators/{login}/permission`). Fails closed: an
+        empty login, `ghost`, any GitHub error (a token without metadata read gets 403 or
+        404) or a malformed answer is False, with a warning. Asked once per login."""
+        if login not in self._write_access:
+            self._write_access[login] = await self._read_write_access(login)
+        return self._write_access[login]
+
+    async def _read_write_access(self, login: str) -> bool:
+        if not login or login == "ghost":
+            _log.warning("github.permission_unknown", login=login, reason="no usable login")
+            return False
+        try:
+            response = await self._request(
+                "GET", f"/repos/{self._repo}/collaborators/{quote(login, safe='')}/permission"
+            )
+            permission = _mapping(response.json()).get("permission")
+        except (GitHubError, ValueError) as exc:
+            # GitHubError messages are already scrubbed of the token.
+            message = str(exc) if isinstance(exc, GitHubError) else "invalid JSON"
+            _log.warning("github.permission_unknown", login=login, reason=message)
+            return False
+        if not isinstance(permission, str):
+            _log.warning("github.permission_unknown", login=login, reason="malformed answer")
+            return False
+        return permission in _WRITE_PERMISSIONS
+
+    async def post_reply(self, number: int, body: str, meta: ReplyMeta) -> int:
+        """Comment on PR `number`; the reply marker is the last line. Returns the id."""
+        response = await self._request(
+            "POST",
+            f"/repos/{self._repo}/issues/{number}/comments",
+            json_body={"body": f"{body.rstrip()}\n\n{render_reply_meta(meta)}"},
+        )
+        return int(_mapping(response.json())["id"])
 
     @staticmethod
     def _comment(
@@ -298,7 +497,7 @@ class GitHubClient:
             user.get("type") == "Bot"
             or association not in TRUSTED_ASSOCIATIONS
             or not body.strip()
-            or REPLY_MARKER in body
+            or REPLY_PREFIX in body
         ):
             return None
         line = raw.get("line") if kind == "inline" else None
@@ -310,6 +509,7 @@ class GitHubClient:
             body=body,
             path=str(raw["path"]) if kind == "inline" and raw.get("path") else None,
             line=int(line) if line is not None else None,
+            created_at=str(raw.get("submitted_at" if kind == "review" else "created_at") or ""),
         )
 
     # --- Git Data API: the repo-memory branch -----------------------------------
@@ -410,10 +610,21 @@ class GitHubClient:
 _ISOLATED_GIT = ("-c", "core.hooksPath=/dev/null")
 _ISOLATED_ENV = {"GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"}
 _REJECTED = ("stale info", "already exists", "rejected", "fetch first")
+# A lease push refused because the branch is not where apimend read it. Narrower than
+# `_REJECTED`: a "remote rejected" (protected branch, hook) is not a moved branch.
+_MOVED = ("(stale info)", "(fetch first)", "(non-fast-forward)")
+# git's messages are matched below, so they must not be translated.
+_C_LOCALE = {"LC_ALL": "C"}
+_FETCH_NS = "refs/apimend/fetch/"
+_MISSING_REF_RE = re.compile(r"couldn't find remote ref (\S+)")
+_SHA1_HEX_RE = re.compile(r"[0-9a-f]{40}")
+# Deliberately narrower than git's ref-name rules: plain names only, so a branch can
+# never be read as an option (`-x`), a refspec (`+a`, `a:b`) or a revision (`a~1`, `@{-1}`).
+_BRANCH_PART_RE = re.compile(r"[A-Za-z0-9_+-][A-Za-z0-9._+-]*")
 
 
 def _token_env(server: str, token: str) -> tuple[dict[str, str], str]:
-    encoded = base64.b64encode(f"x-access-token:{token}".encode()).decode()
+    encoded = _basic_auth(token)
     key = f"http.{server}/.extraheader"
     env = {
         **_ISOLATED_ENV,
@@ -425,6 +636,54 @@ def _token_env(server: str, token: str) -> tuple[dict[str, str], str]:
         "GIT_CONFIG_VALUE_1": f"AUTHORIZATION: basic {encoded}",
     }
     return env, encoded
+
+
+async def _init_staging(tmp: Path, *, accept_shallow: bool = False) -> Path:
+    """A fresh bare repo in `tmp` for the token-bearing git to run in.
+
+    No template (`--template=`) and no global or system config: the repo's tests share
+    HOME and could plant an `init.templateDir` whose `config` (a proxy, `sslVerify`)
+    would otherwise be copied in and honoured by the authenticated command."""
+    staging = tmp / "staging.git"
+    await sandbox.run_git(
+        [*_ISOLATED_GIT, "init", "--quiet", "--bare", "--template=", str(staging)],
+        cwd=tmp,
+        env=_ISOLATED_ENV,
+    )
+    if accept_shallow:
+        # actions/checkout clones with depth 1: let the staging repo take a shallow
+        # history. GitHub already has the commits below the shallow boundary.
+        await sandbox.run_git(
+            [*_ISOLATED_GIT, "config", "receive.shallowUpdate", "true"],
+            cwd=staging,
+            env=_ISOLATED_ENV,
+        )
+    return staging
+
+
+def _quote_config(value: str) -> str:
+    escaped = value.replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\\n")
+    return f'"{escaped}"'
+
+
+def _copy_env(tmp: Path, git_root: Path) -> dict[str, str]:
+    """Environment for the token-free git that copies commits between the checkout and
+    the staging repo (pushes into it, or fetches back out of it).
+
+    Over local transport git strips `-c` options before spawning the staging side
+    (receive-pack), so `core.hooksPath=/dev/null` does not reach it; with the user's
+    global config, a global hooksPath hook would run in staging and could plant a proxy
+    in its config for the token-bearing command. `GIT_CONFIG_GLOBAL` is inherited, so it
+    points at a file in `tmp` (deleted with the staging repo) that holds only the
+    checkout's `safe.directory` (CI sets that globally for container checkouts)."""
+    config = tmp / "copy.gitconfig"
+    config.write_text(f"[safe]\n\tdirectory = {_quote_config(str(git_root.resolve()))}\n")
+    return {
+        **_ISOLATED_ENV,
+        "GIT_CONFIG_GLOBAL": str(config),
+        "GIT_TERMINAL_PROMPT": "0",
+        **_C_LOCALE,
+    }
 
 
 async def push_branch(
@@ -451,18 +710,12 @@ async def push_branch(
     server = server_url.rstrip("/")
     ref = f"refs/heads/{branch}"
     with tempfile.TemporaryDirectory(prefix="apimend-push-") as tmp:
-        staging = Path(tmp) / "staging.git"
-        await sandbox.run_git(
-            [*_ISOLATED_GIT, "init", "--quiet", "--bare", str(staging)], cwd=Path(tmp)
-        )
-        # actions/checkout clones with depth 1: let the staging repo take a shallow history.
-        # GitHub already has the commits below the shallow boundary.
-        await sandbox.run_git(
-            [*_ISOLATED_GIT, "config", "receive.shallowUpdate", "true"], cwd=staging
-        )
+        staging = await _init_staging(Path(tmp), accept_shallow=True)
         await sandbox.run_git(
             [*_ISOLATED_GIT, "push", "--quiet", "--no-verify", str(staging), f"{ref}:{ref}"],
             cwd=git_root,
+            timeout=TRANSFER_TIMEOUT,
+            env=_copy_env(Path(tmp), git_root),
         )
         env, encoded = _token_env(server, token)
         result = await sandbox.run_command(
@@ -476,7 +729,7 @@ async def push_branch(
                 f"{ref}:{ref}",
             ],
             cwd=staging,
-            timeout=_PUSH_TIMEOUT,
+            timeout=TRANSFER_TIMEOUT,
             env=env,
         )
     if result.returncode != 0:
@@ -499,10 +752,7 @@ async def delete_branch(
     server = server_url.rstrip("/")
     ref = f"refs/heads/{branch}"
     with tempfile.TemporaryDirectory(prefix="apimend-push-") as tmp:
-        staging = Path(tmp) / "staging.git"
-        await sandbox.run_git(
-            [*_ISOLATED_GIT, "init", "--quiet", "--bare", str(staging)], cwd=Path(tmp)
-        )
+        staging = await _init_staging(Path(tmp))
         env, encoded = _token_env(server, token)
         result = await sandbox.run_command(
             [
@@ -515,10 +765,168 @@ async def delete_branch(
                 f":{ref}",
             ],
             cwd=staging,
-            timeout=_PUSH_TIMEOUT,
+            timeout=TRANSFER_TIMEOUT,
             env=env,
         )
     if result.returncode != 0:
         detail = _scrub(result.stderr.strip(), token, encoded)[-_MAX_MESSAGE * 2 :]
         raise GitHubError(f"could not delete {branch} after a failed pull request: {detail}")
     _log.info("github.branch_deleted", branch=branch)
+
+
+def _check_remote_branch(branch: str) -> str:
+    parts = branch.split("/")
+    if (
+        branch.startswith(("-", "+"))
+        or ".." in branch
+        or not all(_BRANCH_PART_RE.fullmatch(p) and not p.endswith((".", ".lock")) for p in parts)
+    ):
+        raise GitHubError(f"invalid branch name: {branch!r}")
+    return branch
+
+
+def _check_sha(sha: str) -> str:
+    if not _SHA1_HEX_RE.fullmatch(sha):
+        raise GitHubError(f"invalid commit sha: {sha!r}")
+    return sha
+
+
+async def fetch_refs(
+    git_root: Path,
+    *,
+    repo: str,
+    refs: Sequence[str],
+    token: str,
+    server_url: str = "https://github.com",
+) -> dict[str, str]:
+    """Fetch branches `refs` of `repo` into `git_root` as `refs/apimend/fetch/<branch>`;
+    return branch name → commit sha.
+
+    Like `push_branch`, the authenticated fetch runs only in a fresh staging bare repo
+    with the token in git's environment config; the commits then go from staging into
+    `git_root` without a token, with no hooks, no global or system config and no tags.
+    A branch missing on GitHub raises `GitHubError("branch <b> not found on <repo>")`.
+    """
+    check_repo_name(repo)
+    branches = list(dict.fromkeys(_check_remote_branch(b) for b in refs))
+    if not branches:
+        return {}
+    server = server_url.rstrip("/")
+    names = ", ".join(branches)
+    with tempfile.TemporaryDirectory(prefix="apimend-fetch-") as tmp:
+        staging = await _init_staging(Path(tmp))
+        env, encoded = _token_env(server, token)
+        result = await sandbox.run_command(
+            [
+                "git",
+                *_ISOLATED_GIT,
+                "fetch",
+                "--quiet",
+                "--no-tags",
+                f"{server}/{repo}.git",
+                *(f"+refs/heads/{b}:{_FETCH_NS}{b}" for b in branches),
+            ],
+            cwd=staging,
+            timeout=TRANSFER_TIMEOUT,
+            env={**env, **_C_LOCALE},
+        )
+        if result.returncode != 0:
+            detail = _scrub(result.stderr.strip(), token, encoded)[-_MAX_MESSAGE * 2 :]
+            missing = _MISSING_REF_RE.search(detail)
+            for b in branches:
+                if missing and missing.group(1) == f"refs/heads/{b}":
+                    raise GitHubError(f"branch {b} not found on {repo}")
+            raise GitHubError(f"fetch of {names} failed: {detail}")
+        local = await sandbox.run_command(
+            [
+                "git",
+                *_ISOLATED_GIT,
+                "fetch",
+                "--quiet",
+                "--no-tags",
+                "--no-write-fetch-head",
+                str(staging),
+                *(f"+{_FETCH_NS}{b}:{_FETCH_NS}{b}" for b in branches),
+            ],
+            cwd=git_root,
+            timeout=TRANSFER_TIMEOUT,
+            env=_copy_env(Path(tmp), git_root),
+        )
+        if local.returncode != 0:
+            detail = _scrub(local.stderr.strip(), token, encoded)[-_MAX_MESSAGE * 2 :]
+            raise GitHubError(f"fetch of {names} into the checkout failed: {detail}")
+    shas: dict[str, str] = {}
+    for b in branches:
+        out = await sandbox.run_git(
+            ["rev-parse", "--verify", f"{_FETCH_NS}{b}^{{commit}}"], cwd=git_root
+        )
+        shas[b] = out.strip()
+    _log.info("github.refs_fetched", branches=len(branches))
+    return shas
+
+
+async def push_commit(
+    git_root: Path,
+    *,
+    repo: str,
+    branch: str,
+    sha: str,
+    expected_sha: str,
+    token: str,
+    server_url: str = "https://github.com",
+) -> None:
+    """Move `branch` on GitHub from `expected_sha` to the local commit `sha`, a
+    fast-forward only.
+
+    The commit goes through a staging bare repo as in `push_branch`, so the token never
+    reaches `git_root`. `--force-with-lease=refs/heads/<branch>:<expected_sha>` makes
+    GitHub refuse the push if anyone moved the branch since apimend read it: that raises
+    `BranchMovedError`. A `sha` that does not descend from `expected_sha` is refused
+    before anything is pushed, so the lease can never turn into a force-push.
+    """
+    check_repo_name(repo)
+    _check_remote_branch(branch)
+    _check_sha(sha)
+    _check_sha(expected_sha)
+    ancestor = await sandbox.run_command(
+        ["git", "merge-base", "--is-ancestor", expected_sha, sha], cwd=git_root
+    )
+    if ancestor.returncode == 1:
+        raise GitHubError(
+            f"push of {branch} refused: {sha[:12]} is not a fast-forward of {expected_sha[:12]}"
+        )
+    if ancestor.returncode != 0:
+        detail = ancestor.stderr.strip()[-_MAX_MESSAGE * 2 :]
+        raise GitHubError(f"push of {branch} failed: {detail}")
+    server = server_url.rstrip("/")
+    ref = f"refs/heads/{branch}"
+    with tempfile.TemporaryDirectory(prefix="apimend-push-") as tmp:
+        staging = await _init_staging(Path(tmp), accept_shallow=True)
+        await sandbox.run_git(
+            [*_ISOLATED_GIT, "push", "--quiet", "--no-verify", str(staging), f"{sha}:{ref}"],
+            cwd=git_root,
+            timeout=TRANSFER_TIMEOUT,
+            env=_copy_env(Path(tmp), git_root),
+        )
+        env, encoded = _token_env(server, token)
+        result = await sandbox.run_command(
+            [
+                "git",
+                *_ISOLATED_GIT,
+                "push",
+                "--no-verify",
+                f"--force-with-lease={ref}:{expected_sha}",
+                f"{server}/{repo}.git",
+                f"{sha}:{ref}",
+            ],
+            cwd=staging,
+            timeout=TRANSFER_TIMEOUT,
+            env={**env, **_C_LOCALE},
+        )
+    if result.returncode != 0:
+        detail = _scrub(result.stderr.strip(), token, encoded)[-_MAX_MESSAGE * 2 :]
+        if any(marker in detail for marker in _MOVED):
+            _log.info("github.commit_push_lease_lost", branch=branch)
+            raise BranchMovedError("the branch moved; comment again")
+        raise GitHubError(f"push of {branch} failed: {detail}")
+    _log.info("github.commit_pushed", branch=branch)

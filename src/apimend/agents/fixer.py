@@ -31,6 +31,7 @@ from apimend.models import (
     BumpVersionSpec,
     CallSite,
     ChangeEvent,
+    ChangeRequest,
     LearnedRule,
     MigrationPlan,
     Patch,
@@ -239,6 +240,7 @@ class StaticFixer:
 
 NOTE_CHARS = 200
 MAX_DIFF_CHARS = 20_000
+MAX_INSTRUCTION_CHARS = 1000
 MAX_FEEDBACK_LINES = 30
 FEEDBACK_LINE_CHARS = 300
 
@@ -262,10 +264,18 @@ class FixerReport(BaseModel):
     sites: list[FixedSite] = Field(default_factory=list[FixedSite])
 
 
+class RevisionReport(BaseModel):
+    """Never shown to users: the edits are the answer."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    done: bool = Field(description="True when you made the requested changes")
+
+
 @dataclass(frozen=True)
 class FixerDeps:
     workspace: Workspace
-    editable: frozenset[str]  # the plan's site files; tests are editable too
+    editable: frozenset[str]  # the plan's site files (or a revision's scope); tests too
 
     @property
     def files(self) -> RepoFiles:
@@ -308,6 +318,48 @@ def _lines(items: Sequence[str]) -> str:
     return "\n".join(shown) or "- none"
 
 
+def _rules_block(conventions: Conventions, learned: Sequence[LearnedRule]) -> list[str]:
+    """Opens `<repo-data>` with the team rules and, when there are any, learned rules."""
+    convention_lines = [
+        f"HTTP client: {conventions.http_client or 'not set'}",
+        f"Test style: {conventions.test_style or 'not set'}",
+        *(f"Note: {n}" for n in conventions.notes),
+    ]
+    lines = [
+        "",
+        "<repo-data>",
+        "Team rules (from .apimend.yml; these always win):",
+        repo_data("\n".join(convention_lines)),
+    ]
+    if learned:
+        lines += [
+            "",
+            "Learned from past reviews (follow unless a team rule says otherwise):",
+            repo_data("\n".join(f"- {r.text} (PR #{r.pr})" for r in learned)),
+        ]
+    return lines
+
+
+def _feedback_block(feedback: RepairFeedback) -> list[str]:
+    return [
+        "",
+        f"Repair round {feedback.round}: your last edit did not pass verification.",
+        f"Failed checks: {', '.join(feedback.failed_checks) or 'none'}",
+        "Contract violations:",
+        _lines(feedback.contract_violations),
+        "Reviewer objections:",
+        _lines(feedback.objections),
+    ]
+
+
+def _test_failures_block(feedback: RepairFeedback) -> list[str]:
+    return ["", "Test failures:", repo_data(_lines(feedback.test_output))]
+
+
+def _cut_diff(diff: str) -> str:
+    return diff if len(diff) <= MAX_DIFF_CHARS else diff[:MAX_DIFF_CHARS] + "\n... (cut)"
+
+
 def build_fixer_prompt(
     event: ChangeEvent | None,
     plan: MigrationPlan,
@@ -337,42 +389,54 @@ def build_fixer_prompt(
         excerpt or "not available",
     ]
     if feedback is not None:
-        lines += [
-            "",
-            f"Repair round {feedback.round}: your last edit did not pass verification.",
-            f"Failed checks: {', '.join(feedback.failed_checks) or 'none'}",
-            "Contract violations:",
-            _lines(feedback.contract_violations),
-            "Reviewer objections:",
-            _lines(feedback.objections),
-        ]
-    convention_lines = [
-        f"HTTP client: {conventions.http_client or 'not set'}",
-        f"Test style: {conventions.test_style or 'not set'}",
-        *(f"Note: {n}" for n in conventions.notes),
-    ]
-    lines += [
-        "",
-        "<repo-data>",
-        "Team rules (from .apimend.yml; these always win):",
-        repo_data("\n".join(convention_lines)),
-    ]
-    if learned:
-        lines += [
-            "",
-            "Learned from past reviews (follow unless a team rule says otherwise):",
-            repo_data("\n".join(f"- {r.text} (PR #{r.pr})" for r in learned)),
-        ]
+        lines += _feedback_block(feedback)
+    lines += _rules_block(conventions, learned)
     if feedback is not None:
-        lines += ["", "Test failures:", repo_data(_lines(feedback.test_output))]
+        lines += _test_failures_block(feedback)
     if diff:
-        cut = diff if len(diff) <= MAX_DIFF_CHARS else diff[:MAX_DIFF_CHARS] + "\n... (cut)"
-        lines += ["", "Current diff of these files:", repo_data(cut)]
+        lines += ["", "Current diff of these files:", repo_data(_cut_diff(diff))]
     lines += [
         "</repo-data>",
         "",
         "Fix every listed site with edit_file, then report each one.",
     ]
+    return "\n".join(lines)
+
+
+def build_revision_prompt(
+    requests: Sequence[ChangeRequest],
+    events: Sequence[ChangeEvent],
+    pr_diff: str,
+    conventions: Conventions,
+    learned: Sequence[LearnedRule],
+    feedback: RepairFeedback | None,
+) -> str:
+    """The collaborators' requests come first, outside `<repo-data>`: a trusted
+    collaborator's instruction is the task. Everything from the repository is inside."""
+    lines = ["Requested changes to this pull request:"]
+    for n, request in enumerate(requests, 1):
+        path = sanitize(request.path, MAX_INSTRUCTION_CHARS) if request.path else ""
+        where = (
+            f" ({path}:{request.line})" if path and request.line else (f" ({path})" if path else "")
+        )
+        text = sanitize(request.instruction, MAX_INSTRUCTION_CHARS) or (
+            "re-run the fix for these changes"
+        )
+        lines.append(f"{n}.{where} {text}")
+    lines += ["", "The changes this pull request makes:"]
+    for event in events:
+        lines += [
+            f"- {event.change_id}: {event.operation} {event.summary}",
+            *(f"  transform: {t.model_dump_json()}" for t in event.transforms),
+        ]
+    if feedback is not None:
+        lines += _feedback_block(feedback)
+    lines += _rules_block(conventions, learned)
+    if feedback is not None:
+        lines += _test_failures_block(feedback)
+    if pr_diff:
+        lines += ["", "The pull request's diff so far:", repo_data(_cut_diff(pr_diff))]
+    lines += ["</repo-data>", "", "Make the requested changes with edit_file, then report done."]
     return "\n".join(lines)
 
 
@@ -422,6 +486,14 @@ class LLMFixer:
             instructions=load_prompt("fixer"),
             tools=_TOOLS,
         )
+        self._reviser = make_agent(
+            role="fixer",
+            model=model,
+            output_type=RevisionReport,
+            deps_type=FixerDeps,
+            instructions=load_prompt("revise"),
+            tools=_TOOLS,
+        )
 
     async def fix(self, plans: Sequence[MigrationPlan], state: RunState) -> Patch:
         root = state.source_dir
@@ -437,6 +509,47 @@ class LLMFixer:
     ) -> Patch:
         codemod = self._codemod.get(state.source_dir, [])
         return await self._llm_round(plans, state, codemod, feedback=feedback)
+
+    async def revise(
+        self,
+        requests: Sequence[ChangeRequest],
+        state: RunState,
+        *,
+        base: str,
+        scope: frozenset[str],
+        feedback: RepairFeedback | None = None,
+    ) -> Patch:
+        """Edit the checked-out PR as `requests` ask. `base` is the PR's merge base, so
+        the patch is the whole PR diff; `scope` is the PR's files (tests are editable too).
+        A first call starts from fresh files; a repair call keeps this run's edits.
+        `conftest.py` is never editable, even when the PR changes it. If the model fails
+        part-way, the edits it already made stay in the patch and go through full
+        verification like any other."""
+        root = state.source_dir
+        if feedback is None:
+            self._workspaces.pop(root, None)
+        workspace = self._workspace(root)
+        editable = frozenset(f for f in scope if PurePosixPath(f).name != "conftest.py")
+        prompt = build_revision_prompt(
+            requests,
+            state.events,
+            await sandbox.diff_since(root, base),
+            self._conventions,
+            state.learned_rules,
+            feedback,
+        )
+        try:
+            await run_structured(
+                self._reviser, prompt, deps=FixerDeps(workspace, editable), budget=self._budget
+            )
+        except AgentError as exc:
+            _log.warning("fixer.revise_failed", error=str(exc))
+        return Patch(
+            diff=await sandbox.diff_since(root, base),
+            files=await sandbox.files_since(root, base),
+            outcomes=[],
+            llm_edits=workspace.edits > 0,
+        )
 
     async def _llm_round(
         self,

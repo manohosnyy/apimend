@@ -1,10 +1,17 @@
 #!/usr/bin/env bash
-# Builds the `apimend run` command line from the action's inputs. Every input is one
-# argv element: nothing is re-parsed by the shell, globbed or split (except pass-env names).
+# Builds the `apimend run` (or `apimend respond`) command line from the action's inputs.
+# Every input is one argv element: nothing is re-parsed by the shell, globbed or split
+# (except pass-env names).
 set -euo pipefail
 
+cmd="${INPUT_COMMAND:-run}"
+if [[ "$cmd" != "run" && "$cmd" != "respond" ]]; then
+  echo "apimend: unknown command: $cmd (expected run or respond)" >&2
+  exit 2
+fi
+
 args=(
-  run "$INPUT_WORKING_DIRECTORY"
+  "$cmd" "$INPUT_WORKING_DIRECTORY"
   --manifest "$INPUT_MANIFEST"
 )
 # Empty spec inputs: apimend fetches the specs the manifest pins.
@@ -29,5 +36,8 @@ for name in $INPUT_PASS_ENV; do
   args+=(--pass-env "$name")
 done
 set +f
+if [[ "$cmd" == "respond" ]]; then
+  args+=(--event "$GITHUB_EVENT_PATH")
+fi
 
 exec uv run --locked --project "$GITHUB_ACTION_PATH/.." apimend "${args[@]}"

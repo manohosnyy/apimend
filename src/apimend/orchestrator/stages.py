@@ -18,6 +18,7 @@ from apimend.agents.base import ModelSpec, RunBudget, build_model, resolve_model
 from apimend.agents.fixer import LLMFixer, StaticFixer
 from apimend.agents.liaison import OutcomeLearner
 from apimend.agents.planner import LLMPlanner, StaticPlanner
+from apimend.agents.responder import CommentClassifier
 from apimend.agents.verifier import CriticVerifier, LLMCritic, StaticVerifier
 from apimend.config import ApimendConfig, ModelRole
 from apimend.orchestrator.interface import Analyst, Fixer, Planner, Verifier
@@ -33,6 +34,7 @@ class Stages:
     budget: RunBudget | None  # None: no model runs
     max_repair_rounds: int
     outcome_learner: OutcomeLearner | None = None
+    classifier: CommentClassifier | None = None
 
 
 def build_stages(
@@ -75,6 +77,11 @@ def build_stages(
         if liaison_model is not None and budget is not None and config.conventions.learn
         else None
     )
+    classifier = (
+        CommentClassifier(model=liaison_model, budget=budget)
+        if liaison_model is not None and budget is not None
+        else None
+    )
     analyst: Analyst = (
         LLMAnalyst(from_spec, model=analyst_model, budget=budget)
         if analyst_model is not None and budget is not None
@@ -89,6 +96,7 @@ def build_stages(
             budget=budget,
             max_repair_rounds=0,
             outcome_learner=learner,
+            classifier=classifier,
         )
     critic = (
         LLMCritic(model=critic_model, budget=budget, to_spec=to_spec)
@@ -110,4 +118,5 @@ def build_stages(
         budget=budget,
         max_repair_rounds=config.budget.max_repair_rounds,
         outcome_learner=learner,
+        classifier=classifier,
     )

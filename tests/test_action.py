@@ -18,6 +18,7 @@ ROOT = Path(__file__).resolve().parents[1]
 ACTION_DIR = ROOT / "action"
 ENTRYPOINT = ACTION_DIR / "entrypoint.sh"
 WORKFLOW = ROOT / "examples/workflows/apimend.yml"
+RESPOND_WORKFLOW = ROOT / "examples/workflows/apimend-respond.yml"
 
 
 def _yaml(path: Path) -> dict[Any, Any]:
@@ -207,12 +208,90 @@ def _uses(steps: list[dict[str, Any]]) -> list[str]:
     return [str(s["uses"]) for s in steps if "uses" in s]
 
 
-def test_third_party_actions_are_pinned_to_commit_shas() -> None:
+@pytest.mark.parametrize(
+    ("workflow", "job"), [(WORKFLOW, "apimend"), (RESPOND_WORKFLOW, "respond")]
+)
+def test_third_party_actions_are_pinned_to_commit_shas(workflow: Path, job: str) -> None:
     action_steps = _yaml(ACTION_DIR / "action.yml")["runs"]["steps"]
-    workflow_steps = _yaml(WORKFLOW)["jobs"]["apimend"]["steps"]
+    workflow_steps = _yaml(workflow)["jobs"][job]["steps"]
     third_party = [
         u for u in _uses(action_steps) + _uses(workflow_steps) if "/apimend/action@" not in u
     ]
 
-    assert third_party
+    assert _uses(workflow_steps)
     assert [u for u in third_party if not _SHA_PIN.match(u)] == []
+
+
+def test_entrypoint_respond_builds_args(tmp_path: Path) -> None:
+    argv = _run_entrypoint(
+        tmp_path, INPUT_COMMAND="respond", GITHUB_EVENT_PATH="runner/ev ent.json"
+    )
+
+    assert argv[5:] == [
+        "respond",
+        ".",
+        "--manifest",
+        "m.yaml",
+        "--spec",
+        "old.json",
+        "--to-spec",
+        "new.json",
+        "--event",
+        "runner/ev ent.json",
+    ]
+
+
+def test_entrypoint_command_defaults_to_run(tmp_path: Path) -> None:
+    assert _run_entrypoint(tmp_path, INPUT_COMMAND="")[5] == "run"
+
+
+def test_entrypoint_rejects_unknown_command(tmp_path: Path) -> None:
+    env = {
+        "GITHUB_ACTION_PATH": str(ACTION_DIR),
+        "INPUT_COMMAND": "fix",
+        "INPUT_MANIFEST": "m",
+        "INPUT_WORKING_DIRECTORY": ".",
+    }
+    result = asyncio.run(run_command([str(ENTRYPOINT)], cwd=tmp_path, env=env))
+
+    assert result.returncode == 2
+    assert "unknown command" in result.stderr
+
+
+def test_action_has_command_input_passed_as_env() -> None:
+    action = _yaml(ACTION_DIR / "action.yml")
+    main = next(s for s in action["runs"]["steps"] if s.get("name") == "apimend run")
+
+    assert action["inputs"]["command"]["default"] == "run"
+    assert main["env"]["INPUT_COMMAND"] == "${{ inputs.command }}"
+
+
+def test_respond_workflow_has_per_pr_concurrency_and_no_persisted_credentials() -> None:
+    workflow = _yaml(RESPOND_WORKFLOW)
+    triggers = workflow[True] if True in workflow else workflow["on"]
+
+    assert triggers == {
+        "issue_comment": {"types": ["created"]},
+        "pull_request_review": {"types": ["submitted"]},
+    }
+    assert workflow["permissions"] == {
+        "contents": "write",
+        "pull-requests": "write",
+        "issues": "write",
+    }
+    assert workflow["concurrency"] == {
+        "group": "apimend-pr-${{ github.event.issue.number || github.event.pull_request.number }}",
+        "cancel-in-progress": False,
+    }
+    job = workflow["jobs"]["respond"]
+    assert "Bot" in job["if"]
+    assert "issue.pull_request" in job["if"]
+    assert "contains(github.event.issue.labels.*.name, 'apimend')" in job["if"]
+    assert "contains(github.event.pull_request.labels.*.name, 'apimend')" in job["if"]
+    steps = job["steps"]
+    checkout = next(s for s in steps if str(s.get("uses", "")).startswith("actions/checkout"))
+    assert checkout["with"]["persist-credentials"] is False
+    assert checkout["with"]["fetch-depth"] == 0
+    assert checkout["with"]["ref"] == "${{ github.event.repository.default_branch }}"
+    action = next(s for s in steps if str(s.get("uses", "")).endswith("/apimend/action@main"))
+    assert action["with"]["command"] == "respond"

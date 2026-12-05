@@ -1,0 +1,53 @@
+# Copy to .github/workflows/apimend-respond.yml next to apimend.yml. A collaborator
+# comments `/apimend fix <instruction>` on an apimend PR; apimend pushes one verified
+# revision to the PR branch and replies.
+name: apimend respond
+
+on:
+  issue_comment:
+    types: [created]
+  pull_request_review:
+    types: [submitted]
+
+permissions:
+  contents: write
+  pull-requests: write
+  issues: write
+
+# One run per PR at a time, so two comments never race to push the same branch.
+concurrency:
+  group: apimend-pr-${{ github.event.issue.number || github.event.pull_request.number }}
+  cancel-in-progress: false
+
+jobs:
+  respond:
+    # Only saves runner minutes: apimend re-checks the commenter, the PR and the event.
+    # A missing field is null in an expression, so each side is true when it does not apply.
+    # The label sits on `issue` for comments and on `pull_request` for reviews.
+    if: >-
+      github.event.comment.user.type != 'Bot' &&
+      github.event.review.user.type != 'Bot' &&
+      (github.event_name != 'issue_comment' || github.event.issue.pull_request) &&
+      (contains(github.event.issue.labels.*.name, 'apimend') ||
+      contains(github.event.pull_request.labels.*.name, 'apimend'))
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          # The default branch, never the PR: on pull_request_review events checkout
+          # would otherwise take the PR merge ref, running PR code in a job with a write
+          # token. apimend fetches the PR branch itself.
+          ref: ${{ github.event.repository.default_branch }}
+          # apimend computes the PR's merge base, which needs the full history.
+          fetch-depth: 0
+          # Keep the token out of .git/config, where the repo's tests could read it.
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6.8.0
+      - name: Install the repo's own environment (its tests run during verification)
+        run: uv sync --locked
+      - uses: manohosnyy/apimend/action@main
+        with:
+          command: respond
+          manifest: apimend/acmepay-2026-11-01.yaml
+          spec: apimend/openapi-2026-05-01.json
+          to-spec: apimend/openapi-2026-11-01.json

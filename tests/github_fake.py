@@ -1,6 +1,7 @@
 """An in-memory GitHub REST API for tests, served through `httpx.MockTransport`.
 
-Covers the issues/pulls endpoints apimend delivers through, PR comment listings, and a
+Covers the issues/pulls endpoints apimend delivers through, PR comment listings,
+collaborator permissions (write unless `set_permission` says otherwise), and a
 small Git Data API (trees, commits, refs, contents) backed by an in-memory object store,
 where a ref moves with `force: false` only as a fast-forward, like GitHub.
 """
@@ -56,14 +57,40 @@ class FakeGitHub:
     _failure: tuple[int, str, str | None] | None = None
     # When set, every contents read answers 200 with this JSON (a malformed file answer).
     contents_payload: Any = None
+    # The identity apimend's token acts as: opens PRs and posts replies.
+    bot_login: str = "apimend[bot]"
+    _pulls: dict[int, dict[str, Any]] = field(default_factory=dict[int, dict[str, Any]])
+    # login -> the permission answer (JSON body) or an error status; default: write.
+    _permissions: dict[str, Any] = field(default_factory=dict[str, Any])
+    # Request paths as sent, still percent-encoded (`calls` holds them decoded).
+    raw_paths: list[str] = field(default_factory=list[str])
+    _failures_left: int = 0
 
     @property
     def transport(self) -> httpx.MockTransport:
         return httpx.MockTransport(self._handle)
 
-    def fail_next(self, status: int, message: str, *, on: str | None = None) -> None:
-        """Fail the next request, or the next one whose `METHOD path` ends with `on`."""
+    def fail_next(
+        self, status: int, message: str, *, on: str | None = None, times: int = 1
+    ) -> None:
+        """Fail the next request, or the next one whose `METHOD path` ends with `on`;
+        `times` such requests in a row."""
         self._failure = (status, message, on)
+        self._failures_left = times
+
+    def set_permission(
+        self, login: str, permission: str | int | object, *, role_name: str | None = None
+    ) -> None:
+        """What `GET /collaborators/{login}/permission` answers: a permission name
+        (`role_name` defaults to it), an HTTP error status, or any other JSON body."""
+        if isinstance(permission, str):
+            self._permissions[login] = {
+                "permission": permission,
+                "role_name": role_name or permission,
+                "user": {"login": login},
+            }
+        else:
+            self._permissions[login] = permission
 
     def add_item(
         self,
@@ -89,6 +116,25 @@ class FakeGitHub:
         self.items.append(item)
         return item
 
+    def set_pull(
+        self,
+        number: int,
+        *,
+        head_ref: str,
+        head_sha: str,
+        head_repo: str | None = None,
+        base_ref: str = "main",
+    ) -> None:
+        """Head and base of PR `number`, as `GET /pulls/{n}` reports them."""
+        self._pulls[number] = {
+            "head": {
+                "ref": head_ref,
+                "sha": head_sha,
+                "repo": {"full_name": head_repo} if head_repo else None,
+            },
+            "base": {"ref": base_ref, "repo": {"full_name": self.repo}},
+        }
+
     def close(self, number: int, *, merged: bool) -> None:
         item = self.items[number - 1]
         item["state"] = "closed"
@@ -107,14 +153,17 @@ class FakeGitHub:
         line: int | None = None,
         association: str = "COLLABORATOR",
         created_at: str | None = None,
+        user_type: str = "User",
+        author: str | None = None,
     ) -> dict[str, Any]:
         """A comment on PR `number`: `comment` (conversation), `review` (a review body)
         or `inline` (a review comment on `path`/`line`). Ids are global and ascending;
         the time (`submitted_at` for a review, else `created_at`) defaults to one second
         per id."""
-        user = (
-            {"login": "ci-bot[bot]", "type": "Bot"} if bot else {"login": "alice", "type": "User"}
-        )
+        if bot:
+            user_type = "Bot"
+        default_login = "ci-bot[bot]" if user_type == "Bot" else "alice"
+        user = {"login": default_login if author is None else author, "type": user_type}
         number_id = len(self.comments) + 1
         when = created_at or f"2026-11-21T00:{number_id // 60:02d}:{number_id % 60:02d}Z"
         comment: dict[str, Any] = {
@@ -165,10 +214,13 @@ class FakeGitHub:
         path = unquote(url.path)
         payload: dict[str, Any] = json.loads(request.content) if request.content else {}
         self.calls.append(RecordedCall(request.method, path, payload or None))
+        self.raw_paths.append(request.url.raw_path.decode("ascii").split("?")[0])
         if self._failure is not None:
             status, message, on = self._failure
             if on is None or f"{request.method} {path}".endswith(on):
-                self._failure = None
+                self._failures_left -= 1
+                if self._failures_left <= 0:
+                    self._failure = None
                 return httpx.Response(status, json={"message": message})
         base = f"/repos/{self.repo}"
         query = parse_qs(url.query)
@@ -191,6 +243,25 @@ class FakeGitHub:
             )
             item["title"] = payload["title"]
             return httpx.Response(201, json=item)
+        match = re.fullmatch(rf"{base}/pulls/(\d+)", path)
+        if request.method == "GET" and match:
+            return self._pull(int(match.group(1)))
+        match = re.fullmatch(rf"{base}/collaborators/([^/]+)/permission", path)
+        if request.method == "GET" and match:
+            return self._permission(match.group(1))
+        match = re.fullmatch(rf"{base}/issues/(\d+)/comments", path)
+        if request.method == "POST" and match:
+            number = int(match.group(1))
+            if self._item(number) is None:
+                return _not_found()
+            posted = self.add_comment(
+                number,
+                payload["body"],
+                association="NONE",
+                user_type="Bot",
+                author=self.bot_login,
+            )
+            return httpx.Response(201, json={"id": posted["id"]})
         match = re.fullmatch(rf"{base}/issues/(\d+)/labels", path)
         if request.method == "POST" and match:
             item = self.items[int(match.group(1)) - 1]
@@ -211,6 +282,32 @@ class FakeGitHub:
             public = [{k: v for k, v in c.items() if k not in ("number", "kind")} for c in chosen]
             return self._page(path, query, public)
         return _not_found()
+
+    def _pull(self, number: int) -> httpx.Response:
+        item = self._item(number)
+        if item is None or "pull_request" not in item:
+            return _not_found()
+        refs = self._pulls.get(number) or {
+            "head": {"ref": f"apimend/pr-{number}", "sha": "0" * 40, "repo": None},
+            "base": {"ref": "main", "repo": {"full_name": self.repo}},
+        }
+        pull = {
+            "number": number,
+            "state": item["state"],
+            "body": item["body"],
+            "labels": item["labels"],
+            "user": {"login": self.bot_login, "type": "Bot"},
+            **refs,
+        }
+        return httpx.Response(200, json=pull)
+
+    def _permission(self, login: str) -> httpx.Response:
+        answer = self._permissions.get(
+            login, {"permission": "write", "role_name": "write", "user": {"login": login}}
+        )
+        if isinstance(answer, int):
+            return httpx.Response(answer, json={"message": "Not Found"})
+        return httpx.Response(200, json=answer)
 
     def _item(self, number: int) -> dict[str, Any] | None:
         return self.items[number - 1] if 1 <= number <= len(self.items) else None

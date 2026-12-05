@@ -1,0 +1,3 @@
+# Praise with a nit the commenter says is fine as is.
+expect: other
+comment: {id: 5, author: dana, association: MEMBER, kind: review, body: "Nice, though I would have named it differently - fine as is."}

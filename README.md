@@ -79,6 +79,17 @@ Repo memory lives on the orphan branch `apimend/state` (`memory.json`), committe
 
 Locally, the same thing: `GITHUB_TOKEN=… uv run apimend run <repo> --github-repo OWNER/NAME --manifest … [--spec … --to-spec …]`.
 
+### Revising PRs from review comments
+
+Copy [`examples/workflows/apimend-respond.yml`](examples/workflows/apimend-respond.yml) too. When a collaborator comments on an open apimend PR, `apimend respond` pushes one verified revision to the PR branch and replies.
+
+- Needs a fixer model (`models.fixer`) and a critic model (`models.critic`): without a critic every revision fails the `critic` check and nothing is pushed. Natural-language review comments also need a liaison model (`models.liaison`); `/apimend fix <instruction>` works without one. `models.default` covers all three.
+- Only commenters with write, maintain or admin access act (checked with GitHub's collaborator permission API, after the `OWNER` / `MEMBER` / `COLLABORATOR` association). Comments by anyone else are ignored and never answered. Bots and your own replies are ignored. If the token can't read collaborator permissions, every comment is ignored.
+- Use the same `github-token` in `apimend.yml` and `apimend-respond.yml` (the default `github.token` in both works): a reply counts only when it comes from the identity that opened the PR.
+- The checkout needs `fetch-depth: 0`.
+- Known limitation: the classifier treats review comments asking to delete, skip or disable tests or checks as not a change request. Make those changes by hand.
+- A revision never changes the PR's title, body or draft state, and never merges.
+
 Design: [`docs/design-doc.md`](docs/design-doc.md) · Manifest format: [`docs/manifest-spec.md`](docs/manifest-spec.md) · Build plan: [`IMPLEMENTATION_PLAN.md`](IMPLEMENTATION_PLAN.md)
 
 Licensed under the [Apache License 2.0](LICENSE).

@@ -6,6 +6,12 @@ branding:
   icon: git-pull-request
   color: blue
 inputs:
+  command:
+    description: >
+      run: fix and open a PR for an API change. respond: answer a comment or review on an
+      apimend PR (use with issue_comment and pull_request_review events).
+    required: false
+    default: run
   manifest:
     description: Migration manifest (YAML) for the API release.
     required: true
@@ -59,6 +65,7 @@ runs:
       run: '"$GITHUB_ACTION_PATH/entrypoint.sh"'
       env:
         APIMEND_GITHUB_TOKEN_FILE: ${{ runner.temp }}/apimend-token
+        INPUT_COMMAND: ${{ inputs.command }}
         INPUT_MANIFEST: ${{ inputs.manifest }}
         INPUT_SPEC: ${{ inputs.spec }}
         INPUT_TO_SPEC: ${{ inputs.to-spec }}

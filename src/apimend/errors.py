@@ -31,6 +31,13 @@ class GitHubError(ToolError):
     """A GitHub API call or a push to GitHub failed."""
 
 
+class BranchMovedError(GitHubError):
+    """A push with a lease was refused: the branch no longer points where apimend read it."""
+
+    def __init__(self, message: str = "the branch moved; comment again") -> None:
+        super().__init__(message)
+
+
 class GitHubContentError(GitHubError):
     """GitHub answered a file read with something apimend cannot read as a file: a
     directory, no base64 content (e.g. a file over 1 MB) or malformed base64."""

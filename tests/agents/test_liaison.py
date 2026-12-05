@@ -7,11 +7,13 @@ from pathlib import Path
 
 import pytest
 
-from apimend.agents.liaison import StaticLiaison
+from apimend.agents.liaison import StaticLiaison, error_note, release_mismatch_note, render_reply
+from apimend.errors import GitHubError
 from apimend.models import (
     Action,
     CallSite,
     ChangeEvent,
+    ChangeRequest,
     CheckResult,
     ContractViolation,
     CriticObjection,
@@ -23,6 +25,7 @@ from apimend.models import (
     Patch,
     RepairFeedback,
     RepairRound,
+    RevisionResult,
     RunState,
     SiteOutcome,
     Stage,
@@ -424,3 +427,55 @@ def test_learned_rules_cannot_reference_gh_numbers() -> None:
     assert "gh\u2060-7" in pr.body
     assert "GH-42" not in pr.body
     assert "gh-7" not in pr.body
+
+
+# --- replies to review comments -----------------------------------------------------
+
+
+def test_reply_text_from_pr_metadata_is_inert() -> None:
+    note = release_mismatch_note("<b>@team #1</b>", "acmepay-2026-11-01")
+
+    assert "<b>" not in note
+    assert "&lt;b&gt;" in note
+    assert "@team" not in note  # no mention
+    assert "#1" not in note  # no issue reference
+
+
+def test_error_note_masks_the_message_and_names_the_type() -> None:
+    note = error_note(GitHubError("push of apimend/x failed: acme/shop said ghp_secret"))
+
+    assert note.startswith("apimend could not finish this revision (GitHubError: ")
+    assert "acme/shop" not in note
+    assert "ghp_secret" not in note
+    assert "failed" in note
+
+
+def test_reply_never_shows_critic_objections() -> None:
+    report = VerificationReport(
+        checks=[
+            CheckResult(name="secret_guard", status="passed", summary="ok"),
+            CheckResult(name="tests", status="passed", summary="ok"),
+            CheckResult(name="contract", status="passed", summary="ok"),
+            CheckResult(name="critic", status="failed", summary="critic objected (1)"),
+        ],
+        objections=[CriticObjection(change_id="c", problem="MODEL TEXT")],
+    )
+    requests = [ChangeRequest(comment_ids=[1], instruction="COMMENT TEXT")]
+
+    reply = render_reply(RevisionResult(verification=report), requests, "run1", None)
+
+    assert "| critic | failed | critic objected (1) |" in reply
+    assert "Nothing was pushed" in reply
+    assert "MODEL TEXT" not in reply
+    assert "COMMENT TEXT" not in reply
+    assert "Run `run1`" in reply
+
+
+def test_reply_with_no_change_is_neutral() -> None:
+    requests = [ChangeRequest(comment_ids=[1], instruction="COMMENT TEXT")]
+
+    reply = render_reply(RevisionResult(), requests, "run1", None)
+
+    assert "apimend made no change for this request. Nothing was pushed." in reply
+    assert "needed" not in reply  # makes no claim about why
+    assert "## Verification" not in reply

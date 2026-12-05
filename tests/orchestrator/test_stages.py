@@ -11,6 +11,7 @@ from apimend.agents.analyst import LLMAnalyst, StaticAnalyst
 from apimend.agents.fixer import LLMFixer, StaticFixer
 from apimend.agents.liaison import OutcomeLearner
 from apimend.agents.planner import LLMPlanner, StaticPlanner
+from apimend.agents.responder import CommentClassifier
 from apimend.agents.verifier import CriticVerifier, LLMCritic
 from apimend.config import ApimendConfig
 from apimend.orchestrator.stages import Stages, build_stages
@@ -93,3 +94,11 @@ def test_stages_build_outcome_learner_only_with_a_liaison_model_and_learning_on(
     assert _build(off, models={"liaison": TestModel()}).outcome_learner is None
     assert _build(models={"fixer": TestModel()}).outcome_learner is None
     assert _build().outcome_learner is None
+
+
+def test_stages_build_classifier_only_with_a_liaison_model() -> None:
+    assert isinstance(_build(models={"liaison": TestModel()}).classifier, CommentClassifier)
+    off = ApimendConfig.model_validate({"conventions": {"learn": False}})
+    assert isinstance(_build(off, models={"liaison": TestModel()}).classifier, CommentClassifier)
+    assert _build(models={"fixer": TestModel()}).classifier is None
+    assert _build().classifier is None

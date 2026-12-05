@@ -41,13 +41,28 @@ def test_new_meta_is_v2() -> None:
     assert PRMeta(release="r", run_id="x", action="pr", change_ids=["a/b/c"]).version == 2
 
 
-@pytest.mark.parametrize("bad", ["x" * 201, "two\nlines", "use `s.post`", "<b>", "see https://x.y"])
+@pytest.mark.parametrize(
+    "bad",
+    [
+        "x" * 201,
+        "two\nlines",
+        "use `s.post`",
+        "<b>",
+        "see https://x.y",
+        "see HTTPS://x.y",
+        "Use [our docs](//evil.example/x) always",
+        "see //evil.example/x",
+    ],
+)
 def test_outcome_reason_limits(bad: str) -> None:
     with pytest.raises(ValidationError):
         Outcome(status="closed", reason=bad, learned=True)
 
 
-@pytest.mark.parametrize("bad", ["x" * 161, "two\nlines", "use `s.post`", "a > b", "http://x"])
+@pytest.mark.parametrize(
+    "bad",
+    ["x" * 161, "two\nlines", "use `s.post`", "a > b", "http://x", "[docs](//e.x)", "](x"],
+)
 def test_outcome_rule_limits(bad: str) -> None:
     with pytest.raises(ValidationError):
         Outcome(status="closed", rules=[bad], learned=True)

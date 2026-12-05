@@ -79,6 +79,21 @@ def test_keeps_plain_sentences(text: str) -> None:
         "x" * 161,
         "   \n\t ",
         "\u200b",
+        "Use [our docs](//evil.example/x) always",
+        "see //evil.example/x",
+        "click [here](x)",
+        "Use the client_secret Xy12ab34 always",
+        "The api-key: abcd1234 is old",
+        "secrets: hunter2abc",
+        "passwords hunter22",
+        "accesskey hunter22",
+        "STRIPE_SECRET xK9mP2",
+        "credentials hunter2x9",
+        "passphrase hunter2x9",
+        "the pwd hunter2x9",
+        "passwd: abc",
+        "private-key hunter22",
+        "apikey hunter22",
     ],
 )
 def test_drops_code_secrets_urls_and_long_text(text: str) -> None:
@@ -99,3 +114,7 @@ def test_limit_is_inclusive() -> None:
 
 def test_limits_exported() -> None:
     assert (REASON_LIMIT, RULE_LIMIT) == (200, 160)
+
+
+def test_drops_a_protocol_relative_markdown_link() -> None:
+    assert clean_text("Use [our docs](//evil.example/x) always", limit=REASON_LIMIT) is None

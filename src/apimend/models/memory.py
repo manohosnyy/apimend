@@ -26,9 +26,8 @@ def _check_text(text: str, limit: int, label: str) -> str:
         raise ValueError(f"{label} must not contain backticks")
     if "<" in text or ">" in text:
         raise ValueError(f"{label} must not contain angle brackets")
-    lowered = text.lower()
-    if "http://" in lowered or "https://" in lowered:
-        raise ValueError(f"{label} must not contain URLs")
+    if "//" in text or "](" in text:
+        raise ValueError(f"{label} must not contain URLs or links")
     return text
 
 

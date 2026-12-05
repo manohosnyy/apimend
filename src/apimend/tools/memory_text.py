@@ -12,8 +12,11 @@ are the main defence. It errs towards dropping:
   dropped.
 - Any text containing "bearer" (any case) is dropped, as is any word mixing Latin letters
   with Cyrillic or Greek ones (lookalike spoofing).
-- A credential word followed by "is", ":" or "=" and any value is dropped (e.g. "The
-  token is rotated monthly"), as is `name=value`. A credential word followed by a value
+- A credential word (token, password, passwd, pwd, passphrase, secret, credential, api
+  key, access key, private key, client secret; plurals, `_`/`-`/no-space compounds and
+  embedded forms like `client_secret` or `STRIPE_SECRET` included) followed by "is", ":"
+  or "=" and any value is dropped (e.g. "The token is rotated monthly"), as is
+  `name=value`. A credential word followed by a value
   with a digit, an uppercase letter after its first character, or ≥ 12 characters is
   dropped too.
 
@@ -30,8 +33,12 @@ import unicodedata
 REASON_LIMIT = 200
 RULE_LIMIT = 160
 
+# U+2060 WORD JOINER: inserted after `@`, `#` or `GH` where learned text is shown, so GitHub
+# renders it without turning it into a mention or a cross-reference.
+WORD_JOINER = "\u2060"
+
 _STRIPPED_CATEGORIES = frozenset({"Cc", "Cf", "Zl", "Zp"})
-_BANNED_SUBSTRINGS = ("`", "<", ">", "http://", "https://", "www.")
+_BANNED_SUBSTRINGS = ("`", "<", ">", "http://", "https://", "www.", "//", "](")
 _SECRET_PREFIX = re.compile(
     r"(?<![A-Za-z0-9])(?:sk_|pk_|rk_|ghp_|gho_|ghs_|github_pat_|xox|AKIA|sk-)[A-Za-z0-9_-]{8,}"
 )
@@ -45,8 +52,10 @@ _CODE_SHAPES = (
     re.compile(r"\bdef\s+\w+\("),
     re.compile(r"\w\([^)]*\)"),  # call with argument list
 )
+# Letter boundaries, not `\b`, so `client_secret` and `STRIPE_SECRET` match too.
 _CREDENTIAL_WORD = (
-    r"\b(?:tokens?|password|passwd|secret|api[ _]?key|access[ _]key|private[ _]key)\b"
+    r"(?<![A-Za-z])(?:tokens?|passwords?|passwd|pwd|passphrases?|secrets?|credentials?"
+    r"|(?:api|access|private)[ _-]?keys?|client[ _-]?secrets?)(?![A-Za-z])"
 )
 _CREDENTIAL_ASSIGNMENT = re.compile(_CREDENTIAL_WORD + r"\s*(?:is|:|=)\s*\S", re.I)
 _CREDENTIAL_VALUE = re.compile(_CREDENTIAL_WORD + r"\s*(?:(?:is\b|[:=])\s*)?(\S+)", re.I)

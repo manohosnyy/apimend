@@ -189,6 +189,19 @@ def test_without_a_learner_the_outcome_is_recorded_unlearned() -> None:
     assert body.endswith("\n\nHuman text below.\n")
 
 
+def test_outcome_on_a_v1_block_writes_a_v2_block() -> None:
+    fake = FakeGitHub()
+    v1 = _meta().model_copy(update={"version": 1})
+    fake.add_item(body=f"Text.\n\n{render_meta(v1)}\n", state="closed")
+
+    _record(fake, None)
+
+    meta = parse_meta(fake.items[0]["body"])
+    assert meta is not None
+    assert meta.version == 2
+    assert meta.outcome == Outcome(status="closed", learned=False)
+
+
 def test_learned_outcome_goes_to_body_and_memory() -> None:
     fake = FakeGitHub()
     _add_pr(fake)

@@ -73,8 +73,8 @@ async def record_outcomes(
     """Spec §5.4: strip the outcome of reopened PRs, then record (and learn from) closed
     PRs that have none, at most ten. The PR body is written first (the recovery layer);
     an item whose body could not be written keeps no outcome this run. Returns the
-    memory and the numbers whose outcome this run wrote. With `write` off, nothing is
-    written and memory is returned as it is."""
+    memory and the numbers whose outcome this run recorded or removed. With `write` off,
+    nothing is written and memory is returned as it is."""
     changed: set[int] = set()
     if not write:
         return memory, changed
@@ -95,8 +95,9 @@ async def record_outcomes(
 async def _outcome(
     gh: GitHubClient, record: ItemRecord, learner: OutcomeLearner | None, notes: list[str]
 ) -> tuple[Outcome, OutcomeLearner | None]:
-    """The PR's outcome, and the learner to use for the next PR (None once the budget is
-    used up: no model, model error or no budget all record `learned: false`)."""
+    """The PR's outcome, and the learner to use for the next PR. Without a learner, or
+    when the model fails, the outcome is `learned: false`; only `BudgetExceededError`
+    stops learning for the later PRs of the run (the returned learner is None)."""
     status: Literal["merged", "closed"] = "merged" if record.merged else "closed"
     unlearned = Outcome(status=status, learned=False)
     if learner is None:
@@ -123,7 +124,10 @@ async def _outcome(
 async def _patch_meta(
     gh: GitHubClient, item: TrackedItem, outcome: Outcome | None, notes: list[str]
 ) -> bool:
-    meta = item.meta.model_copy(update={"outcome": outcome})
+    update: dict[str, object] = {"outcome": outcome}
+    if outcome is not None:
+        update["version"] = 2  # a v1 block cannot carry an outcome
+    meta = item.meta.model_copy(update=update)
     try:
         await gh.update_meta(item.number, item.body, meta)
     except GitHubError as exc:

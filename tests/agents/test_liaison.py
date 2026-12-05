@@ -373,6 +373,19 @@ def test_pr_body_lists_learned_rules_and_meta_has_digests_and_branch() -> None:
     assert meta.change_digests == {A: "0123456789abcdef"}
 
 
+def test_issue_meta_has_no_branch() -> None:
+    state = _state({A: "draft_pr", B: "issue"}).model_copy(
+        update={"branch": "apimend/acmepay-2026-11-01"}
+    )
+    pr, issue = _compose(state)
+    pr_meta, issue_meta = parse_meta(pr.body), parse_meta(issue.body)
+    assert pr_meta is not None
+    assert issue_meta is not None
+    assert issue.kind == "issue"
+    assert pr_meta.branch == "apimend/acmepay-2026-11-01"
+    assert issue_meta.branch is None
+
+
 def test_no_learned_section_without_rules() -> None:
     (pr,) = _compose(_state({A: "draft_pr"}))
     assert "Learned from past reviews" not in pr.body

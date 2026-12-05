@@ -340,7 +340,7 @@ class StaticLiaison:
             run_id=state.run_id,
             action=action,
             change_ids=ids,
-            branch=state.branch,
+            branch=state.branch if kind == "pull_request" else None,
             change_digests={i: events[i].content_digest for i in ids if events[i].content_digest},
         )
         lines += ["---", "", _NEVER_MERGES, "", render_meta(meta)]
@@ -372,17 +372,20 @@ class LearnedOutcome(BaseModel):
 
 
 def build_outcome_prompt(*, merged: bool, title: str, comments: Sequence[ReviewComment]) -> str:
-    """The review thread (oldest first), bounded, inside a `<repo-data>` block."""
+    """The review thread (oldest first), bounded, inside a `<repo-data>` block. Over the
+    bound, the newest comments are kept (the closing comment usually carries the reason)
+    and the cut is marked at the top."""
     lines: list[str] = []
     used = 0
-    for c in comments:
+    for c in reversed(comments):
         where = f" {c.path}:{c.line}" if c.path else ""
         line = f"{c.author} [{c.kind}]{where}: {c.body[:COMMENT_CHARS]}"
         if used + len(line) + 1 > THREAD_CHARS:
-            lines.append("... (cut)")
+            lines.append("... (earlier comments cut)")
             break
         lines.append(line)
         used += len(line) + 1
+    lines.reverse()
     return "\n".join(
         [
             f"The pull request was {'merged' if merged else 'closed without merging'}.",
@@ -413,7 +416,8 @@ class OutcomeLearner:
     async def learn(
         self, *, merged: bool, title: str, comments: Sequence[ReviewComment]
     ) -> tuple[Outcome, int]:
-        """The outcome and how many model items the scrubber dropped."""
+        """The outcome and how many model items the scrubber dropped (looked like code or
+        secrets). Rules past the cap of `MAX_RULES` and duplicates are left out silently."""
         status: Literal["merged", "closed"] = "merged" if merged else "closed"
         if not comments:
             return Outcome(status=status, learned=True), 0
@@ -427,10 +431,8 @@ class OutcomeLearner:
         rules: list[str] = []
         for rule in raw.rules:
             cleaned = clean_text(rule, limit=RULE_LIMIT)
-            if cleaned is not None and cleaned.lower() in {r.lower() for r in rules}:
-                continue
-            if cleaned is None or len(rules) >= MAX_RULES:
+            if cleaned is None:
                 dropped += 1
-            else:
+            elif len(rules) < MAX_RULES and cleaned.lower() not in {r.lower() for r in rules}:
                 rules.append(cleaned)
         return Outcome(status=status, reason=reason, rules=rules, learned=True), dropped

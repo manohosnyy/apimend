@@ -93,7 +93,25 @@ def test_prompt_is_bounded_and_wrapped_in_repo_data() -> None:
     prompt = build_outcome_prompt(merged=False, title="t", comments=many)
     assert len(prompt) < 22_000
     assert "<repo-data>" in prompt
-    assert "... (cut)" in prompt
+    assert "... (earlier comments cut)" in prompt
+
+
+def test_long_thread_keeps_the_newest_comments_in_order() -> None:
+    many = [_comment(f"comment-{i:02d} " + "x" * 1_990) for i in range(30)]
+    prompt = build_outcome_prompt(merged=False, title="t", comments=many)
+    assert "comment-29" in prompt
+    assert "comment-00" not in prompt
+    kept = [i for i in range(30) if f"comment-{i:02d}" in prompt]
+    assert kept == list(range(kept[0], 30))
+    assert [prompt.index(f"comment-{i:02d}") for i in kept] == sorted(
+        prompt.index(f"comment-{i:02d}") for i in kept
+    )
+    assert prompt.index("... (earlier comments cut)") < prompt.index(f"comment-{kept[0]:02d}")
+
+
+def test_short_thread_is_not_marked_cut() -> None:
+    prompt = build_outcome_prompt(merged=False, title="t", comments=[_comment("a"), _comment()])
+    assert "cut)" not in prompt
 
 
 def test_prompt_cannot_close_the_data_block() -> None:
@@ -118,3 +136,15 @@ def test_duplicate_rules_are_collapsed_without_counting_as_dropped() -> None:
     )
     assert outcome.rules == ["Keep changes small"]
     assert dropped == 0
+
+
+def test_rules_over_the_cap_are_not_counted_as_dropped() -> None:
+    rules = [f"Distinct team rule number {word}" for word in "abcdefg"]
+    model = _spy([], {"reason": None, "rules": [*rules, "token: abc123"]})
+    outcome, dropped = asyncio.run(
+        OutcomeLearner(model=model, budget=RunBudget(1)).learn(
+            merged=False, title="t", comments=[_comment()]
+        )
+    )
+    assert outcome.rules == rules[:5]
+    assert dropped == 1  # only the credential-like rule; the two over the cap are silent

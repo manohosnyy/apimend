@@ -1,11 +1,13 @@
 """`apimend respond`: answer review comments on an open apimend PR (spec §6.1, §6.2).
 
-The event only names the PR. It is acted on only when the commenter is trusted (write
-access, not a bot, no reply marker) and the PR is an open, labelled apimend PR with a
-valid meta block, from this repository, on the branch its meta block names. Anything
-else is ignored with a log line and no reply.
+The event only names the PR. It is acted on only when the commenter is trusted (a
+trusted association, not a bot, no reply marker, and write access by the collaborator
+permission API) and the PR is an open, labelled apimend PR with a valid meta block, from
+this repository, on the branch its meta block names. Anything else is ignored with a log
+line and no reply.
 
-Then every unanswered trusted comment on the PR is read: `/apimend fix` commands and
+Then every unanswered trusted comment on the PR by someone with write access is read
+(at most `MAX_CLASSIFIED` go to the classifier): `/apimend fix` commands and
 review comments the classifier reads as change requests become one batch for one
 revision (`orchestrator/revise.py`) and one deterministic reply, whose marker answers
 every comment read. Nothing here writes repo memory or edits the PR itself.
@@ -61,12 +63,16 @@ from apimend.tools.github import (
     check_repo_name,
     parse_event,
     parse_meta,
+    scrub_token,
 )
 from apimend.tools.openapi_spec import SpecIndex
 
 _log = get_logger("apimend.orchestrator.respond")
 
 FIX_COMMAND = "/apimend fix"
+_LOGGED_MESSAGE = 500
+# Classifier (model) calls per run, newest comments first; slash commands need none.
+MAX_CLASSIFIED = 20
 # Errors a revision can meet after the filters passed: they get a reply, not a crash.
 _KNOWN_ERRORS = (GitHubError, SandboxError, AgentError, BudgetExceededError)
 
@@ -96,15 +102,23 @@ async def collect_requests(
     """The change requests among `comments` (oldest first), the newest `MAX_REQUESTS`.
 
     A `/apimend fix` comment of any kind is one. Otherwise a review body or inline
-    comment goes to the classifier, when there is one; a `change_request` with a
-    non-empty instruction is one. Anything else is ignored. Newest first, so no model
-    call is spent on a comment that would be cut. Classifier errors propagate."""
+    comment goes to the classifier, when there is one, for the newest `MAX_CLASSIFIED`
+    such comments; a `change_request` with a non-empty instruction is one. Anything else
+    is ignored. Newest first, so no model call is spent on a comment that would be cut.
+    Classifier errors propagate."""
     kept: list[ChangeRequest] = []
+    classified = 0
     for comment in reversed(comments):
         if len(kept) == MAX_REQUESTS:
             break
         instruction = parse_fix_command(comment.body)
-        if instruction is None and comment.kind != "comment" and classifier is not None:
+        if (
+            instruction is None
+            and comment.kind != "comment"
+            and classifier is not None
+            and classified < MAX_CLASSIFIED
+        ):
+            classified += 1
             found = await classifier.classify(comment)
             if found.kind == "change_request" and found.instruction.strip():
                 instruction = found.instruction.strip()[:MAX_INSTRUCTION_CHARS]
@@ -132,16 +146,31 @@ class RespondResult:
     budget: RunBudget | None = None
 
 
+_NO_WRITE_ACCESS = "the commenter has no write access"
+
+
 def _event_refusal(event: RespondEvent | None) -> str | None:
     if event is None:
         return "not a comment or review on a pull request"
     if event.association not in TRUSTED_ASSOCIATIONS:
-        return "the commenter has no write access"
+        return _NO_WRITE_ACCESS
     if event.user_type == "Bot":
         return "the commenter is a bot"
     if REPLY_PREFIX in event.body:
         return "the comment carries the apimend reply marker"
     return None
+
+
+def screen_event(event: Mapping[str, Any]) -> RespondEvent | RespondResult:
+    """The comment `event` (a GitHub Actions event payload) names, or the `ignored`
+    result when the static filters refuse it: not a new comment or review on a PR, an
+    untrusted association, a bot, or a reply marker. Needs no network, so the CLI runs it
+    before loading the manifest and specs."""
+    found = parse_event(event)
+    refusal = _event_refusal(found)
+    if refusal is not None or found is None:
+        return _ignored(refusal or "")
+    return found
 
 
 def _pull_refusal(pull: PullInfo, meta: PRMeta | None) -> str | None:
@@ -158,6 +187,15 @@ def _pull_refusal(pull: PullInfo, meta: PRMeta | None) -> str | None:
     if pull.head_ref != expected:
         return f"the PR's head branch is not {expected}"
     return None
+
+
+async def _writer(gh: GitHubClient, comment: ReviewComment) -> bool:
+    """Whether `comment`'s author has write access. Another commenter's comment is
+    dropped (never answered) when they don't."""
+    if await gh.has_write_access(comment.author):
+        return True
+    _log.info("respond.comment_ignored", comment=comment.id, reason="no write access")
+    return False
 
 
 def _ignored(reason: str) -> RespondResult:
@@ -207,20 +245,23 @@ async def respond_github(
     config model resolution (tests); `learned_store` defaults to the `apimend/state`
     branch, read only."""
     check_repo_name(target.repo)
-    found = parse_event(event)
-    refusal = _event_refusal(found)
-    if refusal is not None or found is None:
-        return _ignored(refusal or "")
+    found = screen_event(event)
+    if isinstance(found, RespondResult):
+        return found
     async with GitHubClient(
         target.repo, target.token, api_url=target.api_url, transport=target.transport
     ) as gh:
+        # The association is only a pre-filter: a MEMBER or COLLABORATOR can be read-only.
+        if not await gh.has_write_access(found.author):
+            return _ignored(_NO_WRITE_ACCESS)
         pull = await gh.get_pull(found.pr)
         meta = parse_meta(pull.body)
         refusal = _pull_refusal(pull, meta)
         if refusal is not None or meta is None:
             return _ignored(refusal or "")
         # Only replies by the PR's author (the identity apimend acts as) answer anything.
-        comments = await gh.unanswered_comments(pull.number, replier=pull.author)
+        unanswered = await gh.unanswered_comments(pull.number, replier=pull.author)
+        comments = [c for c in unanswered if await _writer(gh, c)]
         if not comments:
             _log.info("respond.nothing_to_do", reason="no unanswered comments")
             return RespondResult(action="nothing_to_do", reason="no unanswered comments")
@@ -234,7 +275,20 @@ async def respond_github(
             budget: RunBudget | None,
         ) -> RespondResult:
             body = render_reply(result, requests, run_id, _cost(budget))
-            reply_id = await gh.post_reply(pull.number, body, marker)
+            try:
+                reply_id = await gh.post_reply(pull.number, body, marker)
+            except GitHubError:
+                if result.pushed is None:
+                    raise
+                # The commit is on the branch but its comments are still unanswered: the
+                # next trigger would apply the same instructions again. Try once more.
+                _log.warning(
+                    "respond.reply_failed_after_push",
+                    sha=result.pushed,
+                    pr=pull.number,
+                    answered=marker.answered,
+                )
+                reply_id = await gh.post_reply(pull.number, body, marker)
             _log.info("respond.replied", reason=reason, pushed=result.pushed is not None)
             return RespondResult(
                 action="replied", reason=reason, reply_id=reply_id, revision=result, budget=budget
@@ -281,6 +335,10 @@ async def respond_github(
         except BranchMovedError:
             revision = RevisionResult(moved=True)
         except _KNOWN_ERRORS as exc:
-            _log.warning("respond.revision_failed", error=type(exc).__name__)
+            _log.warning(
+                "respond.revision_failed",
+                error=type(exc).__name__,
+                message=scrub_token(str(exc), target.token)[:_LOGGED_MESSAGE],
+            )
             revision = RevisionResult(notes=[error_note(exc)])
         return await reply(revision, requests, "revision", stages.budget)

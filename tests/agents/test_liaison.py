@@ -469,3 +469,13 @@ def test_reply_never_shows_critic_objections() -> None:
     assert "MODEL TEXT" not in reply
     assert "COMMENT TEXT" not in reply
     assert "Run `run1`" in reply
+
+
+def test_reply_with_no_change_is_neutral() -> None:
+    requests = [ChangeRequest(comment_ids=[1], instruction="COMMENT TEXT")]
+
+    reply = render_reply(RevisionResult(), requests, "run1", None)
+
+    assert "apimend made no change for this request. Nothing was pushed." in reply
+    assert "needed" not in reply  # makes no claim about why
+    assert "## Verification" not in reply

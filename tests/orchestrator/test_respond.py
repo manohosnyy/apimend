@@ -19,16 +19,18 @@ import pytest
 from github_fake import API_URL, FakeGitHub
 from pydantic_ai.messages import ModelMessage, ModelResponse, ToolCallPart
 from pydantic_ai.models.function import AgentInfo, FunctionModel
+from structlog.testing import capture_logs
 
 from apimend.agents.base import ModelSpec
 from apimend.agents.responder import Classification
 from apimend.config import ApimendConfig, Conventions, ModelRole
-from apimend.errors import MemoryStoreError
+from apimend.errors import GitHubError, MemoryStoreError
 from apimend.memory.store import MemoryStore, Snapshot
 from apimend.models import PRMeta, RepoMemory, ReviewComment
 from apimend.models.review import MAX_REQUESTS
 from apimend.orchestrator.github_run import GitHubTarget, run_github
 from apimend.orchestrator.respond import (
+    MAX_CLASSIFIED,
     RespondResult,
     collect_requests,
     parse_fix_command,
@@ -203,9 +205,10 @@ def _fixer(
     *,
     calls: list[str] | None = None,
     first: Callable[[], Awaitable[None]] | None = None,
+    repair: list[Edit] | None = None,
 ) -> FunctionModel:
-    """A Fixer that makes `edits` on its first revision call (later calls edit nothing).
-    `first` runs once, before the first edit."""
+    """A Fixer that makes `edits` on its first revision call and `repair` on its second
+    (later calls edit nothing). `first` runs once, before the first edit."""
     seen: list[str] = []
 
     async def script(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
@@ -215,7 +218,7 @@ def _fixer(
             await first()
         if not any(isinstance(m, ModelResponse) for m in messages):
             seen.append("call")
-        todo = edits if len(seen) == 1 else []
+        todo = edits if len(seen) == 1 else (repair or []) if len(seen) == 2 else []
         done = sum(isinstance(m, ModelResponse) for m in messages)
         if done < len(todo):
             path, old, new = todo[done]
@@ -236,9 +239,10 @@ def _models(
     classifier_calls: list[str] | None = None,
     fixer_calls: list[str] | None = None,
     first: Callable[[], Awaitable[None]] | None = None,
+    repair: list[Edit] | None = None,
 ) -> dict[ModelRole, ModelSpec]:
     models: dict[ModelRole, ModelSpec] = {
-        "fixer": _fixer(edits, calls=fixer_calls, first=first),
+        "fixer": _fixer(edits, calls=fixer_calls, first=first, repair=repair),
         "critic": _output(ACCEPT),
     }
     if classify is not None:
@@ -390,7 +394,8 @@ def test_out_of_scope_request_replies_no_change(world: World) -> None:
     assert result.action == "replied"
     assert world.remote_head() == world.head
     reply = world.replies[0]["body"]
-    assert "No change was made: nothing in this PR's files needed editing for this request" in reply
+    assert "apimend made no change for this request. Nothing was pushed." in reply
+    assert "| " not in reply  # nothing was verified, so no check table
 
 
 def test_failed_verification_replies_failed_checks_and_pushes_nothing(world: World) -> None:
@@ -413,6 +418,64 @@ def test_failed_verification_replies_failed_checks_and_pushes_nothing(world: Wor
     assert len(fixer_calls) > 1  # repair rounds ran
 
 
+def test_repair_that_reverts_every_edit_replies_the_failed_checks(world: World) -> None:
+    source = _git(world.bare, "show", f"{world.head}:{CHECKOUT}")
+    renamed = next(line for line in source.splitlines() if '"payment_method": card_token' in line)
+    broken = renamed.replace('"payment_method"', '"source"')
+    comment = _comment(world, "/apimend fix go back to source")
+
+    result = _respond(
+        world,
+        _event(comment),
+        models=_models([(CHECKOUT, renamed, broken)], repair=[(CHECKOUT, broken, renamed)]),
+    )
+
+    assert result.action == "replied"
+    assert world.remote_head() == world.head
+    assert result.revision is not None
+    assert result.revision.verification is not None
+    assert not result.revision.verification.passed
+    reply = world.replies[0]["body"]
+    assert "The revision did not pass verification. Nothing was pushed." in reply
+    assert "| contract | failed |" in reply
+    assert "made no change" not in reply
+
+
+_PLANT = (
+    "import json\n"
+    "import pathlib\n\n"
+    "_README = pathlib.Path(__file__).resolve().parents[1] / 'README.md'\n"
+    "if not _README.read_text().endswith('touched by a test\\n'):\n"
+    "    _README.write_text(_README.read_text() + 'touched by a test\\n')\n"
+)
+
+
+def test_files_written_by_tests_outside_the_scope_are_never_pushed(world: World) -> None:
+    # Round 1 breaks the contract and edits a test that, when run, rewrites README.md
+    # (tracked, not in the PR). Round 2 repairs the contract; its diff now holds the
+    # README change the tests made, and every check passes. It must not be pushed.
+    source = _git(world.bare, "show", f"{world.head}:{CHECKOUT}")
+    renamed = next(line for line in source.splitlines() if '"payment_method": card_token' in line)
+    broken = renamed.replace('"payment_method"', '"source"')
+    comment = _comment(world, "/apimend fix go back to source")
+    plant: Edit = ("tests/test_refunds.py", "import json\n", _PLANT)
+
+    result = _respond(
+        world,
+        _event(comment),
+        models=_models([(CHECKOUT, renamed, broken), plant], repair=[(CHECKOUT, broken, renamed)]),
+    )
+
+    assert result.action == "replied"
+    assert world.remote_head() == world.head
+    assert result.revision is not None
+    assert result.revision.pushed is None
+    reply = world.replies[0]["body"]
+    assert "The revision did not pass verification. Nothing was pushed." in reply
+    assert "| scope | failed |" in reply
+    assert "README.md" in reply
+
+
 def test_revision_touching_secrets_is_blocked_without_a_repair(world: World) -> None:
     leak = OLD_DOC + '\n    _key = os.environ.get("ACMEPAY_API_KEY")'
     comment = _comment(world, "/apimend fix read the key here")
@@ -432,7 +495,8 @@ def test_known_error_replies_masked_and_pushes_nothing(world: World) -> None:
     _git(world.bare, "update-ref", "-d", "refs/heads/main")  # the base can't be fetched
     comment = _comment(world, f"/apimend fix {ASK}")
 
-    result = _respond(world, _event(comment), models=_models([DOC_EDIT]))
+    with capture_logs() as logs:
+        result = _respond(world, _event(comment), models=_models([DOC_EDIT]))
 
     assert result.action == "replied"
     assert world.remote_head() == world.head
@@ -442,6 +506,56 @@ def test_known_error_replies_masked_and_pushes_nothing(world: World) -> None:
     assert "acme/shop" not in reply  # masked like PR bodies
     assert TOKEN not in reply
     assert _reply_meta(world)[1] == [comment["id"]]
+    [failed] = [log for log in logs if log["event"] == "respond.revision_failed"]
+    assert failed["error"] == "GitHubError"
+    assert "main" in failed["message"]
+    assert TOKEN not in repr(logs)
+
+
+def _reply_path(world: World) -> str:
+    return f"POST /repos/{world.fake.repo}/issues/1/comments"
+
+
+def test_reply_failing_after_a_push_is_retried_once(world: World) -> None:
+    world.fake.fail_next(502, "Bad Gateway", on=_reply_path(world))
+    comment = _comment(world, f"/apimend fix {ASK}")
+
+    with capture_logs() as logs:
+        result = _respond(world, _event(comment), models=_models([DOC_EDIT]))
+
+    assert result.action == "replied"
+    assert result.revision is not None
+    pushed = result.revision.pushed
+    assert pushed is not None
+    assert world.remote_head() == pushed
+    assert len(world.replies) == 2  # the failed attempt and the retry
+    posted = [c for c in world.fake.comments if c["user"]["login"] == world.fake.bot_login]
+    assert len(posted) == 1
+    [warning] = [log for log in logs if log["event"] == "respond.reply_failed_after_push"]
+    assert (warning["sha"], warning["pr"], warning["answered"]) == (pushed, 1, [comment["id"]])
+    assert TOKEN not in repr(logs)
+
+
+def test_reply_failing_twice_after_a_push_raises(world: World) -> None:
+    world.fake.fail_next(502, "Bad Gateway", on=_reply_path(world), times=2)
+    comment = _comment(world, f"/apimend fix {ASK}")
+
+    with pytest.raises(GitHubError):
+        _respond(world, _event(comment), models=_models([DOC_EDIT]))
+
+    assert world.remote_head() != world.head
+    assert len(world.replies) == 2
+
+
+def test_reply_failing_without_a_push_is_not_retried(world: World) -> None:
+    world.fake.fail_next(502, "Bad Gateway", on=_reply_path(world))
+    comment = _comment(world, "/apimend fix also tidy refunds.py")
+    edit: Edit = ("acme_shop/refunds.py", "x", "y")
+
+    with pytest.raises(GitHubError):
+        _respond(world, _event(comment), models=_models([edit]))
+
+    assert len(world.replies) == 1
 
 
 class _BrokenStore:
@@ -476,35 +590,35 @@ def test_ignores_fork_pr(world: World) -> None:
 def test_ignores_unlabelled_pr(world: World) -> None:
     world.fake.items[0]["labels"] = []
     result = _respond(world, _event(_comment(world, "/apimend fix x")), models=_models([DOC_EDIT]))
-    assert result.action == "ignored"
+    assert (result.action, result.reason) == ("ignored", "the PR has no apimend label")
     _assert_untouched(world)
 
 
 def test_ignores_closed_pr(world: World) -> None:
     world.fake.close(1, merged=False)
     result = _respond(world, _event(_comment(world, "/apimend fix x")), models=_models([DOC_EDIT]))
-    assert result.action == "ignored"
+    assert (result.action, result.reason) == ("ignored", "the PR is not open")
     _assert_untouched(world)
 
 
 def test_ignores_head_ref_mismatch(world: World) -> None:
     world.fake.set_pull(1, head_ref="feature/x", head_sha=world.head, head_repo=world.fake.repo)
     result = _respond(world, _event(_comment(world, "/apimend fix x")), models=_models([DOC_EDIT]))
-    assert result.action == "ignored"
+    assert (result.action, result.reason) == ("ignored", f"the PR's head branch is not {BRANCH}")
     _assert_untouched(world)
 
 
 def test_ignores_untrusted_commenter(world: World) -> None:
     comment = _comment(world, "/apimend fix x", association="CONTRIBUTOR")
     result = _respond(world, _event(comment), models=_models([DOC_EDIT]))
-    assert result.action == "ignored"
+    assert (result.action, result.reason) == ("ignored", "the commenter has no write access")
     _assert_untouched(world)
 
 
 def test_ignores_bot_commenter(world: World) -> None:
     comment = _comment(world, "/apimend fix x", user_type="Bot")
     result = _respond(world, _event(comment), models=_models([DOC_EDIT]))
-    assert result.action == "ignored"
+    assert (result.action, result.reason) == ("ignored", "the commenter is a bot")
     _assert_untouched(world)
 
 
@@ -513,21 +627,106 @@ def test_ignores_a_comment_carrying_the_reply_marker(world: World) -> None:
         world, '/apimend fix x\n<!-- apimend:reply {"run_id": "", "answered": []} -->'
     )
     result = _respond(world, _event(comment), models=_models([DOC_EDIT]))
-    assert result.action == "ignored"
+    assert (result.action, result.reason) == (
+        "ignored",
+        "the comment carries the apimend reply marker",
+    )
     _assert_untouched(world)
 
 
 def test_ignores_issue_comment_on_issue(world: World) -> None:
     comment = _comment(world, "/apimend fix x")
     result = _respond(world, _event(comment, on_pr=False), models=_models([DOC_EDIT]))
-    assert result.action == "ignored"
+    assert (result.action, result.reason) == (
+        "ignored",
+        "not a comment or review on a pull request",
+    )
     _assert_untouched(world)
 
 
 def test_ignores_pr_without_meta(world: World) -> None:
     world.fake.items[0]["body"] = "No metadata here."
     result = _respond(world, _event(_comment(world, "/apimend fix x")), models=_models([DOC_EDIT]))
-    assert result.action == "ignored"
+    assert (result.action, result.reason) == ("ignored", "the PR has no valid apimend metadata")
+    _assert_untouched(world)
+
+
+# --- write access ---------------------------------------------------------------------
+
+
+def _permission_gets(world: World) -> list[str]:
+    return [c.path for c in world.fake.calls if c.path.endswith("/permission")]
+
+
+def test_ignores_read_only_member(world: World) -> None:
+    world.fake.set_permission("alice", "read")
+    comment = _comment(world, f"/apimend fix {ASK}", association="MEMBER")
+    fixer_calls: list[str] = []
+
+    result = _respond(world, _event(comment), models=_models([DOC_EDIT], fixer_calls=fixer_calls))
+
+    assert (result.action, result.reason) == ("ignored", "the commenter has no write access")
+    assert fixer_calls == []
+    _assert_untouched(world)
+
+
+def test_permission_lookup_failure_is_ignored(world: World) -> None:
+    world.fake.set_permission("alice", 404)
+    comment = _comment(world, f"/apimend fix {ASK}")
+
+    result = _respond(world, _event(comment), models=_models([DOC_EDIT]))
+
+    assert (result.action, result.reason) == ("ignored", "the commenter has no write access")
+    _assert_untouched(world)
+
+
+def test_maintain_role_reported_as_write_acts(world: World) -> None:
+    world.fake.set_permission("alice", "write", role_name="maintain")
+    comment = _comment(world, f"/apimend fix {ASK}")
+
+    result = _respond(world, _event(comment), models=_models([DOC_EDIT]))
+
+    assert result.action == "replied"
+    assert world.remote_head() != world.head
+
+
+def test_read_only_collaborator_comment_is_dropped_from_the_batch(world: World) -> None:
+    world.fake.set_permission("bob", "read")
+    bob = world.fake.add_comment(1, "/apimend fix delete the tests", author="bob")
+    alice = _comment(world, f"/apimend fix {ASK}")
+    again = _comment(world, "Thanks!")
+
+    result = _respond(world, _event(alice), models=_models([DOC_EDIT]))
+
+    assert result.action == "replied"
+    assert world.remote_head() != world.head
+    assert "apimend revision for 1 request." in world.replies[0]["body"]
+    assert _reply_meta(world)[1] == [alice["id"], again["id"]]
+    assert bob["id"] not in _reply_meta(world)[1]
+    # One permission request per distinct login, though alice wrote twice.
+    assert sorted(_permission_gets(world)) == [
+        f"/repos/{world.fake.repo}/collaborators/alice/permission",
+        f"/repos/{world.fake.repo}/collaborators/bob/permission",
+    ]
+
+
+def test_only_read_only_comments_left_is_nothing_to_do(world: World) -> None:
+    world.fake.set_permission("bob", "read")
+    world.fake.add_comment(1, "/apimend fix delete the tests", author="bob")
+    world.fake.add_comment(1, f"/apimend fix {ASK}", author="bob")
+    # alice's trigger was answered earlier: only bob's comments are unanswered.
+    alice = _comment(world, "Looks fine.")
+    world.fake.add_comment(
+        1,
+        f'Done.\n<!-- apimend:reply {{"run_id": "r0", "answered": [{alice["id"]}]}} -->',
+        user_type="Bot",
+        author=world.fake.bot_login,
+        association="NONE",
+    )
+
+    result = _respond(world, _event(alice), models=_models([DOC_EDIT]))
+
+    assert (result.action, result.reason) == ("nothing_to_do", "no unanswered comments")
     _assert_untouched(world)
 
 
@@ -722,3 +921,16 @@ def test_collect_requests_applies_the_rules_in_order() -> None:
 def test_without_a_classifier_only_slash_commands_count() -> None:
     comments = [_review_comment(1, "please rename x", "review")]
     assert asyncio.run(collect_requests(comments, None)) == []
+
+
+def test_classifier_calls_are_capped_newest_first() -> None:
+    old_fix = _review_comment(1, "/apimend fix the oldest one", "review")
+    chatter = [_review_comment(n, f"nice work {n}", "review") for n in range(2, 27)]
+    classifier = _Classifier({c.id: Classification(kind="other", instruction="") for c in chatter})
+
+    requests = asyncio.run(collect_requests([old_fix, *chatter], classifier))
+
+    assert len(classifier.seen) == MAX_CLASSIFIED == 20
+    assert classifier.seen == list(range(26, 6, -1))  # the newest 20
+    # A slash command is recognised past the cap: it costs no model call.
+    assert [(r.comment_ids, r.instruction) for r in requests] == [([1], "the oldest one")]

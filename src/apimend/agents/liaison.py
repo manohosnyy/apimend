@@ -286,7 +286,7 @@ def _verification_section(report: VerificationReport | None) -> list[str]:
 
 NO_FIXER_NOTE = "apimend can't revise PRs without a fixer model (`models.fixer`)."
 _MOVED = "The branch moved while apimend worked on it; nothing was pushed. Comment again to retry."
-_NO_CHANGE = "No change was made: nothing in this PR's files needed editing for this request."
+_NO_CHANGE = "apimend made no change for this request. Nothing was pushed."
 _NOT_VERIFIED = "The revision did not pass verification. Nothing was pushed."
 _NOTHING_PUSHED = "Nothing was pushed."
 

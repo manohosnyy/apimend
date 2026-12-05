@@ -8,16 +8,20 @@ secret guard; the full PR diff (merge base → worktree) is verified like a fix:
 guard, tests, contract, webhooks, lint, types and the Critic, with repair rounds.
 
 Only a verified, non-empty revision is committed, on top of the fetched head, and pushed
-with a lease on that head: if anyone pushed meanwhile, nothing is pushed. The PR's
-title, body, meta block and draft state are never touched, and nothing is merged.
+with a lease on that head: if anyone pushed meanwhile, nothing is pushed. Every file it
+changes must be one of the PR's files or a test file (never `conftest.py`): the tests
+verification runs can write anywhere, and a change they made fails the `scope` check.
+The PR's title, body, meta block and draft state are never touched, and nothing is
+merged.
 """
 
 from __future__ import annotations
 
 from collections.abc import Sequence
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 from apimend.agents.analyst import StaticAnalyst
+from apimend.agents.fixer import is_test_file
 from apimend.agents.planner import StaticPlanner
 from apimend.agents.watcher import StaticWatcher
 from apimend.errors import BranchMovedError, SecretGuardError, ToolError
@@ -107,6 +111,35 @@ def _guard(revision: str) -> VerificationReport | None:
     return None
 
 
+_SHOWN_FILES = 5
+
+
+def _scope_check(
+    report: VerificationReport, files: Sequence[str], scope: frozenset[str]
+) -> VerificationReport:
+    """`report` with a failed `scope` check when a changed file is neither in the PR's
+    files nor a test file (or is a `conftest.py`). The Fixer can't edit those, but the
+    tests a verification ran can write any file, and a repair round's diff picks the
+    change up: it must never be committed."""
+    outside = [
+        f
+        for f in files
+        if PurePosixPath(f).name == "conftest.py" or (f not in scope and not is_test_file(f))
+    ]
+    if not outside:
+        return report
+    _log.warning("revise.out_of_scope", files=len(outside))
+    shown = ", ".join(outside[:_SHOWN_FILES])
+    if len(outside) > _SHOWN_FILES:
+        shown += f" and {len(outside) - _SHOWN_FILES} more"
+    check = CheckResult(
+        name="scope",
+        status="failed",
+        summary=f"files outside this PR's files and tests changed: {shown}",
+    )
+    return report.model_copy(update={"checks": [*report.checks, check]})
+
+
 async def revise_pr(
     repo: Path,
     pull: PullInfo,
@@ -144,11 +177,14 @@ async def revise_pr(
         watched = await _pipeline(manifest, meta, from_spec).run(start, stop_after=Stage.WATCHED)
         patch = await fixer.revise(requests, watched, base=base, scope=scope)
         rounds = 0
+        report: VerificationReport | None = None  # the last verification, once there is one
         while True:
             revision = await sandbox.diff(root)
             if not revision:
                 _log.info("revise.no_change", rounds=rounds)
-                return RevisionResult()
+                # After a repair round that reverted every edit, the reply must show the
+                # failed checks, not claim that nothing needed changing.
+                return RevisionResult(verification=report)
             files = await sandbox.changed_files(root)
             planned = await _pipeline(manifest, meta, from_spec).run(
                 watched, stop_after=Stage.PLANNED
@@ -164,6 +200,8 @@ async def revise_pr(
             rounds += 1
             patch = await fixer.revise(requests, state, base=base, scope=scope, feedback=feedback)
         _log.info("revise.verified", passed=report.passed, rounds=rounds, files=len(files))
+        if report.passed:
+            report = _scope_check(report, files, scope)
         if not report.passed:
             return RevisionResult(files=files, verification=report)
         sha = await sandbox.commit_detached(

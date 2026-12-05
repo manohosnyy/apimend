@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+import re
 import shutil
 import signal
 import tempfile
@@ -39,6 +40,7 @@ ENV_ALLOWLIST = (
 MAX_OUTPUT_BYTES = 1_048_576  # keep the last 1 MiB of each stream
 DEFAULT_TIMEOUT = 60.0
 _CHUNK = 65_536
+_SHA_RE = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
 _BOT_IDENTITY = ("-c", "user.name=apimend", "-c", "user.email=apimend@localhost")
 
 
@@ -118,9 +120,15 @@ async def run_command(
     return CommandResult(argv=args, returncode=code, stdout=stdout, stderr=stderr)
 
 
-async def run_git(args: Sequence[str], *, cwd: Path, timeout: float = DEFAULT_TIMEOUT) -> str:
+async def run_git(
+    args: Sequence[str],
+    *,
+    cwd: Path,
+    timeout: float = DEFAULT_TIMEOUT,
+    env: Mapping[str, str] | None = None,
+) -> str:
     """Run git; raise `SandboxError` with git's stderr on failure. Returns stdout."""
-    result = await run_command(["git", *args], cwd=cwd, timeout=timeout)
+    result = await run_command(["git", *args], cwd=cwd, timeout=timeout, env=env)
     if result.returncode != 0:
         command = next((a for a in args if not a.startswith("-") and "=" not in a), "")
         raise SandboxError(f"git {command} failed: {result.stderr.strip()}".replace("  ", " "))
@@ -136,8 +144,9 @@ class Worktree:
 
 
 def _check_rev(rev: str) -> str:
-    """A revision is never read as an option (`--output=...`) by the git that gets it."""
-    if not rev or rev.startswith("-"):
+    """One revision, never an option (`--output=...`), a negation (`^a`) or a range
+    (`a..b`, `a...b`)."""
+    if not rev or rev.startswith(("-", "^")) or ".." in rev:
         raise SandboxError(f"invalid revision: {rev!r}")
     return rev
 
@@ -148,9 +157,10 @@ async def resolve_commit(git_root: Path, ref: str) -> str:
         ["git", "rev-parse", "--verify", "--quiet", f"{_check_rev(ref)}^{{commit}}"],
         cwd=git_root,
     )
-    if result.returncode != 0:
+    sha = result.stdout.strip()
+    if result.returncode != 0 or not _SHA_RE.fullmatch(sha):
         raise SandboxError(f"unknown revision: {ref!r}")
-    return result.stdout.strip()
+    return sha
 
 
 async def create_worktree(repo: Path, ref: str = "HEAD") -> Worktree:
@@ -213,22 +223,30 @@ async def diff(repo_dir: Path) -> str:
 
 async def diff_since(repo_dir: Path, base: str) -> str:
     """Unified diff of the working tree against commit `base` (committed and uncommitted
-    changes together), paths relative to `repo_dir`; same options as `diff`."""
-    return await run_git(["diff", *_DIFF_OPTIONS, _check_rev(base), "--"], cwd=repo_dir)
+    changes together), paths relative to `repo_dir`; same options as `diff`.
+
+    `base` is resolved to one commit first: a range or a negation would make git
+    compare two commits and silently leave the working tree out."""
+    sha = await resolve_commit(repo_dir, base)
+    return await run_git(["diff", *_DIFF_OPTIONS, sha, "--"], cwd=repo_dir)
 
 
 async def files_since(repo_dir: Path, base: str) -> list[str]:
     """Files (relative to `repo_dir`) whose working-tree content differs from `base`."""
-    out = await run_git(
-        ["diff", "--name-only", "--relative", "-z", _check_rev(base), "--"], cwd=repo_dir
-    )
+    sha = await resolve_commit(repo_dir, base)
+    out = await run_git(["diff", "--name-only", "--relative", "-z", sha, "--"], cwd=repo_dir)
     return sorted(name for name in out.split("\0") if name)
 
 
 async def merge_base(git_root: Path, a: str, b: str) -> str:
     """The best common ancestor of commits `a` and `b`."""
-    out = await run_git(["merge-base", _check_rev(a), _check_rev(b)], cwd=git_root)
-    return out.strip()
+    result = await run_command(["git", "merge-base", _check_rev(a), _check_rev(b)], cwd=git_root)
+    base = result.stdout.strip()
+    if result.returncode == 1 and not base and not result.stderr.strip():
+        raise SandboxError(f"no common ancestor of {a} and {b}")
+    if result.returncode != 0 or not base:
+        raise SandboxError(f"git merge-base failed: {result.stderr.strip()}")
+    return base
 
 
 async def file_at_head(repo_dir: Path, file: str) -> str | None:

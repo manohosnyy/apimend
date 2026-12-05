@@ -212,3 +212,32 @@ def test_commit_detached_refuses_a_worktree_on_a_branch(
     with pytest.raises(SandboxError, match="detached"):
         asyncio.run(scenario())
     assert _git(repo, "rev-parse", "someone") == second
+
+
+@pytest.mark.parametrize("base", ["main~1..main", "main~1...main", "^main"])
+def test_diff_since_refuses_a_range(two_commits: tuple[Path, str, str], base: str) -> None:
+    repo, _, _ = two_commits
+
+    with pytest.raises(SandboxError):
+        asyncio.run(diff_since(repo, base))
+    with pytest.raises(SandboxError):
+        asyncio.run(files_since(repo, base))
+
+
+def test_diff_since_accepts_a_ref_name(two_commits: tuple[Path, str, str]) -> None:
+    repo, first, _ = two_commits
+    (repo / "sub" / "a.py").write_text("x = 3\n", encoding="utf-8")
+
+    assert asyncio.run(diff_since(repo, "main~1")) == asyncio.run(diff_since(repo, first))
+    assert asyncio.run(files_since(repo, "main~1")) == ["sub/a.py"]
+
+
+def test_merge_base_without_a_common_ancestor(two_commits: tuple[Path, str, str]) -> None:
+    repo, _, second = two_commits
+    _git(repo, "checkout", "-q", "--orphan", "lonely")
+    (repo / "c.py").write_text("z = 1\n", encoding="utf-8")
+    _git(repo, "rm", "-rq", "--cached", "sub")
+    lonely = _commit(repo, "lonely")
+
+    with pytest.raises(SandboxError, match="no common ancestor"):
+        asyncio.run(merge_base(repo, second, lonely))

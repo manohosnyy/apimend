@@ -57,7 +57,9 @@ _REPO_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
 _MAX_PAGES = 20
 _MAX_MESSAGE = 200
 _TIMEOUT = 30.0
-_PUSH_TIMEOUT = 120.0
+# Staging transfers (copy in, authenticated fetch or push, copy back) can carry a
+# repository's full history.
+TRANSFER_TIMEOUT = 600.0
 
 
 class PullInfo(BaseModel):
@@ -564,7 +566,6 @@ _MOVED = ("(stale info)", "(fetch first)", "(non-fast-forward)")
 # git's messages are matched below, so they must not be translated.
 _C_LOCALE = {"LC_ALL": "C"}
 _FETCH_NS = "refs/apimend/fetch/"
-_FETCH_TIMEOUT = 300.0
 _MISSING_REF_RE = re.compile(r"couldn't find remote ref (\S+)")
 _SHA_RE = re.compile(r"[0-9a-f]{40}")
 # Deliberately narrower than git's ref-name rules: plain names only, so a branch can
@@ -585,6 +586,29 @@ def _token_env(server: str, token: str) -> tuple[dict[str, str], str]:
         "GIT_CONFIG_VALUE_1": f"AUTHORIZATION: basic {encoded}",
     }
     return env, encoded
+
+
+async def _init_staging(tmp: Path, *, accept_shallow: bool = False) -> Path:
+    """A fresh bare repo in `tmp` for the token-bearing git to run in.
+
+    No template (`--template=`) and no global or system config: the repo's tests share
+    HOME and could plant an `init.templateDir` whose `config` (a proxy, `sslVerify`)
+    would otherwise be copied in and honoured by the authenticated command."""
+    staging = tmp / "staging.git"
+    await sandbox.run_git(
+        [*_ISOLATED_GIT, "init", "--quiet", "--bare", "--template=", str(staging)],
+        cwd=tmp,
+        env=_ISOLATED_ENV,
+    )
+    if accept_shallow:
+        # actions/checkout clones with depth 1: let the staging repo take a shallow
+        # history. GitHub already has the commits below the shallow boundary.
+        await sandbox.run_git(
+            [*_ISOLATED_GIT, "config", "receive.shallowUpdate", "true"],
+            cwd=staging,
+            env=_ISOLATED_ENV,
+        )
+    return staging
 
 
 async def push_branch(
@@ -611,18 +635,11 @@ async def push_branch(
     server = server_url.rstrip("/")
     ref = f"refs/heads/{branch}"
     with tempfile.TemporaryDirectory(prefix="apimend-push-") as tmp:
-        staging = Path(tmp) / "staging.git"
-        await sandbox.run_git(
-            [*_ISOLATED_GIT, "init", "--quiet", "--bare", str(staging)], cwd=Path(tmp)
-        )
-        # actions/checkout clones with depth 1: let the staging repo take a shallow history.
-        # GitHub already has the commits below the shallow boundary.
-        await sandbox.run_git(
-            [*_ISOLATED_GIT, "config", "receive.shallowUpdate", "true"], cwd=staging
-        )
+        staging = await _init_staging(Path(tmp), accept_shallow=True)
         await sandbox.run_git(
             [*_ISOLATED_GIT, "push", "--quiet", "--no-verify", str(staging), f"{ref}:{ref}"],
             cwd=git_root,
+            timeout=TRANSFER_TIMEOUT,
         )
         env, encoded = _token_env(server, token)
         result = await sandbox.run_command(
@@ -636,7 +653,7 @@ async def push_branch(
                 f"{ref}:{ref}",
             ],
             cwd=staging,
-            timeout=_PUSH_TIMEOUT,
+            timeout=TRANSFER_TIMEOUT,
             env=env,
         )
     if result.returncode != 0:
@@ -659,10 +676,7 @@ async def delete_branch(
     server = server_url.rstrip("/")
     ref = f"refs/heads/{branch}"
     with tempfile.TemporaryDirectory(prefix="apimend-push-") as tmp:
-        staging = Path(tmp) / "staging.git"
-        await sandbox.run_git(
-            [*_ISOLATED_GIT, "init", "--quiet", "--bare", str(staging)], cwd=Path(tmp)
-        )
+        staging = await _init_staging(Path(tmp))
         env, encoded = _token_env(server, token)
         result = await sandbox.run_command(
             [
@@ -675,7 +689,7 @@ async def delete_branch(
                 f":{ref}",
             ],
             cwd=staging,
-            timeout=_PUSH_TIMEOUT,
+            timeout=TRANSFER_TIMEOUT,
             env=env,
         )
     if result.returncode != 0:
@@ -724,10 +738,7 @@ async def fetch_refs(
     server = server_url.rstrip("/")
     names = ", ".join(branches)
     with tempfile.TemporaryDirectory(prefix="apimend-fetch-") as tmp:
-        staging = Path(tmp) / "staging.git"
-        await sandbox.run_git(
-            [*_ISOLATED_GIT, "init", "--quiet", "--bare", str(staging)], cwd=Path(tmp)
-        )
+        staging = await _init_staging(Path(tmp))
         env, encoded = _token_env(server, token)
         result = await sandbox.run_command(
             [
@@ -740,7 +751,7 @@ async def fetch_refs(
                 *(f"+refs/heads/{b}:{_FETCH_NS}{b}" for b in branches),
             ],
             cwd=staging,
-            timeout=_FETCH_TIMEOUT,
+            timeout=TRANSFER_TIMEOUT,
             env={**env, **_C_LOCALE},
         )
         if result.returncode != 0:
@@ -762,7 +773,7 @@ async def fetch_refs(
                 *(f"+{_FETCH_NS}{b}:{_FETCH_NS}{b}" for b in branches),
             ],
             cwd=git_root,
-            timeout=_FETCH_TIMEOUT,
+            timeout=TRANSFER_TIMEOUT,
             env={**_ISOLATED_ENV, **_C_LOCALE},
         )
         if local.returncode != 0:
@@ -814,16 +825,11 @@ async def push_commit(
     server = server_url.rstrip("/")
     ref = f"refs/heads/{branch}"
     with tempfile.TemporaryDirectory(prefix="apimend-push-") as tmp:
-        staging = Path(tmp) / "staging.git"
-        await sandbox.run_git(
-            [*_ISOLATED_GIT, "init", "--quiet", "--bare", str(staging)], cwd=Path(tmp)
-        )
-        await sandbox.run_git(
-            [*_ISOLATED_GIT, "config", "receive.shallowUpdate", "true"], cwd=staging
-        )
+        staging = await _init_staging(Path(tmp), accept_shallow=True)
         await sandbox.run_git(
             [*_ISOLATED_GIT, "push", "--quiet", "--no-verify", str(staging), f"{sha}:{ref}"],
             cwd=git_root,
+            timeout=TRANSFER_TIMEOUT,
         )
         env, encoded = _token_env(server, token)
         result = await sandbox.run_command(
@@ -837,7 +843,7 @@ async def push_commit(
                 f"{sha}:{ref}",
             ],
             cwd=staging,
-            timeout=_PUSH_TIMEOUT,
+            timeout=TRANSFER_TIMEOUT,
             env={**env, **_C_LOCALE},
         )
     if result.returncode != 0:

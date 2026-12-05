@@ -40,7 +40,7 @@ ENV_ALLOWLIST = (
 MAX_OUTPUT_BYTES = 1_048_576  # keep the last 1 MiB of each stream
 DEFAULT_TIMEOUT = 60.0
 _CHUNK = 65_536
-_SHA_RE = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
+_OBJECT_ID_RE = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")  # SHA-1 or SHA-256
 _BOT_IDENTITY = ("-c", "user.name=apimend", "-c", "user.email=apimend@localhost")
 
 
@@ -158,7 +158,7 @@ async def resolve_commit(git_root: Path, ref: str) -> str:
         cwd=git_root,
     )
     sha = result.stdout.strip()
-    if result.returncode != 0 or not _SHA_RE.fullmatch(sha):
+    if result.returncode != 0 or not _OBJECT_ID_RE.fullmatch(sha):
         raise SandboxError(f"unknown revision: {ref!r}")
     return sha
 

@@ -567,7 +567,7 @@ _MOVED = ("(stale info)", "(fetch first)", "(non-fast-forward)")
 _C_LOCALE = {"LC_ALL": "C"}
 _FETCH_NS = "refs/apimend/fetch/"
 _MISSING_REF_RE = re.compile(r"couldn't find remote ref (\S+)")
-_SHA_RE = re.compile(r"[0-9a-f]{40}")
+_SHA1_HEX_RE = re.compile(r"[0-9a-f]{40}")
 # Deliberately narrower than git's ref-name rules: plain names only, so a branch can
 # never be read as an option (`-x`), a refspec (`+a`, `a:b`) or a revision (`a~1`, `@{-1}`).
 _BRANCH_PART_RE = re.compile(r"[A-Za-z0-9_+-][A-Za-z0-9._+-]*")
@@ -611,6 +611,31 @@ async def _init_staging(tmp: Path, *, accept_shallow: bool = False) -> Path:
     return staging
 
 
+def _quote_config(value: str) -> str:
+    escaped = value.replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\\n")
+    return f'"{escaped}"'
+
+
+def _copy_env(tmp: Path, git_root: Path) -> dict[str, str]:
+    """Environment for the token-free git that copies commits between the checkout and
+    the staging repo (pushes into it, or fetches back out of it).
+
+    Over local transport git strips `-c` options before spawning the staging side
+    (receive-pack), so `core.hooksPath=/dev/null` does not reach it; with the user's
+    global config, a global hooksPath hook would run in staging and could plant a proxy
+    in its config for the token-bearing command. `GIT_CONFIG_GLOBAL` is inherited, so it
+    points at a file in `tmp` (deleted with the staging repo) that holds only the
+    checkout's `safe.directory` (CI sets that globally for container checkouts)."""
+    config = tmp / "copy.gitconfig"
+    config.write_text(f"[safe]\n\tdirectory = {_quote_config(str(git_root.resolve()))}\n")
+    return {
+        **_ISOLATED_ENV,
+        "GIT_CONFIG_GLOBAL": str(config),
+        "GIT_TERMINAL_PROMPT": "0",
+        **_C_LOCALE,
+    }
+
+
 async def push_branch(
     git_root: Path,
     *,
@@ -640,6 +665,7 @@ async def push_branch(
             [*_ISOLATED_GIT, "push", "--quiet", "--no-verify", str(staging), f"{ref}:{ref}"],
             cwd=git_root,
             timeout=TRANSFER_TIMEOUT,
+            env=_copy_env(Path(tmp), git_root),
         )
         env, encoded = _token_env(server, token)
         result = await sandbox.run_command(
@@ -710,7 +736,7 @@ def _check_remote_branch(branch: str) -> str:
 
 
 def _check_sha(sha: str) -> str:
-    if not _SHA_RE.fullmatch(sha):
+    if not _SHA1_HEX_RE.fullmatch(sha):
         raise GitHubError(f"invalid commit sha: {sha!r}")
     return sha
 
@@ -774,7 +800,7 @@ async def fetch_refs(
             ],
             cwd=git_root,
             timeout=TRANSFER_TIMEOUT,
-            env={**_ISOLATED_ENV, **_C_LOCALE},
+            env=_copy_env(Path(tmp), git_root),
         )
         if local.returncode != 0:
             detail = _scrub(local.stderr.strip(), token, encoded)[-_MAX_MESSAGE * 2 :]
@@ -830,6 +856,7 @@ async def push_commit(
             [*_ISOLATED_GIT, "push", "--quiet", "--no-verify", str(staging), f"{sha}:{ref}"],
             cwd=git_root,
             timeout=TRANSFER_TIMEOUT,
+            env=_copy_env(Path(tmp), git_root),
         )
         env, encoded = _token_env(server, token)
         result = await sandbox.run_command(

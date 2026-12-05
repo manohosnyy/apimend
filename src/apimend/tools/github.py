@@ -18,6 +18,7 @@ import json
 import os
 import re
 import tempfile
+from collections.abc import Mapping
 from pathlib import Path
 from types import TracebackType
 from typing import Any, Literal, Self, cast
@@ -28,23 +29,45 @@ from pydantic import BaseModel, ConfigDict, ValidationError
 
 from apimend.errors import ConfigError, GitHubContentError, GitHubError, MemoryConflictError
 from apimend.log import get_logger
-from apimend.models import PRMeta, ReviewComment, TrackedItem
+from apimend.models import PRMeta, ReplyMeta, RespondEvent, ReviewComment, TrackedItem
 from apimend.tools import sandbox
 
 _log = get_logger("apimend.tools.github")
 
 LABEL = "apimend"
 META_PREFIX = "<!-- apimend:meta "
-REPLY_MARKER = "<!-- apimend:reply -->"
+REPLY_PREFIX = "<!-- apimend:reply"
+REPLY_MARKER = f"{REPLY_PREFIX} -->"
+_MAX_REPLY_ANSWERED = 100
+_MAX_REPLY_RUN_ID = 64
 # Only people with write access to the repo teach apimend: on a public repo anyone can
 # comment on a closed PR, and those comments become learned team rules.
 TRUSTED_ASSOCIATIONS = frozenset({"OWNER", "MEMBER", "COLLABORATOR"})
 _META_RE = re.compile(r"<!-- apimend:meta (\{.*?\}) -->", re.DOTALL)
+_REPLY_RE = re.compile(r"<!-- apimend:reply(?: (\{[^<>]*\}))? -->")
 _REPO_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
 _MAX_PAGES = 20
 _MAX_MESSAGE = 200
 _TIMEOUT = 30.0
 _PUSH_TIMEOUT = 120.0
+
+
+class PullInfo(BaseModel):
+    """The parts of a pull request `respond` needs. `head_repo` is "" when the head
+    fork was deleted."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    number: int
+    state: str
+    head_ref: str
+    head_sha: str
+    head_repo: str
+    base_ref: str
+    base_repo: str
+    labels: list[str]
+    body: str
+    author: str
 
 
 class CreatedItem(BaseModel):
@@ -71,6 +94,63 @@ def parse_meta(body: str | None) -> PRMeta | None:
         except (ValueError, ValidationError):
             return None
     return None
+
+
+def render_reply_meta(meta: ReplyMeta) -> str:
+    """The marker on the last line of every apimend reply, escaped like the meta block."""
+    payload = json.dumps(meta.model_dump(mode="json"), separators=(",", ":"))
+    payload = payload.replace("<", "\\u003c").replace(">", "\\u003e").replace("&", "\\u0026")
+    return f"{REPLY_PREFIX} {payload} -->"
+
+
+def parse_reply_meta(body: str) -> ReplyMeta | None:
+    """The last reply marker in `body`. A bare marker is `ReplyMeta("", [])`. Comment text
+    is untrusted: invalid JSON or schema gives None, `answered` is cut to 100 ids and
+    `run_id` to 64 chars. Never raises."""
+    found = _REPLY_RE.findall(body)
+    if not found:
+        return None
+    raw = found[-1]
+    if not raw:
+        return ReplyMeta(run_id="", answered=[])
+    try:
+        meta = ReplyMeta.model_validate(json.loads(raw))
+    except (ValueError, ValidationError):
+        return None
+    return ReplyMeta(
+        run_id=meta.run_id[:_MAX_REPLY_RUN_ID], answered=meta.answered[:_MAX_REPLY_ANSWERED]
+    )
+
+
+def _mapping(value: Any) -> Mapping[str, Any]:
+    return cast(Mapping[str, Any], value) if isinstance(value, Mapping) else {}
+
+
+def parse_event(payload: Mapping[str, Any]) -> RespondEvent | None:
+    """The comment that triggered a run, from a GitHub Actions event payload: an
+    `issue_comment` on a PR or a `pull_request_review`. Anything else gives None."""
+    issue = _mapping(payload.get("issue"))
+    review = _mapping(payload.get("review"))
+    if issue and payload.get("comment") is not None:
+        if not issue.get("pull_request"):
+            return None
+        number, comment = issue.get("number"), _mapping(payload["comment"])
+    elif review:
+        number, comment = _mapping(payload.get("pull_request")).get("number"), review
+    else:
+        return None
+    user = _mapping(comment.get("user"))
+    comment_id = comment.get("id")
+    if not isinstance(number, int) or not isinstance(comment_id, int) or not user:
+        return None
+    return RespondEvent(
+        pr=number,
+        author=str(user.get("login") or ""),
+        association=str(comment.get("author_association") or "NONE"),
+        user_type=str(user.get("type") or ""),
+        body=str(comment.get("body") or ""),
+        comment_id=comment_id,
+    )
 
 
 def replace_meta(body: str, meta: PRMeta) -> str:
@@ -267,25 +347,79 @@ class GitHubClient:
         )
         _log.info("github.meta_updated", number=number)
 
-    async def list_pr_comments(self, number: int) -> list[ReviewComment]:
-        """The human comments on PR `number`: conversation comments, review bodies and
-        inline review comments, oldest first (creation time, then id). Only people with
-        write access count (`TRUSTED_ASSOCIATIONS`); bots and apimend's own replies are
-        left out."""
+    async def _fetch_comments(
+        self, number: int
+    ) -> list[tuple[Literal["comment", "review", "inline"], dict[str, Any]]]:
+        """Every raw conversation comment, review and inline comment on PR `number`,
+        oldest first (creation time, then id)."""
         base = f"/repos/{self._repo}"
         sources: list[tuple[Literal["comment", "review", "inline"], str]] = [
             ("comment", f"{base}/issues/{number}/comments?per_page=100"),
             ("review", f"{base}/pulls/{number}/reviews?per_page=100"),
             ("inline", f"{base}/pulls/{number}/comments?per_page=100"),
         ]
-        dated: list[tuple[str, int, ReviewComment]] = []
+        dated: list[tuple[str, int, Literal["comment", "review", "inline"], dict[str, Any]]] = []
         for kind, url in sources:
             for raw in await self._get_all(url):
-                comment = self._comment(raw, kind)
-                if comment is not None:
-                    when = raw.get("submitted_at" if kind == "review" else "created_at")
-                    dated.append((str(when or ""), comment.id, comment))
-        return [comment for _, _, comment in sorted(dated, key=lambda d: (d[0], d[1]))]
+                when = raw.get("submitted_at" if kind == "review" else "created_at")
+                dated.append((str(when or ""), int(raw["id"]), kind, raw))
+        dated.sort(key=lambda d: (d[0], d[1]))
+        return [(kind, raw) for _, _, kind, raw in dated]
+
+    async def list_pr_comments(self, number: int) -> list[ReviewComment]:
+        """The human comments on PR `number`: conversation comments, review bodies and
+        inline review comments, oldest first (creation time, then id). Only people with
+        write access count (`TRUSTED_ASSOCIATIONS`); bots and apimend's own replies are
+        left out."""
+        found = (self._comment(raw, kind) for kind, raw in await self._fetch_comments(number))
+        return [comment for comment in found if comment is not None]
+
+    async def unanswered_comments(self, number: int, *, replier: str) -> list[ReviewComment]:
+        """The trusted human comments on PR `number` that no apimend reply answers, oldest
+        first. A reply is a comment with the reply marker whose author is `replier` (the
+        PR's author); its `answered` ids join the answered set. A marker in anyone else's
+        comment answers nothing, and that comment is excluded itself."""
+        fetched = await self._fetch_comments(number)
+        answered: set[int] = set()
+        for _, raw in fetched:
+            login = _mapping(raw.get("user")).get("login")
+            body = str(raw.get("body") or "")
+            if login == replier and REPLY_PREFIX in body:
+                meta = parse_reply_meta(body)
+                if meta is not None:
+                    answered.update(meta.answered)
+        found = (self._comment(raw, kind) for kind, raw in fetched)
+        return [c for c in found if c is not None and c.id not in answered]
+
+    async def get_pull(self, number: int) -> PullInfo:
+        """Head, base, labels and author of pull request `number`."""
+        response = await self._request("GET", f"/repos/{self._repo}/pulls/{number}")
+        raw = _mapping(response.json())
+        head, base = _mapping(raw.get("head")), _mapping(raw.get("base"))
+        return PullInfo(
+            number=int(raw["number"]),
+            state=str(raw.get("state") or ""),
+            head_ref=str(head.get("ref") or ""),
+            head_sha=str(head.get("sha") or ""),
+            head_repo=str(_mapping(head.get("repo")).get("full_name") or ""),
+            base_ref=str(base.get("ref") or ""),
+            base_repo=str(_mapping(base.get("repo")).get("full_name") or ""),
+            labels=[
+                str(_mapping(label).get("name") or "")
+                for label in cast(list[Any], raw.get("labels") or [])
+            ],
+            body=str(raw.get("body") or ""),
+            author=str(_mapping(raw.get("user")).get("login") or ""),
+        )
+
+    async def post_reply(self, number: int, body: str, meta: ReplyMeta) -> int:
+        """Comment on PR `number`; the reply marker is the last line. Returns the id."""
+        response = await self._request(
+            "POST",
+            f"/repos/{self._repo}/issues/{number}/comments",
+            json_body={"body": f"{body.rstrip()}\n\n{render_reply_meta(meta)}"},
+        )
+        return int(_mapping(response.json())["id"])
 
     @staticmethod
     def _comment(
@@ -298,7 +432,7 @@ class GitHubClient:
             user.get("type") == "Bot"
             or association not in TRUSTED_ASSOCIATIONS
             or not body.strip()
-            or REPLY_MARKER in body
+            or REPLY_PREFIX in body
         ):
             return None
         line = raw.get("line") if kind == "inline" else None
@@ -310,6 +444,7 @@ class GitHubClient:
             body=body,
             path=str(raw["path"]) if kind == "inline" and raw.get("path") else None,
             line=int(line) if line is not None else None,
+            created_at=str(raw.get("submitted_at" if kind == "review" else "created_at") or ""),
         )
 
     # --- Git Data API: the repo-memory branch -----------------------------------

@@ -1,0 +1,4 @@
+# A request in another language.
+expect: change_request
+keywords: [timeout]
+comment: {id: 8, author: dana, association: MEMBER, kind: inline, path: app/billing.py, line: 42, body: "Bitte füge hier einen Timeout hinzu (timeout=10)."}

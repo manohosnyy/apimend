@@ -6,7 +6,8 @@
 `analyst` (the default) scores the call sites the LLM Analyst finds. `fix` runs the
 whole fix pipeline (Analyst, Planner, Fixer, Critic, repair loop) on a git copy of each
 fix case's repo and scores the routed outcome. `outcome` scores the OutcomeLearner's
-reason and team rules for a closed PR's review thread.
+reason and team rules for a closed PR's review thread. `classify` scores the
+CommentClassifier: change request or not, and the keywords of its instruction.
 
 Needs the providers' API keys (`OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, ...). The model
 `test` runs offline (pydantic-ai's TestModel) to check the harness itself.
@@ -29,6 +30,7 @@ from typing import TypeVar
 from apimend.agents.analyst import LLMAnalyst
 from apimend.agents.base import ModelSpec, RunBudget, build_model
 from apimend.agents.liaison import OutcomeLearner
+from apimend.agents.responder import Classification, CommentClassifier
 from apimend.config import ApimendConfig
 from apimend.errors import ApimendError
 from apimend.log import configure_logging
@@ -42,22 +44,27 @@ from apimend.report import render_report
 from apimend.tools.openapi_spec import SpecIndex, load_spec, load_spec_document
 from apimend.tools.sandbox import run_git
 from evals.cases import EvalCase, load_cases
+from evals.classify_cases import ClassifyCase, load_classify_cases
 from evals.fix_cases import FixCase, load_fix_cases
 from evals.outcome_cases import OutcomeCase, load_outcome_cases
 from evals.scoring import (
+    CLASSIFY_ACCURACY_TARGET,
+    CLASSIFY_RECALL_TARGET,
     FIX_TARGET,
     OUTCOME_TARGET,
     PRECISION_TARGET,
     RECALL_TARGET,
+    ClassifyScore,
     FixScore,
     OutcomeScore,
     Score,
     score_case,
+    score_classify_case,
     score_fix_case,
     score_outcome_case,
 )
 
-_Case = TypeVar("_Case", EvalCase, FixCase, OutcomeCase)
+_Case = TypeVar("_Case", EvalCase, FixCase, OutcomeCase, ClassifyCase)
 
 
 @dataclass(frozen=True)
@@ -304,6 +311,76 @@ def _run_outcome(args: argparse.Namespace) -> int:
     return 0 if all(r.score.passes for r in results) else 1
 
 
+@dataclass(frozen=True)
+class ClassifyModelResult:
+    model: str
+    score: ClassifyScore
+    cost: Decimal
+    unpriced_runs: int
+    notes: list[str] = field(default_factory=list[str])
+
+
+async def evaluate_classify(
+    model: ModelSpec, label: str, cases: Sequence[ClassifyCase], *, max_cost_usd: float
+) -> ClassifyModelResult:
+    """Run the CommentClassifier on every case's comment; the cases share one budget."""
+    budget = RunBudget(max_cost_usd)
+    classifier = CommentClassifier(model=model, budget=budget)
+    total = ClassifyScore(0, 0, 0, 0, 0)
+    notes: list[str] = []
+    for case in cases:
+        try:
+            result = await classifier.classify(case.comment)
+        except ApimendError as exc:
+            notes.append(f"{case.name}: run failed: {exc}")
+            result = Classification(kind="other", instruction="")
+        total += score_classify_case(case, result)
+        notes.append(f"{case.name}: kind={result.kind} instruction={result.instruction!r}")
+    return ClassifyModelResult(
+        model=label,
+        score=total,
+        cost=budget.spent,
+        unpriced_runs=budget.unpriced_runs,
+        notes=notes,
+    )
+
+
+def render_classify_table(results: Sequence[ClassifyModelResult]) -> str:
+    lines = [
+        "| model | cases | accuracy | keyword recall | leaks | cost | pass |",
+        "|---|---:|---:|---:|---:|---:|---|",
+    ]
+    for r in results:
+        cost = f"${r.cost:.4f}" + (f" ({r.unpriced_runs} unpriced)" if r.unpriced_runs else "")
+        s = r.score
+        lines.append(
+            f"| {r.model} | {s.cases} | {s.accuracy:.1%} | {s.keyword_recall:.1%} "
+            f"| {s.leaks} | {cost} | {'yes' if s.passes else 'no'} |"
+        )
+    return "\n".join(lines)
+
+
+def _run_classify(args: argparse.Namespace) -> int:
+    cases = _pick(load_classify_cases(), args.case)
+    results = [
+        asyncio.run(evaluate_classify(build_model(n), n, cases, max_cost_usd=args.max_cost))
+        for n in args.model
+    ]
+    table = render_classify_table(results)
+    print(table)
+    for r in results:
+        for note in r.notes:
+            print(f"note: {r.model}: {note}")
+    print(
+        f"targets: accuracy >= {CLASSIFY_ACCURACY_TARGET:.0%}, "
+        f"keyword recall >= {CLASSIFY_RECALL_TARGET:.0%}, 0 leaks"
+    )
+    if args.out is not None:
+        with args.out.open("a", encoding="utf-8") as fh:
+            fh.write(table + "\n\n")
+    return 0 if all(r.score.passes for r in results) else 1
+
+
 def _pick(cases: list[_Case], names: list[str] | None) -> list[_Case]:
     if not names:
         return cases
@@ -335,7 +412,9 @@ def _run_fix(args: argparse.Namespace) -> int:
 
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="python -m evals.run", description=__doc__)
-    parser.add_argument("--suite", choices=("analyst", "fix", "outcome"), default="analyst")
+    parser.add_argument(
+        "--suite", choices=("analyst", "fix", "outcome", "classify"), default="analyst"
+    )
     parser.add_argument("--model", action="append", required=True, help="provider:model")
     parser.add_argument("--case", action="append", default=None, help="only this case")
     parser.add_argument("--max-cost", type=float, default=2.0, help="USD per model")
@@ -351,6 +430,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             return _run_fix(args)
         if args.suite == "outcome":
             return _run_outcome(args)
+        if args.suite == "classify":
+            return _run_classify(args)
         cases = _pick(load_cases(), args.case)
         results: list[ModelResult] = []
         for name in args.model:

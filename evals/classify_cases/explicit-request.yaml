@@ -1,0 +1,4 @@
+# An explicit request on an inline comment.
+expect: change_request
+keywords: [wrapper, refund]
+comment: {id: 1, author: dana, association: MEMBER, kind: inline, path: app/billing.py, line: 42, body: "Please route this call through the HTTP wrapper instead of calling requests directly, and keep the refund reason in the payload."}

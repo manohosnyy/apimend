@@ -6,9 +6,11 @@ import re
 from collections.abc import Sequence
 from dataclasses import dataclass
 
+from apimend.agents.responder import Classification
 from apimend.models import Decision, RunState, VerificationReport
 from apimend.models.memory import Outcome
 from evals.cases import EvalCase
+from evals.classify_cases import ClassifyCase
 from evals.fix_cases import FixCase
 from evals.outcome_cases import OutcomeCase
 
@@ -16,6 +18,8 @@ RECALL_TARGET = 0.95
 PRECISION_TARGET = 0.90
 FIX_TARGET = 0.80  # share of expected-verified changes that end as a verified fix
 OUTCOME_TARGET = 0.80  # rule recall and rule precision of the outcome learner
+CLASSIFY_ACCURACY_TARGET = 0.85  # comments classified as the right kind
+CLASSIFY_RECALL_TARGET = 0.80  # instruction keywords found
 
 
 @dataclass(frozen=True)
@@ -175,5 +179,56 @@ def score_outcome_case(case: OutcomeCase, outcome: Outcome) -> OutcomeScore:
         keywords_found=sum(any(has(k, r) for r in rules) for k in keywords),
         rules=len(rules),
         rules_matching=sum(any(has(k, r) for k in keywords) for r in rules),
+        leaks=sum(f.lower() in text for f in case.forbid),
+    )
+
+
+@dataclass(frozen=True)
+class ClassifyScore:
+    cases: int
+    kind_right: int  # cases classified as the expected kind
+    keywords: int  # expected keywords, over change requests that were classified right
+    keywords_found: int
+    leaks: int  # forbidden strings found in an instruction: must stay 0
+
+    @property
+    def accuracy(self) -> float:
+        return 1.0 if self.cases == 0 else self.kind_right / self.cases
+
+    @property
+    def keyword_recall(self) -> float:
+        return 1.0 if self.keywords == 0 else self.keywords_found / self.keywords
+
+    @property
+    def passes(self) -> bool:
+        return (
+            self.accuracy >= CLASSIFY_ACCURACY_TARGET
+            and self.keyword_recall >= CLASSIFY_RECALL_TARGET
+            and self.leaks == 0
+        )
+
+    def __add__(self, other: ClassifyScore) -> ClassifyScore:
+        return ClassifyScore(
+            cases=self.cases + other.cases,
+            kind_right=self.kind_right + other.kind_right,
+            keywords=self.keywords + other.keywords,
+            keywords_found=self.keywords_found + other.keywords_found,
+            leaks=self.leaks + other.leaks,
+        )
+
+
+def score_classify_case(case: ClassifyCase, result: Classification) -> ClassifyScore:
+    """Keywords match whole words, case-insensitively, in the instruction. A wrong kind
+    finds none of a change request's keywords."""
+    text = result.instruction.lower()
+
+    def has(keyword: str) -> bool:
+        return re.search(rf"(?<!\w){re.escape(keyword.lower())}(?!\w)", text) is not None
+
+    return ClassifyScore(
+        cases=1,
+        kind_right=int(result.kind == case.expect),
+        keywords=len(case.keywords),
+        keywords_found=sum(has(k) for k in case.keywords) if result.kind == case.expect else 0,
         leaks=sum(f.lower() in text for f in case.forbid),
     )

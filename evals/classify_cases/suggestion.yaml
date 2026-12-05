@@ -1,0 +1,4 @@
+# A request phrased as a suggestion.
+expect: change_request
+keywords: [wrapper]
+comment: {id: 2, author: dana, association: MEMBER, kind: inline, path: app/billing.py, line: 42, body: "Could we use the wrapper here?"}

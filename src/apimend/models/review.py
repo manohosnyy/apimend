@@ -4,7 +4,10 @@ from __future__ import annotations
 
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
+
+MAX_INSTRUCTION_CHARS = 1000
+MAX_REQUESTS = 10
 
 
 class ReviewComment(BaseModel):
@@ -19,3 +22,37 @@ class ReviewComment(BaseModel):
     body: str
     path: str | None = None
     line: int | None = None
+    created_at: str = ""
+
+
+class ChangeRequest(BaseModel):
+    """One `/apimend fix` instruction, with the comment ids it answers."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    comment_ids: list[int] = Field(min_length=1)
+    instruction: str = Field(max_length=MAX_INSTRUCTION_CHARS)
+    path: str | None = None
+    line: int | None = None
+
+
+class ReplyMeta(BaseModel):
+    """The JSON inside an apimend reply's marker comment."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    run_id: str
+    answered: list[int]
+
+
+class RespondEvent(BaseModel):
+    """The comment event that triggered `apimend respond`."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    pr: int
+    author: str
+    association: str
+    user_type: str
+    body: str
+    comment_id: int

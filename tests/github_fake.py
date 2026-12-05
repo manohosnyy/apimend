@@ -139,7 +139,7 @@ class FakeGitHub:
         if bot:
             user_type = "Bot"
         default_login = "ci-bot[bot]" if user_type == "Bot" else "alice"
-        user = {"login": author or default_login, "type": user_type}
+        user = {"login": default_login if author is None else author, "type": user_type}
         number_id = len(self.comments) + 1
         when = created_at or f"2026-11-21T00:{number_id // 60:02d}:{number_id % 60:02d}Z"
         comment: dict[str, Any] = {

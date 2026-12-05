@@ -12,6 +12,7 @@ from apimend.models.change import ChangeEvent
 from apimend.models.delivery import Decision, Delivery
 from apimend.models.fix import Patch, RepairFeedback
 from apimend.models.impact import ImpactReport
+from apimend.models.memory import LearnedRule
 from apimend.models.plan import MigrationPlan
 from apimend.models.verification import VerificationReport
 
@@ -58,6 +59,8 @@ class RunState(BaseModel):
     deliveries: list[Delivery] = Field(default_factory=list[Delivery])
     repair_rounds: list[RepairRound] = Field(default_factory=list[RepairRound])
     notes: list[str] = Field(default_factory=list[str])  # run-level events for the report
+    learned_rules: list[LearnedRule] = Field(default_factory=list[LearnedRule])
+    branch: str | None = None
 
     @property
     def source_dir(self) -> Path:

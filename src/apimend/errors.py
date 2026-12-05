@@ -31,6 +31,26 @@ class GitHubError(ToolError):
     """A GitHub API call or a push to GitHub failed."""
 
 
+class GitHubContentError(GitHubError):
+    """GitHub answered a file read with something apimend cannot read as a file: a
+    directory, no base64 content (e.g. a file over 1 MB) or malformed base64."""
+
+
+class MemoryStoreError(ToolError):
+    """Repo memory could not be loaded or saved.
+
+    `revision` is the store revision the failure was found at, when known, so a caller
+    that rebuilds memory can still compare-and-swap against it."""
+
+    def __init__(self, message: str, *, revision: str | None = None) -> None:
+        super().__init__(message)
+        self.revision = revision
+
+
+class MemoryConflictError(MemoryStoreError):
+    """The memory store changed under us (compare-and-swap lost)."""
+
+
 class AgentError(ApimendError):
     """An agent failed to produce valid structured output after its retries."""
 

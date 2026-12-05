@@ -19,9 +19,10 @@ from apimend.agents.base import RunBudget, build_model, resolve_model
 from apimend.agents.repo_tools import sanitize
 from apimend.agents.watcher import LLMWatcher
 from apimend.config import CONFIG_FILE, ApimendConfig, find_config, load_config
-from apimend.errors import ApimendError, ConfigError
+from apimend.errors import ApimendError, ConfigError, MemoryStoreError
 from apimend.log import configure_logging
-from apimend.models import RunState
+from apimend.memory.local_store import LocalStore
+from apimend.models import LearnedRule, RunState
 from apimend.orchestrator.drafting import (
     draft_path,
     draft_release,
@@ -433,6 +434,7 @@ def fix(
                 test_env=test_env,
                 from_document=from_document,
                 stages=stages,
+                learned_rules=_local_learned_rules(repo, settings),
             )
         )
         try:
@@ -447,6 +449,26 @@ def fix(
             typer.echo(_cost_line(stages.budget))
         if code:
             raise typer.Exit(code=code)
+
+
+def _local_learned_rules(repo: Path, settings: ApimendConfig) -> list[LearnedRule]:
+    """Rules in `<repo>/.apimend/state.json`, read-only; none if off, absent or unreadable."""
+    path = repo / ".apimend" / "state.json"
+    if not settings.conventions.learn:
+        return []
+    if path.is_symlink():
+        typer.echo("warning: ignoring .apimend/state.json (symlink)", err=True)
+        return []
+    if not path.is_file():
+        return []
+    try:
+        snapshot = asyncio.run(LocalStore(path).load())
+    except MemoryStoreError as exc:
+        typer.echo(
+            f"warning: ignoring .apimend/state.json ({sanitize(str(exc), _NOTE_CHARS)})", err=True
+        )
+        return []
+    return snapshot.memory.learned_rules() if snapshot is not None else []
 
 
 def _github_token() -> str:
@@ -584,6 +606,10 @@ def run(
             except OSError as exc:
                 raise ConfigError(f"cannot write summary {summary_path}: {exc}") from exc
         typer.echo(_run_summary(result))
+        if result.notes:
+            typer.echo("Memory:")
+            for note in result.notes:
+                typer.echo(f"- {sanitize(note, _NOTE_CHARS)}")
         if result.budget is not None:
             typer.echo(_cost_line(result.budget))
 

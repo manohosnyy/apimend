@@ -12,6 +12,7 @@ about changes the table routes elsewhere.
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
@@ -30,6 +31,7 @@ from apimend.models import (
     ChangeEvent,
     FixStrategy,
     ImpactReport,
+    LearnedRule,
     MigrationPlan,
     RunState,
     WebhookRef,
@@ -136,7 +138,11 @@ def _site_lines(files: RepoFiles, sites: list[CallSite]) -> str:
 
 
 def build_planner_prompt(
-    event: ChangeEvent, sites: list[CallSite], files: RepoFiles, conventions: Conventions
+    event: ChangeEvent,
+    sites: list[CallSite],
+    files: RepoFiles,
+    conventions: Conventions,
+    learned: Sequence[LearnedRule] = (),
 ) -> str:
     transforms = "\n".join(f"- {t.model_dump_json()}" for t in event.transforms) or "- none"
     convention_lines = [
@@ -144,6 +150,15 @@ def build_planner_prompt(
         f"Test style: {conventions.test_style or 'not set'}",
         *(f"Note: {n}" for n in conventions.notes),
     ]
+    learned_block = (
+        [
+            "",
+            "Learned from past reviews (follow unless a team rule says otherwise):",
+            repo_data("\n".join(f"- {r.text} (PR #{r.pr})" for r in learned)),
+        ]
+        if learned
+        else []
+    )
     return "\n".join(
         [
             f"Change: {event.change_id} ({event.fixability})",
@@ -155,8 +170,9 @@ def build_planner_prompt(
             f"Manifest guidance: {event.guidance or 'none'}",
             "",
             "<repo-data>",
-            "Repository conventions:",
+            "Team rules (from .apimend.yml; these always win):",
             repo_data("\n".join(convention_lines)),
+            *learned_block,
             "",
             "Affected call sites (file:line client: code):",
             repo_data(_site_lines(files, sites)),
@@ -209,7 +225,9 @@ class LLMPlanner:
             return plan
         root = state.source_dir
         files = self._files.setdefault(root, RepoFiles(root))
-        prompt = build_planner_prompt(event, plan.sites, files, self._conventions)
+        prompt = build_planner_prompt(
+            event, plan.sites, files, self._conventions, state.learned_rules
+        )
         try:
             decision = await run_structured(
                 self._agent, prompt, deps=PlannerDeps(files), budget=self._budget

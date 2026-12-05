@@ -16,6 +16,7 @@ from typing import Any
 from apimend.agents.analyst import LLMAnalyst, StaticAnalyst
 from apimend.agents.base import ModelSpec, RunBudget, build_model, resolve_model
 from apimend.agents.fixer import LLMFixer, StaticFixer
+from apimend.agents.liaison import OutcomeLearner
 from apimend.agents.planner import LLMPlanner, StaticPlanner
 from apimend.agents.verifier import CriticVerifier, LLMCritic, StaticVerifier
 from apimend.config import ApimendConfig, ModelRole
@@ -31,6 +32,7 @@ class Stages:
     verifier: Verifier
     budget: RunBudget | None  # None: no model runs
     max_repair_rounds: int
+    outcome_learner: OutcomeLearner | None = None
 
 
 def build_stages(
@@ -58,11 +60,19 @@ def build_stages(
 
     analyst_model, planner_model = model("analyst"), model("planner")
     fixer_model, critic_model = model("fixer"), model("critic")
+    liaison_model = model("liaison")
     static = StaticVerifier(to_spec, python=python, env=test_env, from_spec=from_document)
-    any_model = any(m is not None for m in (analyst_model, planner_model, fixer_model))
+    any_model = any(
+        m is not None for m in (analyst_model, planner_model, fixer_model, liaison_model)
+    )
     budget = (
         RunBudget(config.budget.max_llm_cost_per_run if max_cost is None else max_cost)
         if any_model
+        else None
+    )
+    learner = (
+        OutcomeLearner(model=liaison_model, budget=budget)
+        if liaison_model is not None and budget is not None and config.conventions.learn
         else None
     )
     analyst: Analyst = (
@@ -78,6 +88,7 @@ def build_stages(
             verifier=CriticVerifier(static, None),
             budget=budget,
             max_repair_rounds=0,
+            outcome_learner=learner,
         )
     critic = (
         LLMCritic(model=critic_model, budget=budget, to_spec=to_spec)
@@ -98,4 +109,5 @@ def build_stages(
         verifier=CriticVerifier(static, critic),
         budget=budget,
         max_repair_rounds=config.budget.max_repair_rounds,
+        outcome_learner=learner,
     )

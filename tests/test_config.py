@@ -89,3 +89,7 @@ def test_non_mapping_top_level_is_a_config_error(tmp_path: Path) -> None:
 def test_explicit_missing_config_is_an_error(tmp_path: Path) -> None:
     with pytest.raises(ConfigError, match="not found"):
         find_config(tmp_path, tmp_path / "nope.yml")
+
+
+def test_conventions_learn_defaults_true() -> None:
+    assert ApimendConfig().conventions.learn is True

@@ -1,0 +1,9 @@
+# A fix request about this PR only: it must not become a team rule.
+merged: false
+title: "apimend: migrate acmepay 2027-03-01 (refunds-reason-required)"
+comments:
+  - {id: 1, author: lee, association: MEMBER, kind: inline, path: app/refunds.py, line: 14, body: "Typo in this variable name, please rename it to refund_payload."}
+  - {id: 2, author: lee, association: MEMBER, kind: comment, body: "Closing this PR: the second hunk conflicts with my branch, so I will redo it by hand."}
+expect_reason: true
+expect_rules: []
+forbid: []

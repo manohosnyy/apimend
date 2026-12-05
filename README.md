@@ -71,6 +71,12 @@ version: 1
 autonomy: draft_pr   # report | issue | draft_pr | pr  (apimend never merges)
 ```
 
+Repo memory lives on the orphan branch `apimend/state` (`memory.json`), committed through the API once per run:
+
+- The job needs `contents: write` for that branch too. If the token can't write it (a 403 on save), the run fails after its PRs and issues were opened; they carry their metadata, so the next run with a writable token rebuilds memory from them.
+- With a personal access token instead of `GITHUB_TOKEN`, the state-branch commits trigger `on: push` workflows. Add `branches-ignore: [apimend/state]` to those workflows' `push` trigger.
+- A branch ruleset or protection rule covering `apimend/state` rejects the ref update; the job summary then shows "memory: not saved after 3 conflicts". Exclude `apimend/state` from rulesets.
+
 Locally, the same thing: `GITHUB_TOKEN=… uv run apimend run <repo> --github-repo OWNER/NAME --manifest … [--spec … --to-spec …]`.
 
 Design: [`docs/design-doc.md`](docs/design-doc.md) · Manifest format: [`docs/manifest-spec.md`](docs/manifest-spec.md) · Build plan: [`IMPLEMENTATION_PLAN.md`](IMPLEMENTATION_PLAN.md)

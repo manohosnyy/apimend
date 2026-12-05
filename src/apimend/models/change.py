@@ -176,3 +176,4 @@ class ChangeEvent(BaseModel):
     evidence: list[str] = Field(default_factory=list[str])
     transforms: list[TransformSpec] = Field(default_factory=list[TransformSpec])
     guidance: str | None = None
+    content_digest: str = ""

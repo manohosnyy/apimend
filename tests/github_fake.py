@@ -1,16 +1,32 @@
-"""An in-memory GitHub REST API for tests, served through `httpx.MockTransport`."""
+"""An in-memory GitHub REST API for tests, served through `httpx.MockTransport`.
+
+Covers the issues/pulls endpoints apimend delivers through, PR comment listings, and a
+small Git Data API (trees, commits, refs, contents) backed by an in-memory object store,
+where a ref moves with `force: false` only as a fast-forward, like GitHub.
+"""
 
 from __future__ import annotations
 
+import base64
+import hashlib
 import json
 import re
 from dataclasses import dataclass, field
 from typing import Any, cast
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import parse_qs, unquote, urlencode, urlparse
 
 import httpx
 
 API_URL = "https://api.github.test"
+STATE_BRANCH = "apimend/state"
+MEMORY_FILE = "memory.json"
+_CLOSED_AT = "2026-11-20T00:00:00Z"
+# (endpoint segment, listing) -> the `add_comment` kind it lists.
+_LISTINGS = {
+    ("issues", "comments"): "comment",
+    ("pulls", "reviews"): "review",
+    ("pulls", "comments"): "inline",
+}
 
 
 @dataclass
@@ -21,12 +37,25 @@ class RecordedCall:
 
 
 @dataclass
+class _Commit:
+    tree: str
+    parents: list[str]
+    message: str
+
+
+@dataclass
 class FakeGitHub:
     repo: str = "acme/shop"
     page_size: int = 100
     items: list[dict[str, Any]] = field(default_factory=list[dict[str, Any]])
     calls: list[RecordedCall] = field(default_factory=list[RecordedCall])
+    comments: list[dict[str, Any]] = field(default_factory=list[dict[str, Any]])
+    refs: dict[str, str] = field(default_factory=dict[str, str])
+    _trees: dict[str, dict[str, str]] = field(default_factory=dict[str, dict[str, str]])
+    _commits: dict[str, _Commit] = field(default_factory=dict[str, _Commit])
     _failure: tuple[int, str, str | None] | None = None
+    # When set, every contents read answers 200 with this JSON (a malformed file answer).
+    contents_payload: Any = None
 
     @property
     def transport(self) -> httpx.MockTransport:
@@ -51,39 +80,110 @@ class FakeGitHub:
             "number": number,
             "html_url": f"https://github.test/{self.repo}/{segment}/{number}",
             "state": state,
+            "closed_at": _CLOSED_AT if state == "closed" else None,
             "body": body,
             "labels": [{"name": name} for name in labels],
         }
         if kind == "pull_request":
-            item["pull_request"] = {"merged_at": "2026-11-20T00:00:00Z" if merged else None}
+            item["pull_request"] = {"merged_at": _CLOSED_AT if merged else None}
         self.items.append(item)
         return item
+
+    def close(self, number: int, *, merged: bool) -> None:
+        item = self.items[number - 1]
+        item["state"] = "closed"
+        item["closed_at"] = _CLOSED_AT
+        if "pull_request" in item:
+            item["pull_request"]["merged_at"] = _CLOSED_AT if merged else None
+
+    def add_comment(
+        self,
+        number: int,
+        body: str,
+        *,
+        kind: str = "comment",
+        bot: bool = False,
+        path: str | None = None,
+        line: int | None = None,
+        association: str = "COLLABORATOR",
+        created_at: str | None = None,
+    ) -> dict[str, Any]:
+        """A comment on PR `number`: `comment` (conversation), `review` (a review body)
+        or `inline` (a review comment on `path`/`line`). Ids are global and ascending;
+        the time (`submitted_at` for a review, else `created_at`) defaults to one second
+        per id."""
+        user = (
+            {"login": "ci-bot[bot]", "type": "Bot"} if bot else {"login": "alice", "type": "User"}
+        )
+        number_id = len(self.comments) + 1
+        when = created_at or f"2026-11-21T00:{number_id // 60:02d}:{number_id % 60:02d}Z"
+        comment: dict[str, Any] = {
+            "id": number_id,
+            "number": number,
+            "kind": kind,
+            "user": user,
+            "author_association": association,
+            "body": body,
+            "submitted_at" if kind == "review" else "created_at": when,
+        }
+        if kind == "inline":
+            comment.update(path=path, line=line)
+        self.comments.append(comment)
+        return comment
+
+    def delete_branch_ref(self, branch: str) -> None:
+        del self.refs[branch]
+
+    def memory_json(self) -> str | None:
+        """`memory.json` on the state branch, or None if the branch or file is absent."""
+        sha = self.refs.get(STATE_BRANCH)
+        if sha is None:
+            return None
+        return self._trees[self._commits[sha].tree].get(MEMORY_FILE)
+
+    def commit_parents(self, sha: str) -> list[str]:
+        return list(self._commits[sha].parents)
 
     @property
     def writes(self) -> list[RecordedCall]:
         return [c for c in self.calls if c.method != "GET"]
 
+    @property
+    def delivery_writes(self) -> list[RecordedCall]:
+        """Writes that deliver a PR or issue: not memory (Git Data API) or body updates."""
+        body_patch = re.compile(rf"/repos/{re.escape(self.repo)}/issues/\d+")
+        return [
+            c
+            for c in self.writes
+            if "/git/" not in c.path and not (c.method == "PATCH" and body_patch.fullmatch(c.path))
+        ]
+
+    # --- request routing -------------------------------------------------------
+
     def _handle(self, request: httpx.Request) -> httpx.Response:
         url = urlparse(str(request.url))
+        path = unquote(url.path)
         payload: dict[str, Any] = json.loads(request.content) if request.content else {}
-        self.calls.append(RecordedCall(request.method, url.path, payload or None))
+        self.calls.append(RecordedCall(request.method, path, payload or None))
         if self._failure is not None:
             status, message, on = self._failure
-            if on is None or f"{request.method} {url.path}".endswith(on):
+            if on is None or f"{request.method} {path}".endswith(on):
                 self._failure = None
                 return httpx.Response(status, json={"message": message})
         base = f"/repos/{self.repo}"
         query = parse_qs(url.query)
-        if request.method == "GET" and url.path == base:
+        if path.startswith(f"{base}/git/") or path.startswith(f"{base}/contents/"):
+            return self._git(request.method, path.removeprefix(base), query, payload)
+        if request.method == "GET" and path == base:
             return httpx.Response(200, json={"default_branch": "main"})
-        if request.method == "GET" and url.path == f"{base}/issues":
-            return self._list(query)
-        if request.method == "POST" and url.path == f"{base}/pulls":
+        if request.method == "GET" and path == f"{base}/issues":
+            return self._list(path, query)
+        if request.method == "POST" and path == f"{base}/pulls":
             item = self.add_item(body=payload["body"], labels=())
             item.update(title=payload["title"], draft=payload["draft"], head=payload["head"])
             item["base"] = payload["base"]
             return httpx.Response(201, json=item)
-        if request.method == "POST" and url.path == f"{base}/issues":
+        if request.method == "POST" and path == f"{base}/issues":
             item = self.add_item(
                 body=payload["body"],
                 kind="issue",
@@ -91,27 +191,135 @@ class FakeGitHub:
             )
             item["title"] = payload["title"]
             return httpx.Response(201, json=item)
-        match = re.fullmatch(rf"{base}/issues/(\d+)/labels", url.path)
+        match = re.fullmatch(rf"{base}/issues/(\d+)/labels", path)
         if request.method == "POST" and match:
             item = self.items[int(match.group(1)) - 1]
             item["labels"] += [{"name": name} for name in cast(list[str], payload["labels"])]
             return httpx.Response(200, json=item["labels"])
-        return httpx.Response(404, json={"message": "Not Found"})
+        match = re.fullmatch(rf"{base}/issues/(\d+)", path)
+        if request.method == "PATCH" and match:
+            item = self._item(int(match.group(1)))
+            if item is None:
+                return _not_found()
+            item["body"] = payload["body"]
+            return httpx.Response(200, json=item)
+        match = re.fullmatch(rf"{base}/(issues|pulls)/(\d+)/(comments|reviews)", path)
+        kind = _LISTINGS.get((match.group(1), match.group(3))) if match else None
+        if request.method == "GET" and match and kind:
+            number = match.group(2)
+            chosen = [c for c in self.comments if c["number"] == int(number) and c["kind"] == kind]
+            public = [{k: v for k, v in c.items() if k not in ("number", "kind")} for c in chosen]
+            return self._page(path, query, public)
+        return _not_found()
 
-    def _list(self, query: dict[str, list[str]]) -> httpx.Response:
+    def _item(self, number: int) -> dict[str, Any] | None:
+        return self.items[number - 1] if 1 <= number <= len(self.items) else None
+
+    def _list(self, path: str, query: dict[str, list[str]]) -> httpx.Response:
         labels = set(query.get("labels", [""])[0].split(",")) - {""}
         matching = [
             item for item in self.items if labels <= {label["name"] for label in item["labels"]}
         ]
+        return self._page(path, query, matching)
+
+    def _page(
+        self, path: str, query: dict[str, list[str]], elements: list[dict[str, Any]]
+    ) -> httpx.Response:
         page = int(query.get("page", ["1"])[0])
         start = (page - 1) * self.page_size
-        chunk = matching[start : start + self.page_size]
         headers: dict[str, str] = {}
-        if start + self.page_size < len(matching):
-            labels_q = ",".join(sorted(labels))
-            nxt = (
-                f"{API_URL}/repos/{self.repo}/issues?state=all&labels={labels_q}"
-                f"&per_page={self.page_size}&page={page + 1}"
+        if start + self.page_size < len(elements):
+            params = {k: v[0] for k, v in query.items() if k not in ("page", "per_page")}
+            params.update(per_page=str(self.page_size), page=str(page + 1))
+            headers["Link"] = f'<{API_URL}{path}?{urlencode(params)}>; rel="next"'
+        return httpx.Response(200, json=elements[start : start + self.page_size], headers=headers)
+
+    # --- Git Data API ----------------------------------------------------------
+
+    def _git(
+        self, method: str, path: str, query: dict[str, list[str]], payload: dict[str, Any]
+    ) -> httpx.Response:
+        if method == "POST" and path == "/git/trees":
+            entries = cast(list[dict[str, str]], payload["tree"])
+            files = {e["path"]: e["content"] for e in entries}
+            sha = _sha("tree", files)
+            self._trees[sha] = files
+            return httpx.Response(201, json={"sha": sha})
+        if method == "POST" and path == "/git/commits":
+            parents = cast(list[str], payload["parents"])
+            if payload["tree"] not in self._trees or any(p not in self._commits for p in parents):
+                return _unprocessable("Tree or parent SHA does not exist")
+            sha = _sha("commit", payload, len(self._commits))
+            self._commits[sha] = _Commit(payload["tree"], list(parents), payload["message"])
+            return httpx.Response(201, json={"sha": sha})
+        if method == "POST" and path == "/git/refs":
+            branch = str(payload["ref"]).removeprefix("refs/heads/")
+            if branch in self.refs:
+                return _unprocessable("Reference already exists")
+            if payload["sha"] not in self._commits:
+                return _unprocessable("Object does not exist")
+            self.refs[branch] = payload["sha"]
+            return httpx.Response(201, json=self._ref_json(branch))
+        if method == "GET" and path.startswith("/git/ref/heads/"):
+            branch = path.removeprefix("/git/ref/heads/")
+            return (
+                httpx.Response(200, json=self._ref_json(branch))
+                if branch in self.refs
+                else _not_found()
             )
-            headers["Link"] = f'<{nxt}>; rel="next"'
-        return httpx.Response(200, json=chunk, headers=headers)
+        if method == "PATCH" and path.startswith("/git/refs/heads/"):
+            branch = path.removeprefix("/git/refs/heads/")
+            if branch not in self.refs:
+                return _unprocessable("Reference does not exist")
+            new = str(payload["sha"])
+            if new not in self._commits:
+                return _unprocessable("Object does not exist")
+            if not payload.get("force") and not self._descends(new, self.refs[branch]):
+                return _unprocessable("Update is not a fast forward")
+            self.refs[branch] = new
+            return httpx.Response(200, json=self._ref_json(branch))
+        if method == "GET" and path.startswith("/contents/") and self.contents_payload is not None:
+            return httpx.Response(200, json=self.contents_payload)
+        if method == "GET" and path.startswith("/contents/"):
+            ref = query.get("ref", [""])[0]
+            sha = self.refs.get(ref, ref)
+            commit = self._commits.get(sha)
+            content = (
+                None
+                if commit is None
+                else self._trees[commit.tree].get(path.removeprefix("/contents/"))
+            )
+            if content is None:
+                return _not_found()
+            encoded = base64.encodebytes(content.encode()).decode()  # newline every 76 chars
+            return httpx.Response(
+                200, json={"type": "file", "encoding": "base64", "content": encoded}
+            )
+        return _not_found()
+
+    def _descends(self, sha: str, ancestor: str) -> bool:
+        pending = [sha]
+        while pending:
+            current = pending.pop()
+            if current == ancestor:
+                return True
+            pending.extend(self._commits[current].parents)
+        return False
+
+    def _ref_json(self, branch: str) -> dict[str, Any]:
+        return {
+            "ref": f"refs/heads/{branch}",
+            "object": {"sha": self.refs[branch], "type": "commit"},
+        }
+
+
+def _sha(*parts: object) -> str:
+    return hashlib.sha256(json.dumps(parts, sort_keys=True).encode()).hexdigest()[:40]
+
+
+def _not_found() -> httpx.Response:
+    return httpx.Response(404, json={"message": "Not Found"})
+
+
+def _unprocessable(message: str) -> httpx.Response:
+    return httpx.Response(422, json={"message": message})

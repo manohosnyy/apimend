@@ -3,10 +3,45 @@ GitHub-mode `run`."""
 
 from __future__ import annotations
 
+import re
+
+from apimend.agents.repo_tools import sanitize
 from apimend.models import CheckResult, MigrationPlan, RunState, SiteOutcome
 from apimend.orchestrator.github_run import RunResult
 from apimend.orchestrator.pipeline import FixResult
 from apimend.orchestrator.policy import unfollowed_in
+from apimend.tools.memory_text import WORD_JOINER
+
+_ENTITIES = {"&": "&amp;", "<": "&lt;", ">": "&gt;"}
+_MARKDOWN_PUNCTUATION = frozenset("\\`*_{}[]()#+-.!|~")
+_MAX_MEMORY_LINE = 500
+_AUTOLINK = re.compile(r"(?i)://|www\.|\bGH(?=-\d)")
+
+
+def memory_line(note: str) -> str:
+    """A memory note as one inert Markdown line: notes can carry model or API text, so
+    markup, links, mentions and issue references must not render. At most 500 characters,
+    cut only between whole escape units."""
+    text = sanitize(note, _MAX_MEMORY_LINE)
+    text = _AUTOLINK.sub(lambda m: m.group(0) + WORD_JOINER, text)
+    units: list[str] = []
+    for i, ch in enumerate(text):
+        if ch in _ENTITIES:
+            units.append(_ENTITIES[ch])
+        elif ch == "#" and text[i + 1 : i + 2].isdigit():
+            units.append("\\#" + WORD_JOINER)
+        elif ch in _MARKDOWN_PUNCTUATION:
+            units.append("\\" + ch)
+        elif ch == "@":
+            units.append("@" + WORD_JOINER)
+        else:
+            units.append(ch)
+    out = ""
+    for unit in units:
+        if len(out) + len(unit) > _MAX_MEMORY_LINE:
+            break
+        out += unit
+    return out
 
 
 def _cell(text: str) -> str:
@@ -139,7 +174,7 @@ def render_summary(result: RunResult) -> str:
     else:
         lines += ["| Change | Action | Why | Link |", "|---|---|---|---|"]
         lines += [
-            f"| `{d.change_id}` | {d.action} | {_cell('; '.join(d.reasons))} "
+            f"| `{d.change_id}` | {d.action} | {memory_line('; '.join(d.reasons))} "
             f"| {links.get(d.change_id, '')} |"
             for d in decisions
         ]
@@ -149,4 +184,6 @@ def render_summary(result: RunResult) -> str:
         lines += ["### Verification", "", "| Check | Status | Summary |", "|---|---|---|"]
         lines += [f"| {c.name} | {c.status} | {_cell(c.summary)} |" for c in report.checks]
         lines.append("")
+    if result.notes:
+        lines += ["### Memory", "", *(f"- {memory_line(note)}" for note in result.notes), ""]
     return "\n".join(lines)

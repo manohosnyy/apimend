@@ -4,7 +4,8 @@ Each transition maps the stage a run has completed to the step that advances it.
 Steps return a new `RunState`; they never mutate the one they were given. A stage
 whose implementation isn't given has no transition, so the run stops before it.
 Watcher -> Analyst -> Planner -> Fixer -> Verifier -> (policy + Liaison). Changes in
-`handled` (already delivered on GitHub) are dropped after the Watcher with a `skip`.
+`handled` (already delivered on GitHub; change id -> why) are dropped after the Watcher
+with a `skip` that gives that reason.
 
 Verification includes the repair loop: while a fix fails verification for a reason a
 repair can address, a `RepairingFixer` gets the feedback, up to `max_repair_rounds`.
@@ -30,6 +31,7 @@ from apimend.log import get_logger
 from apimend.models import (
     Autonomy,
     Decision,
+    LearnedRule,
     MigrationPlan,
     Patch,
     RepairRound,
@@ -111,7 +113,7 @@ class Pipeline:
             Decision(
                 change_id=e.change_id,
                 action="skip",
-                reasons=[f"already handled in {self._handled[e.change_id]}"],
+                reasons=[self._handled[e.change_id]],
             )
             for e in watched
             if e.change_id in self._handled
@@ -415,6 +417,7 @@ async def fix(
     test_env: Mapping[str, str] | None = None,
     from_document: Mapping[str, Any] | None = None,
     stages: Stages | None = None,
+    learned_rules: list[LearnedRule] | None = None,
 ) -> FixResult:
     """Fix, verify and (if verified) commit a local branch, in an isolated worktree.
 
@@ -448,7 +451,8 @@ async def fix(
     commit_error: str | None = None
     async with sandbox.worktree(repo) as wt:
         state = await pipeline.run(
-            RunState(repo=repo, workspace=wt.repo_dir), stop_after=Stage.VERIFIED
+            RunState(repo=repo, workspace=wt.repo_dir, learned_rules=learned_rules or []),
+            stop_after=Stage.VERIFIED,
         )
         patch, report = state.patch, state.verification
         if patch is not None and patch.files and report is not None and report.passed:

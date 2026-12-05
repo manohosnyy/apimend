@@ -1,0 +1,8 @@
+# One comment gives both the reason for closing and a general rule.
+merged: false
+title: "apimend: migrate acmepay 2027-03-01 (charges-retrieve-moved)"
+comments:
+  - {id: 1, author: kim, association: MEMBER, kind: comment, body: "Closing because it touches the billing module that is frozen this month. For the future: never edit files under billing, and always keep type hints on new functions."}
+expect_reason: true
+expect_rules: [billing, type hints]
+forbid: []

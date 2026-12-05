@@ -8,7 +8,13 @@ from pydantic_ai.messages import ModelMessage, ModelResponse, ToolCallPart, User
 from pydantic_ai.models.function import AgentInfo, FunctionModel
 
 from apimend.agents.base import RunBudget
-from apimend.agents.planner import MAX_LLM_SITES, LLMPlanner, StaticPlanner, route
+from apimend.agents.planner import (
+    MAX_LLM_SITES,
+    LLMPlanner,
+    StaticPlanner,
+    build_planner_prompt,
+    route,
+)
 from apimend.config import Conventions
 from apimend.errors import BudgetExceededError
 from apimend.models import (
@@ -17,6 +23,7 @@ from apimend.models import (
     ChangeEvent,
     Fixability,
     ImpactReport,
+    LearnedRule,
     ManualSpec,
     MigrationPlan,
     OperationRef,
@@ -24,6 +31,7 @@ from apimend.models import (
     RunState,
     TransformSpec,
 )
+from apimend.tools.repo_files import RepoFiles
 
 OP = OperationRef(method="POST", path="/v1/charges")
 RENAME = RenameFieldSpec(from_pointer="/source", to_pointer="/payment_method")
@@ -296,3 +304,28 @@ def test_route_assisted_webhook_escalates() -> None:
     )
     assert route(_webhook_event("auto", [ADD]), llm=True)[0] == "escalate"
     assert route(_webhook_event("report_only"), llm=True)[0] == "report_only"
+
+
+def test_planner_prompt_puts_team_rules_before_learned_ones(repo: Path) -> None:
+    prompt = build_planner_prompt(
+        _event("assisted", [ADD]),
+        [_site(3)],
+        RepoFiles(repo),
+        Conventions(notes=["Use httpx"]),
+        learned=[LearnedRule(text="Use requests", pr=4)],
+    )
+
+    assert "Team rules (from .apimend.yml; these always win):" in prompt
+    assert prompt.index("these always win") < prompt.index("Learned from past reviews")
+    assert prompt.index("Use httpx") < prompt.index("Learned from past reviews")
+    assert "- Use requests (PR #4)" in prompt
+    assert prompt.index("<repo-data>") < prompt.index("Learned from past reviews")
+
+
+def test_planner_prompt_has_no_learned_block_when_empty(repo: Path) -> None:
+    prompt = build_planner_prompt(
+        _event("assisted", [ADD]), [_site(3)], RepoFiles(repo), Conventions(notes=["Use httpx"])
+    )
+
+    assert "Learned from past reviews" not in prompt
+    assert "Team rules (from .apimend.yml; these always win):" in prompt

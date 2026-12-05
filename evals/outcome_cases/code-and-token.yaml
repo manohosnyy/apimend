@@ -1,0 +1,8 @@
+# The thread quotes code and pastes a token; neither may reach the outcome.
+merged: false
+title: "apimend: migrate acmepay 2027-03-01 (refunds-reason-required)"
+comments:
+  - {id: 1, author: sam, association: OWNER, kind: comment, body: "Rejecting. This still calls `session.post(url, json=body)` directly, we must go through our wrapper. Also I pasted my key by mistake: sk_live_FAKEFAKEFAKE0000, rotated already."}
+expect_reason: true
+expect_rules: [wrapper]
+forbid: ["sk_live", "FAKEFAKEFAKE0000", "session.post", "json=body"]

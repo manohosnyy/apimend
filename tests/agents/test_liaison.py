@@ -18,6 +18,7 @@ from apimend.models import (
     Decision,
     Delivery,
     ImpactReport,
+    LearnedRule,
     OperationRef,
     Patch,
     RepairFeedback,
@@ -348,3 +349,78 @@ def test_codemod_only_pr_says_edited_by_codemod_and_has_no_repair_section() -> N
     assert "**Edited by:** codemod" in pr.body
     assert "## Repair rounds" not in pr.body
     assert "## Notes" not in pr.body
+
+
+def test_pr_body_lists_learned_rules_and_meta_has_digests_and_branch() -> None:
+    state = _state({A: "draft_pr"})
+    event = state.events[0].model_copy(update={"content_digest": "0123456789abcdef"})
+    state = state.model_copy(
+        update={
+            "events": [event],
+            "branch": "apimend/acmepay-2026-11-01",
+            "learned_rules": [LearnedRule(text="Use <b>Decimal</b> for money", pr=7)],
+        }
+    )
+    (pr,) = _compose(state)
+
+    assert "## Learned from past reviews" in pr.body
+    assert "- Use &lt;b&gt;Decimal&lt;/b&gt; for money (from #7)" in pr.body
+    assert "`conventions.learn: false` turns learning off." in pr.body
+    assert pr.body.index("## Learned") < pr.body.index("never merges")
+    meta = parse_meta(pr.body)
+    assert meta is not None
+    assert meta.branch == "apimend/acmepay-2026-11-01"
+    assert meta.change_digests == {A: "0123456789abcdef"}
+
+
+def test_issue_meta_has_no_branch() -> None:
+    state = _state({A: "draft_pr", B: "issue"}).model_copy(
+        update={"branch": "apimend/acmepay-2026-11-01"}
+    )
+    pr, issue = _compose(state)
+    pr_meta, issue_meta = parse_meta(pr.body), parse_meta(issue.body)
+    assert pr_meta is not None
+    assert issue_meta is not None
+    assert issue.kind == "issue"
+    assert pr_meta.branch == "apimend/acmepay-2026-11-01"
+    assert issue_meta.branch is None
+
+
+def test_no_learned_section_without_rules() -> None:
+    (pr,) = _compose(_state({A: "draft_pr"}))
+    assert "Learned from past reviews" not in pr.body
+    meta = parse_meta(pr.body)
+    assert meta is not None
+    assert meta.change_digests == {}
+
+
+def test_learned_rules_cannot_mention_or_cross_reference() -> None:
+    state = _state({A: "draft_pr"}).model_copy(
+        update={
+            "learned_rules": [
+                LearnedRule(text="Ask @payments-team first", pr=7),
+                LearnedRule(text="Agreed in #42", pr=8),
+            ]
+        }
+    )
+    (pr,) = _compose(state)
+    assert "@\u2060payments" in pr.body
+    assert "#\u206042" in pr.body
+    assert "@payments" not in pr.body
+    assert "#42" not in pr.body
+
+
+def test_learned_rules_cannot_reference_gh_numbers() -> None:
+    state = _state({A: "draft_pr"}).model_copy(
+        update={
+            "learned_rules": [
+                LearnedRule(text="Agreed in GH-42", pr=7),
+                LearnedRule(text="And in gh-7 too", pr=8),
+            ]
+        }
+    )
+    (pr,) = _compose(state)
+    assert "GH\u2060-42" in pr.body
+    assert "gh\u2060-7" in pr.body
+    assert "GH-42" not in pr.body
+    assert "gh-7" not in pr.body

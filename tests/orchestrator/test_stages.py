@@ -9,6 +9,7 @@ from pydantic_ai.models.test import TestModel
 
 from apimend.agents.analyst import LLMAnalyst, StaticAnalyst
 from apimend.agents.fixer import LLMFixer, StaticFixer
+from apimend.agents.liaison import OutcomeLearner
 from apimend.agents.planner import LLMPlanner, StaticPlanner
 from apimend.agents.verifier import CriticVerifier, LLMCritic
 from apimend.config import ApimendConfig
@@ -80,3 +81,15 @@ def test_budget_comes_from_max_cost_then_config() -> None:
     assert from_config.budget is not None
     assert explicit.budget is not None
     assert (float(from_config.budget.remaining()), float(explicit.budget.remaining())) == (0.5, 0.1)
+
+
+def test_stages_build_outcome_learner_only_with_a_liaison_model_and_learning_on() -> None:
+    liaison_only = _build(models={"liaison": TestModel()})
+    assert isinstance(liaison_only.outcome_learner, OutcomeLearner)
+    assert liaison_only.budget is not None
+    assert isinstance(liaison_only.fixer, StaticFixer)
+
+    off = ApimendConfig.model_validate({"conventions": {"learn": False}})
+    assert _build(off, models={"liaison": TestModel()}).outcome_learner is None
+    assert _build(models={"fixer": TestModel()}).outcome_learner is None
+    assert _build().outcome_learner is None

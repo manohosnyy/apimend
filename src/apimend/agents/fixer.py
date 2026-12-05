@@ -31,6 +31,7 @@ from apimend.models import (
     BumpVersionSpec,
     CallSite,
     ChangeEvent,
+    LearnedRule,
     MigrationPlan,
     Patch,
     PayloadShapeChangeSpec,
@@ -315,6 +316,7 @@ def build_fixer_prompt(
     conventions: Conventions,
     feedback: RepairFeedback | None,
     diff: str | None,
+    learned: Sequence[LearnedRule] = (),
 ) -> str:
     transforms = "\n".join(f"- {t.model_dump_json()}" for t in plan.transforms) or "- none"
     lines = [
@@ -349,7 +351,18 @@ def build_fixer_prompt(
         f"Test style: {conventions.test_style or 'not set'}",
         *(f"Note: {n}" for n in conventions.notes),
     ]
-    lines += ["", "<repo-data>", "Repository conventions:", repo_data("\n".join(convention_lines))]
+    lines += [
+        "",
+        "<repo-data>",
+        "Team rules (from .apimend.yml; these always win):",
+        repo_data("\n".join(convention_lines)),
+    ]
+    if learned:
+        lines += [
+            "",
+            "Learned from past reviews (follow unless a team rule says otherwise):",
+            repo_data("\n".join(f"- {r.text} (PR #{r.pr})" for r in learned)),
+        ]
     if feedback is not None:
         lines += ["", "Test failures:", repo_data(_lines(feedback.test_output))]
     if diff:
@@ -492,7 +505,16 @@ class LLMFixer:
         workspace = self._workspace(root)
         event = next((e for e in state.events if e.change_id == plan.change_id), None)
         excerpt = operation_excerpt(self._to_spec, plan.operation)
-        prompt = build_fixer_prompt(event, plan, sites, excerpt, self._conventions, feedback, diff)
+        prompt = build_fixer_prompt(
+            event,
+            plan,
+            sites,
+            excerpt,
+            self._conventions,
+            feedback,
+            diff,
+            state.learned_rules,
+        )
         try:
             report = await run_structured(
                 self._agent,

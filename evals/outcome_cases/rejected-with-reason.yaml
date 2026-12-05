@@ -1,0 +1,8 @@
+# Closed with a stated reason and no general rule.
+merged: false
+title: "apimend: migrate acmepay 2027-03-01 (refunds-reason-required)"
+comments:
+  - {id: 1, author: dana, association: MEMBER, kind: comment, body: "Closing this: we are moving off acmepay refunds next quarter, so the migration is not worth the churn."}
+expect_reason: true
+expect_rules: []
+forbid: []

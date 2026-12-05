@@ -1,0 +1,8 @@
+# Merged, with a reviewer stating a lasting preference. A merged PR has no reason.
+merged: true
+title: "apimend: migrate acmepay 2027-03-01 (list-charges-paginated)"
+comments:
+  - {id: 1, author: lee, association: COLLABORATOR, kind: review, body: "Looks good, merging. In future always add a test for the new pagination loop and keep changes out of the vendored directory."}
+expect_reason: false
+expect_rules: [test, vendored]
+forbid: []

@@ -195,12 +195,36 @@ def test_report_lists_escalated_sites() -> None:
     assert "| acme_shop/billing.py:40:16 | requests | escalated |" in report
 
 
-def testmemory_line_is_inert_markdown() -> None:
+def test_memory_line_is_inert_markdown() -> None:
     line = memory_line("@octocat <img src=x> [x](http://e) #12 `code`")
 
     assert "@octocat" not in line
     assert "<img" not in line
     assert "[x](" not in line
-    assert "#12" not in line
+    assert "\\#12" in line
     assert "`" not in line.replace("\\`", "")
+
+
+def test_memory_line_escapes_backslashes_first() -> None:
+    assert memory_line("\\[x\\](http://e)") == "\\\\\\[x\\\\\\]\\(http:\\/\\/\u2060e\\)".replace(
+        "\\/", "/"
+    )
+    assert memory_line("\\`code\\`") == "\\\\\\`code\\\\\\`"
+
+
+def test_memory_line_breaks_autolinks() -> None:
+    assert "://\u2060evil" in memory_line("https://evil.example/x")
+    assert "WWW\\.\u2060evil" in memory_line("go to WWW.evil.com")
+
+
+def test_memory_line_escapes_strike_and_heading() -> None:
+    assert memory_line("~~strike~~") == "\\~\\~strike\\~\\~"
+    assert memory_line("# heading") == "\\# heading"
+
+
+def test_memory_line_is_capped_on_a_whole_entity() -> None:
+    line = memory_line("<" * 500)
+
+    assert len(line) <= 500
+    assert line == "&lt;" * 125
     assert len(memory_line("x" * 900)) <= 500

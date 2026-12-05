@@ -14,15 +14,33 @@ from apimend.orchestrator.policy import unfollowed_in
 _WORD_JOINER = "\u2060"
 
 
+_ENTITIES = {"&": "&amp;", "<": "&lt;", ">": "&gt;"}
+_MARKDOWN_PUNCTUATION = frozenset("\\`*_{}[]()#+-.!|~")
+_MAX_MEMORY_LINE = 500
+
+
 def memory_line(note: str) -> str:
     """A memory note as one inert Markdown line: notes can carry model or API text, so
-    markup, links, mentions and issue references must not render."""
-    text = sanitize(note, 500).replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
-    for ch in "`[]*_":
-        text = text.replace(ch, "\\" + ch)
-    text = text.replace("@", "@" + _WORD_JOINER)
-    text = re.sub(r"#(?=\d)", "#" + _WORD_JOINER, text)
-    return _cell(text)
+    markup, links, mentions and issue references must not render. At most 500 characters,
+    cut only between whole escape units."""
+    text = sanitize(note, _MAX_MEMORY_LINE)
+    text = re.sub(r"(?i)(://|www\.)", lambda m: m.group(0) + _WORD_JOINER, text)
+    units: list[str] = []
+    for ch in text:
+        if ch in _ENTITIES:
+            units.append(_ENTITIES[ch])
+        elif ch in _MARKDOWN_PUNCTUATION:
+            units.append("\\" + ch)
+        elif ch == "@":
+            units.append("@" + _WORD_JOINER)
+        else:
+            units.append(ch)
+    out = ""
+    for unit in units:
+        if len(out) + len(unit) > _MAX_MEMORY_LINE:
+            break
+        out += unit
+    return out
 
 
 def _cell(text: str) -> str:

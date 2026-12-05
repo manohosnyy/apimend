@@ -26,7 +26,7 @@ from apimend.models import (
     WebhookRef,
 )
 
-ACTION_ORDER: tuple[Action, ...] = ("skip", "report", "issue", "draft_pr", "pr")
+ACTION_ORDER: tuple[Action, ...] = ("skip", "report", "digest", "issue", "draft_pr", "pr")
 
 
 def most_conservative(actions: Iterable[Action]) -> Action:

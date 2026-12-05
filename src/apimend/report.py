@@ -10,13 +10,12 @@ from apimend.models import CheckResult, MigrationPlan, RunState, SiteOutcome
 from apimend.orchestrator.github_run import RunResult
 from apimend.orchestrator.pipeline import FixResult
 from apimend.orchestrator.policy import unfollowed_in
-
-_WORD_JOINER = "\u2060"
-
+from apimend.tools.memory_text import WORD_JOINER
 
 _ENTITIES = {"&": "&amp;", "<": "&lt;", ">": "&gt;"}
 _MARKDOWN_PUNCTUATION = frozenset("\\`*_{}[]()#+-.!|~")
 _MAX_MEMORY_LINE = 500
+_AUTOLINK = re.compile(r"(?i)://|www\.|\bGH(?=-\d)")
 
 
 def memory_line(note: str) -> str:
@@ -24,15 +23,17 @@ def memory_line(note: str) -> str:
     markup, links, mentions and issue references must not render. At most 500 characters,
     cut only between whole escape units."""
     text = sanitize(note, _MAX_MEMORY_LINE)
-    text = re.sub(r"(?i)(://|www\.)", lambda m: m.group(0) + _WORD_JOINER, text)
+    text = _AUTOLINK.sub(lambda m: m.group(0) + WORD_JOINER, text)
     units: list[str] = []
-    for ch in text:
+    for i, ch in enumerate(text):
         if ch in _ENTITIES:
             units.append(_ENTITIES[ch])
+        elif ch == "#" and text[i + 1 : i + 2].isdigit():
+            units.append("\\#" + WORD_JOINER)
         elif ch in _MARKDOWN_PUNCTUATION:
             units.append("\\" + ch)
         elif ch == "@":
-            units.append("@" + _WORD_JOINER)
+            units.append("@" + WORD_JOINER)
         else:
             units.append(ch)
     out = ""
@@ -173,7 +174,7 @@ def render_summary(result: RunResult) -> str:
     else:
         lines += ["| Change | Action | Why | Link |", "|---|---|---|---|"]
         lines += [
-            f"| `{d.change_id}` | {d.action} | {_cell('; '.join(d.reasons))} "
+            f"| `{d.change_id}` | {d.action} | {memory_line('; '.join(d.reasons))} "
             f"| {links.get(d.change_id, '')} |"
             for d in decisions
         ]

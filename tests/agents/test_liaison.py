@@ -395,3 +395,19 @@ def test_learned_rules_cannot_mention_or_cross_reference() -> None:
     assert "#\u206042" in pr.body
     assert "@payments" not in pr.body
     assert "#42" not in pr.body
+
+
+def test_learned_rules_cannot_reference_gh_numbers() -> None:
+    state = _state({A: "draft_pr"}).model_copy(
+        update={
+            "learned_rules": [
+                LearnedRule(text="Agreed in GH-42", pr=7),
+                LearnedRule(text="And in gh-7 too", pr=8),
+            ]
+        }
+    )
+    (pr,) = _compose(state)
+    assert "GH\u2060-42" in pr.body
+    assert "gh\u2060-7" in pr.body
+    assert "GH-42" not in pr.body
+    assert "gh-7" not in pr.body

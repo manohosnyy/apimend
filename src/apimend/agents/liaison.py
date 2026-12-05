@@ -30,7 +30,7 @@ from apimend.models import (
 )
 from apimend.models.memory import MAX_RULES
 from apimend.tools.github import render_meta
-from apimend.tools.memory_text import REASON_LIMIT, RULE_LIMIT, clean_text
+from apimend.tools.memory_text import REASON_LIMIT, RULE_LIMIT, WORD_JOINER, clean_text
 
 _NEVER_MERGES = "apimend never merges: a human reviews and merges this change."
 
@@ -196,13 +196,12 @@ def _repair_section(state: RunState) -> list[str]:
     return [*lines, ""]
 
 
-_WORD_JOINER = "\u2060"
-_MENTION_OR_REF = re.compile(r"@|#(?=\d)")
+_MENTION_OR_REF = re.compile(r"@|#(?=\d)|(?i:\bGH)(?=-\d)")
 
 
 def _inert_refs(text: str) -> str:
-    """Stop GitHub turning `@name` into a mention or `#42` into a cross-reference."""
-    return _MENTION_OR_REF.sub(lambda m: m.group(0) + _WORD_JOINER, text)
+    """Stop GitHub turning `@name` into a mention, or `#42` / `GH-42` into a reference."""
+    return _MENTION_OR_REF.sub(lambda m: m.group(0) + WORD_JOINER, text)
 
 
 def _learned_section(state: RunState) -> list[str]:

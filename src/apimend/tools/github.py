@@ -44,7 +44,8 @@ LABEL = "apimend"
 META_PREFIX = "<!-- apimend:meta "
 REPLY_PREFIX = "<!-- apimend:reply"
 REPLY_MARKER = f"{REPLY_PREFIX} -->"
-_MAX_REPLY_ANSWERED = 100
+# A reply answers at most this many comment ids, so its marker always parses back whole.
+MAX_REPLY_ANSWERED = 100
 _MAX_REPLY_RUN_ID = 64
 _MAX_REPLY_JSON = 4096
 # An apimend PR's meta block lists every change id it delivers: room for a few hundred.
@@ -114,7 +115,10 @@ def parse_meta(body: str | None) -> PRMeta | None:
 
 
 def render_reply_meta(meta: ReplyMeta) -> str:
-    """The marker on the last line of every apimend reply, escaped like the meta block."""
+    """The marker on the last line of every apimend reply, escaped like the meta block.
+    Refuses a marker `parse_reply_meta` would not read back whole."""
+    if len(meta.answered) > MAX_REPLY_ANSWERED or len(meta.run_id) > _MAX_REPLY_RUN_ID:
+        raise ValueError("reply marker exceeds the size parse_reply_meta reads back")
     payload = json.dumps(meta.model_dump(mode="json"), separators=(",", ":"))
     payload = payload.replace("<", "\\u003c").replace(">", "\\u003e").replace("&", "\\u0026")
     return f"{REPLY_PREFIX} {payload} -->"
@@ -137,7 +141,7 @@ def parse_reply_meta(body: str) -> ReplyMeta | None:
     except (ValueError, ValidationError, RecursionError):
         return None
     return ReplyMeta(
-        run_id=meta.run_id[:_MAX_REPLY_RUN_ID], answered=meta.answered[:_MAX_REPLY_ANSWERED]
+        run_id=meta.run_id[:_MAX_REPLY_RUN_ID], answered=meta.answered[:MAX_REPLY_ANSWERED]
     )
 
 

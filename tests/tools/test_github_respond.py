@@ -4,6 +4,7 @@ import asyncio
 import base64
 from typing import Any
 
+import pytest
 from github_fake import API_URL, FakeGitHub
 from structlog.testing import capture_logs
 
@@ -223,9 +224,10 @@ def test_reply_meta_round_trip_and_bare_marker() -> None:
 def test_parse_reply_meta_treats_text_as_untrusted() -> None:
     assert parse_reply_meta(f"{REPLY_PREFIX} {{not json}} -->") is None
     assert parse_reply_meta(f'{REPLY_PREFIX} {{"run_id": 1, "answered": "x"}} -->') is None
-    big = ReplyMeta(run_id="x" * 500, answered=list(range(500)))
+    # A marker apimend would never write (render refuses it), as anyone could post it.
+    big = f'{REPLY_PREFIX} {{"run_id":"{"x" * 500}","answered":{list(range(500))}}} -->'
 
-    got = parse_reply_meta(render_reply_meta(big))
+    got = parse_reply_meta(big)
 
     assert got is not None
     assert len(got.run_id) == 64
@@ -235,6 +237,15 @@ def test_parse_reply_meta_treats_text_as_untrusted() -> None:
     assert parse_reply_meta(f'{REPLY_PREFIX} {{"run_id":"{"x" * 5000}","answered":[]}} -->') is None
     last_wins = f"{render_reply_meta(ReplyMeta(run_id='a', answered=[1]))}\n{REPLY_MARKER}"
     assert parse_reply_meta(last_wins) == ReplyMeta(run_id="", answered=[])
+
+
+def test_render_reply_meta_refuses_what_parse_would_cut() -> None:
+    fits = ReplyMeta(run_id="r" * 64, answered=list(range(10**11, 10**11 + 100)))
+    assert parse_reply_meta(render_reply_meta(fits)) == fits
+    with pytest.raises(ValueError, match="reply marker"):
+        render_reply_meta(ReplyMeta(run_id="r", answered=list(range(101))))
+    with pytest.raises(ValueError, match="reply marker"):
+        render_reply_meta(ReplyMeta(run_id="r" * 65, answered=[]))
 
 
 def test_list_pr_comments_still_skips_json_reply_markers() -> None:

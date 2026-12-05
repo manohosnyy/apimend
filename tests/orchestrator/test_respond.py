@@ -27,7 +27,7 @@ from apimend.config import ApimendConfig, Conventions, ModelRole
 from apimend.errors import GitHubError, MemoryStoreError
 from apimend.memory.store import MemoryStore, Snapshot
 from apimend.models import PRMeta, RepoMemory, ReviewComment
-from apimend.models.review import MAX_REQUESTS
+from apimend.models.review import MAX_REQUESTS, ReplyMeta
 from apimend.orchestrator.github_run import GitHubTarget, run_github
 from apimend.orchestrator.respond import (
     MAX_CLASSIFIED,
@@ -38,7 +38,7 @@ from apimend.orchestrator.respond import (
 )
 from apimend.registry.loader import load_manifest
 from apimend.registry.schema import Manifest
-from apimend.tools.github import parse_meta, parse_reply_meta, replace_meta
+from apimend.tools.github import MAX_REPLY_ANSWERED, parse_meta, parse_reply_meta, replace_meta
 from apimend.tools.openapi_spec import load_spec, load_spec_document
 from apimend.tools.sandbox import run_git
 
@@ -785,6 +785,24 @@ def test_no_fixer_model_replies(world: World) -> None:
     assert (
         "apimend can't revise PRs without a fixer model (`models.fixer`)"
         in world.replies[0]["body"]
+    )
+
+
+def test_a_reply_answers_at_most_what_its_marker_can_hold(world: World) -> None:
+    older = [_comment(world, f"note {n}") for n in range(MAX_REPLY_ANSWERED + 4)]
+    comment = _comment(world, f"/apimend fix {ASK}")
+    models: dict[ModelRole, ModelSpec] = {"liaison": _output({"kind": "other", "instruction": ""})}
+
+    result = _respond(world, _event(comment), models=models)
+
+    assert result.action == "replied"
+    answered = _reply_meta(world)[1]
+    # The newest comments are answered; the marker parses back whole, and the
+    # oldest stay unanswered for a later run instead of being dropped from the marker.
+    newest = [c["id"] for c in [*older, comment][-MAX_REPLY_ANSWERED:]]
+    assert answered == newest
+    assert parse_reply_meta(world.replies[0]["body"]) == ReplyMeta(
+        run_id=_reply_meta(world)[0], answered=newest
     )
 
 

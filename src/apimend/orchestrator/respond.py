@@ -56,6 +56,7 @@ from apimend.registry.schema import Manifest
 from apimend.tools.checks import find_python
 from apimend.tools.github import (
     LABEL,
+    MAX_REPLY_ANSWERED,
     REPLY_PREFIX,
     TRUSTED_ASSOCIATIONS,
     GitHubClient,
@@ -261,7 +262,9 @@ async def respond_github(
             return _ignored(refusal or "")
         # Only replies by the PR's author (the identity apimend acts as) answer anything.
         unanswered = await gh.unanswered_comments(pull.number, replier=pull.author)
-        comments = [c for c in unanswered if await _writer(gh, c)]
+        # Newest first up to what one reply marker can record: older comments stay
+        # unanswered for a later run rather than being acted on without being recorded.
+        comments = [c for c in unanswered if await _writer(gh, c)][-MAX_REPLY_ANSWERED:]
         if not comments:
             _log.info("respond.nothing_to_do", reason="no unanswered comments")
             return RespondResult(action="nothing_to_do", reason="no unanswered comments")

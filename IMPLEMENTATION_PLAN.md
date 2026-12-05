@@ -228,12 +228,12 @@ Recorded 2026-12-04: `uv run apimend fix <copy of examples/sample-repo> --local 
 - [x] `memory/store.py` protocol; `branch_store.py` (orphan branch `apimend/state`, compare-and-swap writes); `local_store.py`; `rebuild.py` from PR/issue metadata.
 - [x] Record outcomes: merged, closed-unmerged with a short summary of the reason; never re-propose rejected changes unless the manifest changes.
 - [x] Learned conventions fed to Planner/Fixer; `conventions:` in config always wins.
-- [ ] Comment-triggered runs: `/apimend fix <instruction>` and review comments on apimend PRs → Liaison/Fixer update the same PR.
+- [x] Comment-triggered runs: `/apimend fix <instruction>` and review comments on apimend PRs → Liaison/Fixer update the same PR.
 - [ ] Adoption policy: digest issue updated in place, piggyback notes on migration PRs, `adoption: pr` opt-in.
 
 **Done when**
 - [x] Deleting the state branch and re-running rebuilds equivalent memory from PR metadata (test).
-- [ ] A review comment asking for a change results in a new commit on the same PR.
+- [x] A review comment asking for a change results in a new commit on the same PR.
 - [x] Memory contains no code, payloads or secrets (test scans the stored JSON).
 
 **Demo:** reject a PR with a comment, run again (no re-proposal), then ask for a change on another PR and watch it update.

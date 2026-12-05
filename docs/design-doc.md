@@ -1,8 +1,9 @@
-# apimend: Design Doc (v0.11)
+# apimend: Design Doc (v0.12)
 
 *Open-source, model-agnostic agentic engine that turns API changes into verified Pull Requests. "Dependabot for APIs."*
 
 **Changelog**
+- v0.12: S8 PR 2 (`apimend respond`) decisions: head-ref check, reply identity, unanswered comments, merge base from GitHub, revision plans, Critic scope, exit codes, trigger filters, push lease, `conftest.py` protection, the instruction as the task, token isolation for authenticated git, untrusted meta parsing, no memory or PR-text writes; the comment classifier evals (`evals/classify_cases/`) (§10, §13).
 - v0.11: S8 PR 1 (repo memory) decisions: Git Data API compare-and-swap store, `PRMeta` v2, outcome learning and the text scrubber, dedup digest rule, learned-rule ordering and `conventions.learn`, branch naming, `autonomy: report` writes nothing, memory writes and local reads (§9, §13), the outcome evals (`evals/outcome_cases/`).
 - v0.10: S7 decisions: webhook as operation `webhooks.<event>.post`, handler sites and dispatch styles, the `payload_shape_change` codemod and its refusals, the `webhooks` check and its fixture, the `webhooks`-object rule for the OpenAPI 3.0 fallback, no LLM for webhooks, consumer tests not rewritten, a branch handler's shared code checked for stale reads, unfollowed handlers surfaced in `fix`/`run`, body-only fixture validation with the event name in the generated type (§13); layout adds `tools/payload_transforms.py`, `tools/webhook_fixtures.py`, `tools/webhook_check.py`, `tools/_webhook_harness.py`; `tools/webhook_resolver.py` is real.
 - v0.9: S6 decisions: manifest versions are provider API versions pinned to spec permalinks, spec fetching and cache, oasdiff 1.41.0 pinned with its check list, check-id mapping and noise control, deterministic skeleton + LLM enrichment, promotion by `--only` and trimming, registry CI split offline/network, `--spec` optional with pins (§13); layout adds `registry/kinds.py`, `registry/oasdiff-checks.yaml`, `registry/ci.py`, `orchestrator/drafting.py`; `tools/sources.py` and `tools/openapi_diff.py` are real.
@@ -246,6 +247,14 @@ Problem: every GitHub Action run starts on a fresh machine, but agents must reme
 2. **GitHub Action.** Scheduled runs plus PR-comment triggers, no hosting needed. The best fit for OSS adoption.
 3. Later: a GitHub App and a hosted registry API.
 
+### Responding to review comments (S8)
+`apimend respond` runs from `issue_comment` and `pull_request_review` events (`examples/workflows/apimend-respond.yml`). It pushes at most one verified revision to an open apimend PR and replies.
+
+1. **Filter.** Act only on a new comment from an `OWNER`, `MEMBER` or `COLLABORATOR` who is not a Bot, whose body has no reply marker. The PR must be open, carry the `apimend` label, have a valid meta block, come from the same repo, and have a head ref equal to `meta.branch` (or `apimend/<meta.release>` when absent). Anything else is ignored. A release mismatch gets a reply.
+2. **Collect.** The unanswered comments are the trusted human comments whose id is in no apimend reply's `answered` list. A reply is apimend's only if it has the marker and was written by the PR's author. `/apimend fix <instruction>` at the start of a comment's first line is a request as is. Other comments go to the `CommentClassifier`, which decides whether they ask for a code change. At most 10 requests (the newest) go into one revision, each cut to 1,000 characters.
+3. **Revise.** The Fixer edits the PR head by instruction. It may touch files in the PR's diff and test files, never `conftest.py`. The Verifier and Critic check the result, with plans from the static Analyst and Planner. The secret guard runs on the revision and on the whole PR diff.
+4. **Push and reply.** Push with `--force-with-lease` and fast-forward only. Replies are fixed templates, never model text, and end with the marker. A revision never changes the PR's title, body, meta block or draft state, and never writes memory.
+
 ## 11. MVP scope
 - **Language:** Python.
 - **Call styles:** `requests`, `httpx`, and the official SDKs.
@@ -361,5 +370,20 @@ Problem: every GitHub Action run starts on a fresh machine, but agents must reme
 | Local `fix` and memory (S8) | Reads `.apimend/state.json` read-only for learned rules, refuses a symlink, never saves | §9 |
 | Records GitHub no longer lists (S8) | Kept in memory: memory is a cache, so a truncated listing never erases it, and an item GitHub does list always replaces its record. Accepted | §9 |
 | Outcomes read back from meta blocks (S8) | Re-scrubbed with the memory scrubber on every sync (anyone who can edit a body can write a block), and only PRs supply learned rules; an issue's outcome never does | §9 |
+| Respond: head-ref check (S8) | The PR's head ref must equal `meta.branch`, or `apimend/<meta.release>` when absent, so re-proposals on `-rN` branches can be revised | §10 |
+| Respond: whose reply counts (S8) | A reply is apimend's only with the marker and when its author is the PR's author. A marker in anyone else's comment is ignored, so nobody can hide requests. Known gap: another workflow in the repo running as the same identity that echoes user text into a comment could spoof a marker and mark requests answered (denial of service only; it cannot trigger work) | §10 |
+| Respond: unanswered comments (S8) | Trusted human comments whose id is in no apimend reply's `answered` list. No time cut-off: a comment posted while a run worked is answered next time. Ids are not namespaced by comment kind (a collision is vanishingly rare) | §10 |
+| Respond: merge base (S8) | Taken from the PR head and base fetched from GitHub, not from the checkout (on review events the checkout is a merge ref). The checkout must be non-shallow (`fetch-depth: 0`) | §10 |
+| Respond: revision plans (S8) | The static Analyst and Planner run on the PR head and are used only for verification. The plan may be empty on an already-migrated head | §10 |
+| Respond: Critic scope (S8) | An LLM-edited patch with no LLM site outcomes is reviewed by the Critic against every change of the run | §10 |
+| Respond: exit codes (S8) | 0 when ignored, nothing to do or replied; 1 only on an error before a reply could be posted. Known errors after the filters pass (GitHub, sandbox, agent, budget, branch moved) get a masked failure reply, "Nothing was pushed" | §10 |
+| Respond: trigger filters (S8) | Event: trusted association, not a Bot, no marker, `issue_comment` created on a PR or `pull_request_review` submitted. PR: open, `apimend` label, valid meta, same repo, head ref as above. A release mismatch replies | §10 |
+| Respond: revision push lease (S8) | `--force-with-lease=refs/heads/<branch>:<fetched head sha>`, fast-forward only (checked locally before the push), never a force-push. A rejected lease replies "the branch moved; comment again". A protected-branch rejection is a plain error, not "moved" | §10 |
+| Respond: `conftest.py` (S8) | Never editable by a revision, even when in the PR's diff: it controls the verifying test run | §10 |
+| Respond: the instruction (S8) | Goes into the revision prompt outside `<repo-data>` as the task, since the commenter passed the trust filter. Rules, the PR diff and failures stay inside `<repo-data>`. A classifier `change_request` with an empty instruction counts as `other` | §10 |
+| Respond: token isolation (S8) | Staging repos are created with `init --template=` under an isolated env. The token-free copy into staging runs with `GIT_CONFIG_NOSYSTEM=1` and a `GIT_CONFIG_GLOBAL` holding only `safe.directory=<checkout>`. A planted `init.templateDir` or a global `core.hooksPath` hook cannot write `http.proxy` or `sslVerify` into the config the token-bearing command reads. Also fixes the same leak in `push_branch` and `delete_branch` | §10 |
+| Respond: untrusted meta and reply text (S8) | `parse_reply_meta` and `parse_meta` size-bound the text before `json.loads`, catch `RecursionError` and never raise. `answered` holds at most 100 ids and `run_id` at most 64 characters | §10 |
+| Respond: writes (S8) | Never writes memory (`apimend/state`) or the PR's title, body, meta or draft state. Replies are deterministic templates with no model text, so Critic objections are not shown | §10 |
+| Comment classifier evals (S8) | `evals/classify_cases/`: 8 synthetic comments scored on accuracy (>= 0.85), instruction keyword recall (>= 0.8) and a payload leak count that must be 0 | `evals/README.md` |
 
 New questions go here as they arise.

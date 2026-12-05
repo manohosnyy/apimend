@@ -79,6 +79,15 @@ Repo memory lives on the orphan branch `apimend/state` (`memory.json`), committe
 
 Locally, the same thing: `GITHUB_TOKEN=… uv run apimend run <repo> --github-repo OWNER/NAME --manifest … [--spec … --to-spec …]`.
 
+### Revising PRs from review comments
+
+Copy [`examples/workflows/apimend-respond.yml`](examples/workflows/apimend-respond.yml) too. When a collaborator comments on an open apimend PR, `apimend respond` pushes one verified revision to the PR branch and replies.
+
+- Needs a fixer model (`models.fixer`). Natural-language review comments also need a liaison model (`models.liaison`); `/apimend fix <instruction>` works without one.
+- Only `OWNER`, `MEMBER` and `COLLABORATOR` comments act. Bots and your own replies are ignored.
+- The checkout needs `fetch-depth: 0`.
+- A revision never changes the PR's title, body or draft state, and never merges.
+
 Design: [`docs/design-doc.md`](docs/design-doc.md) · Manifest format: [`docs/manifest-spec.md`](docs/manifest-spec.md) · Build plan: [`IMPLEMENTATION_PLAN.md`](IMPLEMENTATION_PLAN.md)
 
 Licensed under the [Apache License 2.0](LICENSE).

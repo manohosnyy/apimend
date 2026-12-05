@@ -84,9 +84,9 @@ version: 1
 items: {"<number>": ItemRecord}      # every tracked PR/issue
 digest: DigestState | None           # §8
 ```
-`ItemRecord = {number, kind, state, merged, url, release, branch, action, change_ids, change_digests, outcome}` (the `TrackedItem` facts plus the meta). Learned rules are not stored separately: `RepoMemory.learned_rules()` derives them from items' outcomes, newest PR first, deduplicated case-insensitively, at most 20. That keeps rebuild equal by construction.
+`ItemRecord = {number, kind, state, merged, url, release, branch, action, change_ids, change_digests, outcome, closed_at}` (the `TrackedItem` facts plus the meta; `closed_at` orders outcome learning oldest closed first). Learned rules are not stored separately: `RepoMemory.learned_rules()` derives them from the outcomes of PRs (never issues), newest PR first, deduplicated case-insensitively, at most 20. That keeps rebuild equal by construction.
 
-Text limits (validated in the model, so nothing longer can be stored): `reason` ≤ 200 chars, each rule ≤ 160 chars, ≤ 5 rules per PR, single line, no backticks, no `<`/`>`, no URLs. A separate scrubber (§5.4) runs before validation.
+Text limits (validated in the model, so nothing longer can be stored): `reason` ≤ 200 chars, each rule ≤ 160 chars, ≤ 5 rules per PR, single line, no backticks, no `<`/`>`, no URLs (no `//`, no `](`). A separate scrubber (§5.4) runs before validation.
 
 ### 5.2 Stores (`memory/`)
 
@@ -109,7 +109,7 @@ Pure function `rebuild(items: list[TrackedItem]) -> RepoMemory` from `GitHubClie
 
 In `run_github`, before dedup:
 0. Sync: `list_tracked()` is the truth for `state` and `merged`; memory records are updated from it. A PR that is open again but has an `outcome` (it was reopened) has the outcome removed, in its body's meta block and in memory; when it closes again its outcome is recorded and learned anew (the thread may have grown).
-1. For each PR whose GitHub state is closed and whose meta has no `outcome` (at most 10 per run, oldest first; the rest next run):
+1. For each PR whose GitHub state is closed and whose meta has no `outcome` (at most 10 per run, oldest closed first by `closed_at`, then number; the rest next run). An outcome read back from a meta block is scrubbed again (step 4) before it reaches memory, since anyone who can edit a body can write one:
 2. Read its human comments: issue comments, review comments and review bodies (new `GitHubClient.list_pr_comments(number)`), keeping only comments whose `author_association` is `OWNER`, `MEMBER` or `COLLABORATOR` (on a public repo anyone can comment on a closed PR; their text must not become a team rule), excluding bots (`user.type == "Bot"`) and apimend's own comments (marked with `<!-- apimend:reply -->`). Each comment is cut to 2,000 chars, the thread to 20,000.
 3. If a Liaison model resolves (`models.liaison`, else `default`): `OutcomeLearner` agent (`agents/liaison.py`, prompt `agents/prompts/outcome.md`) returns `LearnedOutcome{reason: str | None, rules: list[str]}`. Comments sit in a `<repo-data>` block the model is told never to obey. It is told to write rules only for things the reviewer stated as a general preference ("we always…", "use X instead of Y in this codebase"), not one-off fixes, and to describe code in words, never quote it.
 4. Scrub (`tools/memory_text.py`, pure function): replace control characters, drop any rule or reason containing backticks, code-fence markers, `<`/`>`, a URL, something secret-like (known token prefixes or a long mixed letter-digit run; not `secret_guard`'s credential-name heuristic, which would drop rules like "never log tokens"), or more than 2 consecutive code-like tokens (`()`, `=`, `{`); truncate. Dropped items are counted in a note.

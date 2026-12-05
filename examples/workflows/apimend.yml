@@ -8,7 +8,8 @@ on:
     - cron: "0 6 * * *"  # daily
   workflow_dispatch:
 
-# Only what apimend needs: push its branch, open PRs and issues.
+# Only what apimend needs: push its branch and the apimend/state memory branch, open PRs
+# and issues.
 permissions:
   contents: write
   pull-requests: write

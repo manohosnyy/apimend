@@ -10,7 +10,7 @@ import httpx
 import pytest
 from github_fake import API_URL, FakeGitHub
 
-from apimend.errors import ConfigError, GitHubError, MemoryConflictError
+from apimend.errors import ConfigError, GitHubContentError, GitHubError, MemoryConflictError
 from apimend.models import Outcome, PRMeta, ReviewComment
 from apimend.tools import github, sandbox
 from apimend.tools.github import (
@@ -407,7 +407,7 @@ def test_read_file_malformed_response_is_github_error(payload: object) -> None:
         ) as gh:
             return await gh.read_file("memory.json", "abc123")
 
-    with pytest.raises(GitHubError, match=r"memory\.json") as info:
+    with pytest.raises(GitHubContentError, match=r"memory\.json") as info:
         asyncio.run(go())
     assert TOKEN not in str(info.value)
 

@@ -54,6 +54,8 @@ class FakeGitHub:
     _trees: dict[str, dict[str, str]] = field(default_factory=dict[str, dict[str, str]])
     _commits: dict[str, _Commit] = field(default_factory=dict[str, _Commit])
     _failure: tuple[int, str, str | None] | None = None
+    # When set, every contents read answers 200 with this JSON (a malformed file answer).
+    contents_payload: Any = None
 
     @property
     def transport(self) -> httpx.MockTransport:
@@ -276,6 +278,8 @@ class FakeGitHub:
                 return _unprocessable("Update is not a fast forward")
             self.refs[branch] = new
             return httpx.Response(200, json=self._ref_json(branch))
+        if method == "GET" and path.startswith("/contents/") and self.contents_payload is not None:
+            return httpx.Response(200, json=self.contents_payload)
         if method == "GET" and path.startswith("/contents/"):
             ref = query.get("ref", [""])[0]
             sha = self.refs.get(ref, ref)

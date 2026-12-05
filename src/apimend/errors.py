@@ -31,6 +31,11 @@ class GitHubError(ToolError):
     """A GitHub API call or a push to GitHub failed."""
 
 
+class GitHubContentError(GitHubError):
+    """GitHub answered a file read with something apimend cannot read as a file: a
+    directory, no base64 content (e.g. a file over 1 MB) or malformed base64."""
+
+
 class MemoryStoreError(ToolError):
     """Repo memory could not be loaded or saved.
 

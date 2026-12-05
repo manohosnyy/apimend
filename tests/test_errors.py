@@ -22,7 +22,9 @@ def test_every_apimend_error_derives_from_the_base(exc_type: type[Exception]) ->
     assert issubclass(exc_type, errors.ApimendError)
 
 
-@pytest.mark.parametrize("exc_type", [errors.SandboxError, errors.SecretGuardError])
+@pytest.mark.parametrize(
+    "exc_type", [errors.SandboxError, errors.SecretGuardError, errors.GitHubContentError]
+)
 def test_tool_failures_are_tool_errors(exc_type: type[Exception]) -> None:
     assert issubclass(exc_type, errors.ToolError)
 

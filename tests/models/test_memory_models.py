@@ -90,6 +90,12 @@ def test_learned_rules_newest_first_deduplicated_and_capped() -> None:
     assert LearnedRule(text="use decimal for money ", pr=2) in small
 
 
+def test_learned_rules_come_only_from_pull_requests() -> None:
+    issue = _record(9, ["Rule from an issue body"]).model_copy(update={"kind": "issue"})
+    memory = RepoMemory(items={"1": _record(1, ["Prefer httpx"]), "9": issue})
+    assert memory.learned_rules() == [LearnedRule(text="Prefer httpx", pr=1)]
+
+
 def test_item_record_from_tracked() -> None:
     meta = PRMeta(
         release="r",
@@ -100,9 +106,16 @@ def test_item_record_from_tracked() -> None:
         change_digests={"a/b/c": "0123456789abcdef"},
     )
     item = TrackedItem(
-        number=7, kind="pull_request", state="open", merged=False, url="https://x/7", meta=meta
+        number=7,
+        kind="pull_request",
+        state="closed",
+        merged=False,
+        url="https://x/7",
+        meta=meta,
+        closed_at="2026-12-01T10:00:00Z",
     )
     record = ItemRecord.from_tracked(item)
+    assert record.closed_at == "2026-12-01T10:00:00Z"
     assert record.number == 7
     assert record.release == "r"
     assert record.branch == "apimend/r"

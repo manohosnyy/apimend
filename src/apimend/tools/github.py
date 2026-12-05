@@ -26,7 +26,7 @@ from urllib.parse import quote
 import httpx
 from pydantic import BaseModel, ConfigDict, ValidationError
 
-from apimend.errors import ConfigError, GitHubError, MemoryConflictError
+from apimend.errors import ConfigError, GitHubContentError, GitHubError, MemoryConflictError
 from apimend.log import get_logger
 from apimend.models import PRMeta, ReviewComment, TrackedItem
 from apimend.tools import sandbox
@@ -328,7 +328,8 @@ class GitHubClient:
 
     async def read_file(self, path: str, ref: str) -> str | None:
         """The text of `path` at commit `ref`, or None if there is no such file. Bytes
-        that are not UTF-8 are replaced, so a corrupt file reads as invalid text."""
+        that are not UTF-8 are replaced, so a corrupt file reads as invalid text. An answer
+        that is not a readable file is a `GitHubContentError`."""
         response = await self._request(
             "GET",
             f"/repos/{self._repo}/contents/{quote(path, safe='/')}?ref={quote(ref, safe='')}",
@@ -341,14 +342,16 @@ class GitHubClient:
         except ValueError:
             data = None
         if not isinstance(data, dict):
-            raise GitHubError(f"GitHub returned {path} as something other than a file")
+            raise GitHubContentError(f"GitHub returned {path} as something other than a file")
         file = cast(dict[str, Any], data)
         if file.get("encoding") != "base64":
-            raise GitHubError(f"GitHub returned {path} without base64 content")
+            raise GitHubContentError(f"GitHub returned {path} without base64 content")
         try:
             raw = base64.b64decode(str(file.get("content", "")))
         except binascii.Error:
-            raise GitHubError(f"GitHub returned {path} with malformed base64 content") from None
+            raise GitHubContentError(
+                f"GitHub returned {path} with malformed base64 content"
+            ) from None
         return raw.decode("utf-8", errors="replace")
 
     async def commit_file(

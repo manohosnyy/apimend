@@ -123,6 +123,30 @@ def test_missing_memory_file_raises_with_branch_sha() -> None:
     asyncio.run(go())
 
 
+@pytest.mark.parametrize(
+    "payload",
+    [
+        [{"type": "file", "name": "a"}],  # a directory listing
+        {"type": "file", "encoding": "base64", "content": "abc"},  # not base64
+        {"type": "file", "encoding": "none", "content": ""},  # a file over 1 MB
+    ],
+)
+def test_malformed_memory_file_is_a_store_error_with_revision(payload: object) -> None:
+    fake = FakeGitHub()
+
+    async def go() -> str:
+        async with _client(fake) as gh:
+            seed = await gh.commit_file(path="memory.json", content="{}", message="m", parent=None)
+            await gh.create_ref(STATE, seed)
+            fake.contents_payload = payload
+            with pytest.raises(MemoryStoreError) as err:
+                await BranchStore(gh, run_id="r").load()
+            assert err.value.revision == seed
+            return seed
+
+    asyncio.run(go())
+
+
 def test_parse_memory_errors_do_not_echo_stored_text() -> None:
     with pytest.raises(MemoryStoreError) as err:
         parse_memory('{"version": 1, "items": {"1": {"url": "sk_live_SECRET"}}}')

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from apimend.errors import MemoryStoreError
+from apimend.errors import GitHubContentError, MemoryStoreError
 from apimend.memory.store import Snapshot, parse_memory
 from apimend.models import RepoMemory
 from apimend.tools.github import GitHubClient
@@ -20,7 +20,12 @@ class BranchStore:
         sha = await self._gh.get_ref(self._branch)
         if sha is None:
             return None
-        text = await self._gh.read_file(MEMORY_FILE, sha)
+        try:
+            text = await self._gh.read_file(MEMORY_FILE, sha)
+        except GitHubContentError as exc:
+            # A directory, a file over 1 MB or bad base64: unreadable, so the run rebuilds
+            # and the next save replaces it on top of `sha`.
+            raise MemoryStoreError(str(exc), revision=sha) from exc
         if text is None:
             raise MemoryStoreError(f"{self._branch} has no {MEMORY_FILE}", revision=sha)
         try:

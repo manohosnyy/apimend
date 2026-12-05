@@ -28,6 +28,7 @@ def tracked(
     outcome: Outcome | None = None,
     digest: str | None = None,
     change_ids: list[str] | None = None,
+    closed_at: str | None = None,
 ) -> TrackedItem:
     meta = PRMeta(
         release="r1",
@@ -38,7 +39,13 @@ def tracked(
         outcome=outcome,
     )
     return TrackedItem(
-        number=number, kind=kind, state=state, merged=merged, url=URL.format(number), meta=meta
+        number=number,
+        kind=kind,
+        state=state,
+        merged=merged,
+        url=URL.format(number),
+        meta=meta,
+        closed_at=closed_at,
     )
 
 
@@ -147,6 +154,43 @@ def test_pending_outcomes_oldest_first_capped() -> None:
     mem = apply_tracked(RepoMemory(), items).memory
     assert [r.number for r in pending_outcomes(mem)] == list(range(1, 11))
     assert [r.number for r in pending_outcomes(mem, limit=2)] == [1, 2]
+
+
+def test_pending_outcomes_oldest_closed_first() -> None:
+    items = [
+        tracked(1, state="closed", closed_at="2026-12-03T09:00:00Z"),
+        tracked(2, state="closed", closed_at="2026-11-01T09:00:00Z"),
+        tracked(3, state="closed", closed_at="2026-12-01T09:00:00Z"),
+        tracked(4, state="closed"),
+    ]
+    mem = apply_tracked(RepoMemory(), items).memory
+    assert [r.number for r in pending_outcomes(mem)] == [4, 2, 3, 1]
+    assert [r.number for r in pending_outcomes(mem, limit=2)] == [4, 2]
+
+
+def test_outcomes_from_meta_blocks_are_scrubbed_again() -> None:
+    # A hand-edited meta block passes the Outcome checks but not the scrubber's
+    # credential and code checks.
+    outcome = Outcome(
+        status="closed",
+        reason="The token is rotated monthly",
+        rules=["Prefer httpx", "password is hunter2", "  Use Decimal  "],
+        learned=True,
+    )
+    mem = apply_tracked(RepoMemory(), [tracked(1, state="closed", outcome=outcome)]).memory
+    stored = mem.items["1"].outcome
+    assert stored is not None
+    assert stored.reason is None
+    assert stored.rules == ["Prefer httpx", "Use Decimal"]
+    assert stored.learned is True
+
+
+def test_rescrub_drops_empty_rules() -> None:
+    outcome = Outcome(status="closed", rules=["   ", "Prefer httpx"], learned=True)
+    mem = apply_tracked(RepoMemory(), [tracked(1, state="closed", outcome=outcome)]).memory
+    stored = mem.items["1"].outcome
+    assert stored is not None
+    assert stored.rules == ["Prefer httpx"]
 
 
 def test_with_outcome_and_with_item_are_immutable_updates() -> None:

@@ -108,6 +108,7 @@ class ItemRecord(BaseModel):
     change_ids: list[str]
     change_digests: dict[str, str] = Field(default_factory=dict[str, str])
     outcome: Outcome | None = None
+    closed_at: str | None = None  # GitHub's ISO 8601 timestamp, for oldest-closed-first
 
     @classmethod
     def from_tracked(cls, item: TrackedItem) -> ItemRecord:
@@ -123,6 +124,7 @@ class ItemRecord(BaseModel):
             change_ids=list(item.meta.change_ids),
             change_digests=dict(item.meta.change_digests),
             outcome=item.meta.outcome,
+            closed_at=item.closed_at,
         )
 
 
@@ -135,11 +137,12 @@ class RepoMemory(BaseModel):
     items: dict[str, ItemRecord] = Field(default_factory=dict[str, ItemRecord])
 
     def learned_rules(self) -> list[LearnedRule]:
-        """Rules from human feedback, newest PR first, deduplicated, capped."""
+        """Rules from human feedback on PRs (never issues), newest PR first, deduplicated,
+        capped."""
         rules: list[LearnedRule] = []
         seen: set[str] = set()
         for record in sorted(self.items.values(), key=lambda r: r.number, reverse=True):
-            if record.outcome is None:
+            if record.kind != "pull_request" or record.outcome is None:
                 continue
             for text in record.outcome.rules:
                 key = text.strip().lower()

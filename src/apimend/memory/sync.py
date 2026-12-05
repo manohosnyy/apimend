@@ -9,6 +9,7 @@ from collections.abc import Container, Mapping, Sequence
 from dataclasses import dataclass
 
 from apimend.models.memory import ItemRecord, Outcome, RepoMemory, TrackedItem
+from apimend.tools.memory_text import REASON_LIMIT, RULE_LIMIT, clean_text
 
 
 @dataclass(frozen=True)
@@ -26,7 +27,9 @@ class Handled:
 def apply_tracked(memory: RepoMemory, tracked: Sequence[TrackedItem]) -> SyncResult:
     """Every tracked item replaces its record. Records absent from `tracked` are kept, so a
     truncated page of results never erases memory. An open item whose meta still carries an
-    outcome was reopened: memory drops the outcome and the item is returned for body cleanup."""
+    outcome was reopened: memory drops the outcome and the item is returned for body cleanup.
+    Outcomes read back from meta blocks are scrubbed again: anyone who can edit a body can
+    write one."""
     items = dict(memory.items)
     reopened: list[TrackedItem] = []
     for item in tracked:
@@ -34,16 +37,28 @@ def apply_tracked(memory: RepoMemory, tracked: Sequence[TrackedItem]) -> SyncRes
         if item.state == "open" and record.outcome is not None:
             reopened.append(item)
             record = record.model_copy(update={"outcome": None})
+        elif record.outcome is not None:
+            record = record.model_copy(update={"outcome": _rescrub(record.outcome)})
         items[str(item.number)] = record
     return SyncResult(memory=memory.model_copy(update={"items": items}), reopened=reopened)
+
+
+def _rescrub(outcome: Outcome) -> Outcome:
+    """The outcome with any reason or rule the memory scrubber refuses dropped."""
+    reason = None if outcome.reason is None else clean_text(outcome.reason, limit=REASON_LIMIT)
+    rules = [clean_text(rule, limit=RULE_LIMIT) for rule in outcome.rules]
+    return outcome.model_copy(
+        update={"reason": reason, "rules": [rule for rule in rules if rule is not None]}
+    )
 
 
 def pending_outcomes(
     memory: RepoMemory, *, limit: int = 10, among: Container[int] | None = None
 ) -> list[ItemRecord]:
-    """Closed PRs with no recorded outcome, oldest first, at most `limit`. With `among`,
-    only those numbers count, before the limit (records GitHub no longer lists must not
-    take the places of ones it does)."""
+    """Closed PRs with no recorded outcome, oldest closed first (by `closed_at`, then
+    number; a record without `closed_at` sorts first), at most `limit`. With `among`, only
+    those numbers count, before the limit (records GitHub no longer lists must not take the
+    places of ones it does)."""
     pending = [
         r
         for r in memory.items.values()
@@ -52,7 +67,7 @@ def pending_outcomes(
         and r.outcome is None
         and (among is None or r.number in among)
     ]
-    pending.sort(key=lambda r: r.number)
+    pending.sort(key=lambda r: (r.closed_at or "", r.number))
     return pending[:limit]
 
 

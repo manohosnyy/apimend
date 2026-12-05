@@ -40,6 +40,8 @@ REPLY_PREFIX = "<!-- apimend:reply"
 REPLY_MARKER = f"{REPLY_PREFIX} -->"
 _MAX_REPLY_ANSWERED = 100
 _MAX_REPLY_RUN_ID = 64
+_MAX_REPLY_JSON = 4096
+_MAX_META_JSON = 16384
 # Only people with write access to the repo teach apimend: on a public repo anyone can
 # comment on a closed PR, and those comments become learned team rules.
 TRUSTED_ASSOCIATIONS = frozenset({"OWNER", "MEMBER", "COLLABORATOR"})
@@ -88,10 +90,12 @@ def render_meta(meta: PRMeta) -> str:
 def parse_meta(body: str | None) -> PRMeta | None:
     """The last metadata block in `body`, or None if there is none or it is invalid."""
     for raw in reversed(_META_RE.findall(body or "")):
+        if len(raw) > _MAX_META_JSON:
+            return None
         try:
             data = json.loads(raw)
             return PRMeta.model_validate(data)
-        except (ValueError, ValidationError):
+        except (ValueError, ValidationError, RecursionError):
             return None
     return None
 
@@ -113,9 +117,11 @@ def parse_reply_meta(body: str) -> ReplyMeta | None:
     raw = found[-1]
     if not raw:
         return ReplyMeta(run_id="", answered=[])
+    if len(raw) > _MAX_REPLY_JSON:
+        return None
     try:
         meta = ReplyMeta.model_validate(json.loads(raw))
-    except (ValueError, ValidationError):
+    except (ValueError, ValidationError, RecursionError):
         return None
     return ReplyMeta(
         run_id=meta.run_id[:_MAX_REPLY_RUN_ID], answered=meta.answered[:_MAX_REPLY_ANSWERED]
@@ -131,11 +137,12 @@ def parse_event(payload: Mapping[str, Any]) -> RespondEvent | None:
     `issue_comment` on a PR or a `pull_request_review`. Anything else gives None."""
     issue = _mapping(payload.get("issue"))
     review = _mapping(payload.get("review"))
+    action = payload.get("action")
     if issue and payload.get("comment") is not None:
-        if not issue.get("pull_request"):
+        if action != "created" or not issue.get("pull_request"):
             return None
         number, comment = issue.get("number"), _mapping(payload["comment"])
-    elif review:
+    elif review and action == "submitted":
         number, comment = _mapping(payload.get("pull_request")).get("number"), review
     else:
         return None
@@ -384,7 +391,7 @@ class GitHubClient:
         for _, raw in fetched:
             login = _mapping(raw.get("user")).get("login")
             body = str(raw.get("body") or "")
-            if login == replier and REPLY_PREFIX in body:
+            if replier and login == replier and REPLY_PREFIX in body:
                 meta = parse_reply_meta(body)
                 if meta is not None:
                     answered.update(meta.answered)

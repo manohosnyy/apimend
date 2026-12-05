@@ -12,6 +12,7 @@ from apimend.tools.github import (
     GitHubClient,
     PullInfo,
     parse_event,
+    parse_meta,
     parse_reply_meta,
     render_meta,
     render_reply_meta,
@@ -92,7 +93,16 @@ def test_parse_event_review_submitted() -> None:
 def test_parse_event_unknown_payload_is_none() -> None:
     assert parse_event({"action": "opened", "pull_request": {"number": 1}}) is None
     assert parse_event({}) is None
-    assert parse_event({"issue": {"number": 1, "pull_request": {}}, "comment": "nope"}) is None
+    assert (
+        parse_event(
+            {
+                "action": "created",
+                "issue": {"number": 1, "pull_request": {"url": "x"}},
+                "comment": "nope",
+            }
+        )
+        is None
+    )
 
 
 def test_get_pull_reads_head_and_base() -> None:
@@ -217,6 +227,9 @@ def test_parse_reply_meta_treats_text_as_untrusted() -> None:
     assert got is not None
     assert len(got.run_id) == 64
     assert got.answered == list(range(100))
+    nested = f'{REPLY_PREFIX} {{"run_id":"","answered":' + "[" * 30000 + "]" * 30000 + "} -->"
+    assert parse_reply_meta(nested) is None
+    assert parse_reply_meta(f'{REPLY_PREFIX} {{"run_id":"{"x" * 5000}","answered":[]}} -->') is None
     last_wins = f"{render_reply_meta(ReplyMeta(run_id='a', answered=[1]))}\n{REPLY_MARKER}"
     assert parse_reply_meta(last_wins) == ReplyMeta(run_id="", answered=[])
 
@@ -232,3 +245,43 @@ def test_list_pr_comments_still_skips_json_reply_markers() -> None:
             return await gh.list_pr_comments(1)
 
     assert [c.id for c in asyncio.run(go())] == [1]
+
+
+def test_parse_meta_survives_nested_and_oversized_json() -> None:
+    nested = '<!-- apimend:meta {"a":' + "[" * 30000 + "]" * 30000 + "} -->"
+    huge = '<!-- apimend:meta {"release":"' + "x" * 20000 + '"} -->'
+
+    assert parse_meta(nested) is None
+    assert parse_meta(huge) is None
+
+
+def test_parse_event_only_created_comments_and_submitted_reviews() -> None:
+    edited = _comment_payload()
+    edited["action"] = "edited"
+    dismissed = {
+        "action": "dismissed",
+        "pull_request": {"number": 9},
+        "review": {"id": 1, "user": {"login": "b", "type": "User"}},
+    }
+
+    assert parse_event(edited) is None
+    assert parse_event(dismissed) is None
+
+
+def test_parse_event_ignores_pull_request_review_comment() -> None:
+    payload = {
+        "action": "created",
+        "pull_request": {"number": 3},
+        "comment": {"id": 1, "body": "x", "user": {"login": "a", "type": "User"}},
+    }
+
+    assert parse_event(payload) is None
+
+
+def test_empty_replier_never_matches_a_reply() -> None:
+    fake = FakeGitHub()
+    fake.add_item(body=render_meta(META))
+    fake.add_comment(1, "/apimend fix one")  # 1
+    fake.add_comment(1, _reply(1), author="")  # 2: no usable login
+
+    assert [c.id for c in _unanswered(fake, replier="")] == [1]

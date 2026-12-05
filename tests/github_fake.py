@@ -1,6 +1,7 @@
 """An in-memory GitHub REST API for tests, served through `httpx.MockTransport`.
 
-Covers the issues/pulls endpoints apimend delivers through, PR comment listings, and a
+Covers the issues/pulls endpoints apimend delivers through, PR comment listings,
+collaborator permissions (write unless `set_permission` says otherwise), and a
 small Git Data API (trees, commits, refs, contents) backed by an in-memory object store,
 where a ref moves with `force: false` only as a fast-forward, like GitHub.
 """
@@ -59,14 +60,37 @@ class FakeGitHub:
     # The identity apimend's token acts as: opens PRs and posts replies.
     bot_login: str = "apimend[bot]"
     _pulls: dict[int, dict[str, Any]] = field(default_factory=dict[int, dict[str, Any]])
+    # login -> the permission answer (JSON body) or an error status; default: write.
+    _permissions: dict[str, Any] = field(default_factory=dict[str, Any])
+    # Request paths as sent, still percent-encoded (`calls` holds them decoded).
+    raw_paths: list[str] = field(default_factory=list[str])
+    _failures_left: int = 0
 
     @property
     def transport(self) -> httpx.MockTransport:
         return httpx.MockTransport(self._handle)
 
-    def fail_next(self, status: int, message: str, *, on: str | None = None) -> None:
-        """Fail the next request, or the next one whose `METHOD path` ends with `on`."""
+    def fail_next(
+        self, status: int, message: str, *, on: str | None = None, times: int = 1
+    ) -> None:
+        """Fail the next request, or the next one whose `METHOD path` ends with `on`;
+        `times` such requests in a row."""
         self._failure = (status, message, on)
+        self._failures_left = times
+
+    def set_permission(
+        self, login: str, permission: str | int | object, *, role_name: str | None = None
+    ) -> None:
+        """What `GET /collaborators/{login}/permission` answers: a permission name
+        (`role_name` defaults to it), an HTTP error status, or any other JSON body."""
+        if isinstance(permission, str):
+            self._permissions[login] = {
+                "permission": permission,
+                "role_name": role_name or permission,
+                "user": {"login": login},
+            }
+        else:
+            self._permissions[login] = permission
 
     def add_item(
         self,
@@ -190,10 +214,13 @@ class FakeGitHub:
         path = unquote(url.path)
         payload: dict[str, Any] = json.loads(request.content) if request.content else {}
         self.calls.append(RecordedCall(request.method, path, payload or None))
+        self.raw_paths.append(request.url.raw_path.decode("ascii").split("?")[0])
         if self._failure is not None:
             status, message, on = self._failure
             if on is None or f"{request.method} {path}".endswith(on):
-                self._failure = None
+                self._failures_left -= 1
+                if self._failures_left <= 0:
+                    self._failure = None
                 return httpx.Response(status, json={"message": message})
         base = f"/repos/{self.repo}"
         query = parse_qs(url.query)
@@ -219,6 +246,9 @@ class FakeGitHub:
         match = re.fullmatch(rf"{base}/pulls/(\d+)", path)
         if request.method == "GET" and match:
             return self._pull(int(match.group(1)))
+        match = re.fullmatch(rf"{base}/collaborators/([^/]+)/permission", path)
+        if request.method == "GET" and match:
+            return self._permission(match.group(1))
         match = re.fullmatch(rf"{base}/issues/(\d+)/comments", path)
         if request.method == "POST" and match:
             number = int(match.group(1))
@@ -270,6 +300,14 @@ class FakeGitHub:
             **refs,
         }
         return httpx.Response(200, json=pull)
+
+    def _permission(self, login: str) -> httpx.Response:
+        answer = self._permissions.get(
+            login, {"permission": "write", "role_name": "write", "user": {"login": login}}
+        )
+        if isinstance(answer, int):
+            return httpx.Response(answer, json={"message": "Not Found"})
+        return httpx.Response(200, json=answer)
 
     def _item(self, number: int) -> dict[str, Any] | None:
         return self.items[number - 1] if 1 <= number <= len(self.items) else None

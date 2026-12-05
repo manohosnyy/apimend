@@ -47,10 +47,15 @@ REPLY_MARKER = f"{REPLY_PREFIX} -->"
 _MAX_REPLY_ANSWERED = 100
 _MAX_REPLY_RUN_ID = 64
 _MAX_REPLY_JSON = 4096
-_MAX_META_JSON = 16384
-# Only people with write access to the repo teach apimend: on a public repo anyone can
-# comment on a closed PR, and those comments become learned team rules.
+# An apimend PR's meta block lists every change id it delivers: room for a few hundred.
+_MAX_META_JSON = 60_000
+# A cheap pre-filter on a comment's author: on a public repo anyone can comment. These
+# associations do not imply write access (a MEMBER or COLLABORATOR can be read-only);
+# `GitHubClient.has_write_access` is the real check wherever a comment starts work.
 TRUSTED_ASSOCIATIONS = frozenset({"OWNER", "MEMBER", "COLLABORATOR"})
+# `permission` in the collaborator-permission answer: GitHub reports maintain as write,
+# triage as read, and a custom role as its base role.
+_WRITE_PERMISSIONS = frozenset({"admin", "write"})
 _META_RE = re.compile(r"<!-- apimend:meta (\{.*?\}) -->", re.DOTALL)
 _REPLY_RE = re.compile(r"<!-- apimend:reply(?: (\{[^<>]*\}))? -->")
 _REPO_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
@@ -196,6 +201,18 @@ def _scrub(text: str, *secrets: str) -> str:
     return text
 
 
+def scrub_token(text: str, token: str) -> str:
+    """`text` without `token`, raw or in the basic-auth form git sends, for messages
+    that are logged."""
+    if not token:
+        return text
+    return _scrub(text, token, _basic_auth(token))
+
+
+def _basic_auth(token: str) -> str:
+    return base64.b64encode(f"x-access-token:{token}".encode()).decode()
+
+
 class GitHubClient:
     """REST client for one repository. Use as `async with GitHubClient(...) as gh:`."""
 
@@ -222,6 +239,7 @@ class GitHubClient:
             transport=transport,
             follow_redirects=False,
         )
+        self._write_access: dict[str, bool] = {}
 
     async def __aenter__(self) -> Self:
         return self
@@ -383,9 +401,9 @@ class GitHubClient:
 
     async def list_pr_comments(self, number: int) -> list[ReviewComment]:
         """The human comments on PR `number`: conversation comments, review bodies and
-        inline review comments, oldest first (creation time, then id). Only people with
-        write access count (`TRUSTED_ASSOCIATIONS`); bots and apimend's own replies are
-        left out."""
+        inline review comments, oldest first (creation time, then id). Only trusted
+        associations count (`TRUSTED_ASSOCIATIONS`, not proof of write access); bots and
+        apimend's own replies are left out."""
         found = (self._comment(raw, kind) for kind, raw in await self._fetch_comments(number))
         return [comment for comment in found if comment is not None]
 
@@ -426,6 +444,34 @@ class GitHubClient:
             body=str(raw.get("body") or ""),
             author=str(_mapping(raw.get("user")).get("login") or ""),
         )
+
+    async def has_write_access(self, login: str) -> bool:
+        """Whether `login` has write, maintain or admin access to the repository (the
+        `permission` field of `GET /collaborators/{login}/permission`). Fails closed: an
+        empty login, `ghost`, any GitHub error (a token without metadata read gets 403 or
+        404) or a malformed answer is False, with a warning. Asked once per login."""
+        if login not in self._write_access:
+            self._write_access[login] = await self._read_write_access(login)
+        return self._write_access[login]
+
+    async def _read_write_access(self, login: str) -> bool:
+        if not login or login == "ghost":
+            _log.warning("github.permission_unknown", login=login, reason="no usable login")
+            return False
+        try:
+            response = await self._request(
+                "GET", f"/repos/{self._repo}/collaborators/{quote(login, safe='')}/permission"
+            )
+            permission = _mapping(response.json()).get("permission")
+        except (GitHubError, ValueError) as exc:
+            # GitHubError messages are already scrubbed of the token.
+            message = str(exc) if isinstance(exc, GitHubError) else "invalid JSON"
+            _log.warning("github.permission_unknown", login=login, reason=message)
+            return False
+        if not isinstance(permission, str):
+            _log.warning("github.permission_unknown", login=login, reason="malformed answer")
+            return False
+        return permission in _WRITE_PERMISSIONS
 
     async def post_reply(self, number: int, body: str, meta: ReplyMeta) -> int:
         """Comment on PR `number`; the reply marker is the last line. Returns the id."""
@@ -574,7 +620,7 @@ _BRANCH_PART_RE = re.compile(r"[A-Za-z0-9_+-][A-Za-z0-9._+-]*")
 
 
 def _token_env(server: str, token: str) -> tuple[dict[str, str], str]:
-    encoded = base64.b64encode(f"x-access-token:{token}".encode()).decode()
+    encoded = _basic_auth(token)
     key = f"http.{server}/.extraheader"
     env = {
         **_ISOLATED_ENV,

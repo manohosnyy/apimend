@@ -1,9 +1,11 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 from typing import Any
 
 from github_fake import API_URL, FakeGitHub
+from structlog.testing import capture_logs
 
 from apimend.models import PRMeta, ReplyMeta, ReviewComment
 from apimend.tools.github import (
@@ -16,6 +18,7 @@ from apimend.tools.github import (
     parse_reply_meta,
     render_meta,
     render_reply_meta,
+    scrub_token,
 )
 
 TOKEN = "ghs_FAKEtoken0123456789"
@@ -249,10 +252,30 @@ def test_list_pr_comments_still_skips_json_reply_markers() -> None:
 
 def test_parse_meta_survives_nested_and_oversized_json() -> None:
     nested = '<!-- apimend:meta {"a":' + "[" * 30000 + "]" * 30000 + "} -->"
-    huge = '<!-- apimend:meta {"release":"' + "x" * 20000 + '"} -->'
+    huge = '<!-- apimend:meta {"release":"' + "x" * 70000 + '"} -->'
 
     assert parse_meta(nested) is None
     assert parse_meta(huge) is None
+
+
+def test_deep_nesting_under_the_length_guard_hits_the_recursion_limit() -> None:
+    # About 4 KB: under both size guards, so json.loads itself must give up.
+    deep = "[" * 2000 + "]" * 2000
+    meta = f'<!-- apimend:meta {{"a":{deep}}} -->'
+    reply = f'{REPLY_PREFIX} {{"run_id":"","answered":{deep}}} -->'
+    assert len(reply) < 4096
+
+    assert parse_meta(meta) is None
+    assert parse_reply_meta(reply) is None
+
+
+def test_parse_meta_reads_a_pr_with_hundreds_of_changes() -> None:
+    ids = [f"acmepay/acmepay-2026-11-01/change-number-{n:04d}" for n in range(400)]
+    meta = PRMeta(release="r", run_id="r1", action="draft_pr", change_ids=ids)
+    rendered = render_meta(meta)
+    assert len(rendered) > 16384
+
+    assert parse_meta(f"Body.\n\n{rendered}") == meta
 
 
 def test_parse_event_only_created_comments_and_submitted_reviews() -> None:
@@ -285,3 +308,76 @@ def test_empty_replier_never_matches_a_reply() -> None:
     fake.add_comment(1, _reply(1), author="")  # 2: no usable login
 
     assert [c.id for c in _unanswered(fake, replier="")] == [1]
+
+
+# --- write access (the commenter's permission, not their association) ---------------
+
+
+def _has_write(fake: FakeGitHub, *logins: str) -> list[bool]:
+    async def go() -> list[bool]:
+        async with _client(fake) as gh:
+            return [await gh.has_write_access(login) for login in logins]
+
+    return asyncio.run(go())
+
+
+def _permission_gets(fake: FakeGitHub) -> list[str]:
+    return [c.path for c in fake.calls if c.path.endswith("/permission")]
+
+
+def test_has_write_access_reads_the_permission_field() -> None:
+    fake = FakeGitHub()
+    fake.set_permission("reader", "read")
+    fake.set_permission("nobody", "none")
+    fake.set_permission("admin", "admin")
+    fake.set_permission("maintainer", "write", role_name="maintain")
+
+    got = _has_write(fake, "alice", "reader", "nobody", "admin", "maintainer")
+
+    assert got == [True, False, False, True, True]
+    assert _permission_gets(fake)[0] == "/repos/acme/shop/collaborators/alice/permission"
+
+
+def test_has_write_access_ignores_role_name() -> None:
+    fake = FakeGitHub()
+    fake.set_permission("triager", "read", role_name="write")
+
+    assert _has_write(fake, "triager") == [False]
+
+
+def test_has_write_access_asks_once_per_login() -> None:
+    fake = FakeGitHub()
+
+    assert _has_write(fake, "alice", "alice", "bob", "alice") == [True, True, True, True]
+    assert len(_permission_gets(fake)) == 2
+
+
+def test_has_write_access_quotes_the_login() -> None:
+    fake = FakeGitHub()
+
+    assert _has_write(fake, "dependabot[bot]") == [True]
+    assert fake.raw_paths[-1].endswith("/collaborators/dependabot%5Bbot%5D/permission")
+
+
+def test_has_write_access_fails_closed() -> None:
+    fake = FakeGitHub()
+    fake.set_permission("gone", 404)
+    fake.set_permission("blocked", 403)
+    fake.set_permission("odd", {"permission": 7})
+    fake.set_permission("list", ["write"])
+
+    with capture_logs() as logs:
+        got = _has_write(fake, "", "ghost", "gone", "blocked", "odd", "list")
+
+    assert got == [False] * 6
+    assert len(_permission_gets(fake)) == 4  # no request for an empty login or ghost
+    warnings = [log for log in logs if log["log_level"] == "warning"]
+    assert len(warnings) == 6
+    assert TOKEN not in repr(logs)
+
+
+def test_scrub_token_removes_the_raw_and_basic_auth_forms() -> None:
+    encoded = base64.b64encode(f"x-access-token:{TOKEN}".encode()).decode()
+
+    assert scrub_token(f"a {TOKEN} b {encoded} c", TOKEN) == "a *** b *** c"
+    assert scrub_token("nothing here", "") == "nothing here"

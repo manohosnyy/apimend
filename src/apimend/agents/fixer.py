@@ -340,6 +340,22 @@ def _rules_block(conventions: Conventions, learned: Sequence[LearnedRule]) -> li
     return lines
 
 
+def _feedback_block(feedback: RepairFeedback) -> list[str]:
+    return [
+        "",
+        f"Repair round {feedback.round}: your last edit did not pass verification.",
+        f"Failed checks: {', '.join(feedback.failed_checks) or 'none'}",
+        "Contract violations:",
+        _lines(feedback.contract_violations),
+        "Reviewer objections:",
+        _lines(feedback.objections),
+    ]
+
+
+def _test_failures_block(feedback: RepairFeedback) -> list[str]:
+    return ["", "Test failures:", repo_data(_lines(feedback.test_output))]
+
+
 def _cut_diff(diff: str) -> str:
     return diff if len(diff) <= MAX_DIFF_CHARS else diff[:MAX_DIFF_CHARS] + "\n... (cut)"
 
@@ -373,18 +389,10 @@ def build_fixer_prompt(
         excerpt or "not available",
     ]
     if feedback is not None:
-        lines += [
-            "",
-            f"Repair round {feedback.round}: your last edit did not pass verification.",
-            f"Failed checks: {', '.join(feedback.failed_checks) or 'none'}",
-            "Contract violations:",
-            _lines(feedback.contract_violations),
-            "Reviewer objections:",
-            _lines(feedback.objections),
-        ]
+        lines += _feedback_block(feedback)
     lines += _rules_block(conventions, learned)
     if feedback is not None:
-        lines += ["", "Test failures:", repo_data(_lines(feedback.test_output))]
+        lines += _test_failures_block(feedback)
     if diff:
         lines += ["", "Current diff of these files:", repo_data(_cut_diff(diff))]
     lines += [
@@ -407,10 +415,9 @@ def build_revision_prompt(
     collaborator's instruction is the task. Everything from the repository is inside."""
     lines = ["Requested changes to this pull request:"]
     for n, request in enumerate(requests, 1):
+        path = sanitize(request.path, MAX_INSTRUCTION_CHARS) if request.path else ""
         where = (
-            f" ({request.path}:{request.line})"
-            if request.path and request.line
-            else (f" ({request.path})" if request.path else "")
+            f" ({path}:{request.line})" if path and request.line else (f" ({path})" if path else "")
         )
         text = sanitize(request.instruction, MAX_INSTRUCTION_CHARS) or (
             "re-run the fix for these changes"
@@ -423,18 +430,10 @@ def build_revision_prompt(
             *(f"  transform: {t.model_dump_json()}" for t in event.transforms),
         ]
     if feedback is not None:
-        lines += [
-            "",
-            f"Repair round {feedback.round}: your last edit did not pass verification.",
-            f"Failed checks: {', '.join(feedback.failed_checks) or 'none'}",
-            "Contract violations:",
-            _lines(feedback.contract_violations),
-            "Reviewer objections:",
-            _lines(feedback.objections),
-        ]
+        lines += _feedback_block(feedback)
     lines += _rules_block(conventions, learned)
     if feedback is not None:
-        lines += ["", "Test failures:", repo_data(_lines(feedback.test_output))]
+        lines += _test_failures_block(feedback)
     if pr_diff:
         lines += ["", "The pull request's diff so far:", repo_data(_cut_diff(pr_diff))]
     lines += ["</repo-data>", "", "Make the requested changes with edit_file, then report done."]
@@ -522,11 +521,15 @@ class LLMFixer:
     ) -> Patch:
         """Edit the checked-out PR as `requests` ask. `base` is the PR's merge base, so
         the patch is the whole PR diff; `scope` is the PR's files (tests are editable too).
-        A first call starts from fresh files; a repair call keeps this run's edits."""
+        A first call starts from fresh files; a repair call keeps this run's edits.
+        `conftest.py` is never editable, even when the PR changes it. If the model fails
+        part-way, the edits it already made stay in the patch and go through full
+        verification like any other."""
         root = state.source_dir
         if feedback is None:
             self._workspaces.pop(root, None)
         workspace = self._workspace(root)
+        editable = frozenset(f for f in scope if PurePosixPath(f).name != "conftest.py")
         prompt = build_revision_prompt(
             requests,
             state.events,
@@ -537,7 +540,7 @@ class LLMFixer:
         )
         try:
             await run_structured(
-                self._reviser, prompt, deps=FixerDeps(workspace, scope), budget=self._budget
+                self._reviser, prompt, deps=FixerDeps(workspace, editable), budget=self._budget
             )
         except AgentError as exc:
             _log.warning("fixer.revise_failed", error=str(exc))

@@ -20,6 +20,7 @@ from pydantic_ai.models.function import AgentInfo, FunctionModel
 from apimend.agents.base import RunBudget
 from apimend.agents.fixer import LLMFixer, build_revision_prompt
 from apimend.config import Conventions
+from apimend.errors import BudgetExceededError
 from apimend.models import (
     AddRequiredFieldSpec,
     ChangeEvent,
@@ -172,14 +173,14 @@ def test_revise_edits_only_scope_and_tests(pr_repo: tuple[Path, str]) -> None:
     repo, base = pr_repo
     returns: list[str] = []
     edits = [
-        (".github/ci.yml", "on: push", "on: pull_request"),
+        ("other.py", "X = 1", "X = 2"),
         ("refunds.py", 'reason = "x"', 'reason = "y"'),
     ]
 
     patch = _revise(repo, base, _edits_then_done(edits, returns))
 
     assert any("outside what this change may edit" in r for r in returns)
-    assert (repo / ".github/ci.yml").read_text() == "on: push\n"
+    assert (repo / "other.py").read_text() == "X = 1\n"
     assert 'reason = "y"' in (repo / "refunds.py").read_text()
     assert patch.llm_edits
 
@@ -240,3 +241,53 @@ def test_revise_prompt_reaches_the_model(pr_repo: tuple[Path, str]) -> None:
 
     assert "use a constant" in seen[0]
     assert "other.py" in seen[0].split("<repo-data>", 1)[1]
+
+
+def test_revise_refuses_conftest_even_when_in_scope(pr_repo: tuple[Path, str]) -> None:
+    repo, base = pr_repo
+    returns: list[str] = []
+    scope = frozenset({"refunds.py", "tests/conftest.py"})
+
+    patch = _revise(
+        repo,
+        base,
+        _edits_then_done([("tests/conftest.py", "Y = 1", "Y = 2")], returns),
+        scope=scope,
+    )
+
+    assert any("outside what this change may edit" in r for r in returns)
+    assert (repo / "tests/conftest.py").read_text() == "Y = 1\n"
+    assert not patch.llm_edits
+
+
+def test_revise_may_edit_a_test_file_outside_scope(pr_repo: tuple[Path, str]) -> None:
+    repo, base = pr_repo
+    old = '{"charge": "ch_1"}'
+    edit = ("tests/test_refunds.py", old, '{"charge": "ch_1", "reason": "x"}')
+
+    patch = _revise(repo, base, _edits_then_done([edit]))
+
+    assert patch.llm_edits
+    assert "tests/test_refunds.py" in patch.files
+
+
+def test_revise_propagates_budget_exceeded(
+    pr_repo: tuple[Path, str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo, base = pr_repo
+
+    async def over(*args: object, **kwargs: object) -> object:
+        raise BudgetExceededError("spent")
+
+    monkeypatch.setattr("apimend.agents.fixer.run_structured", over)
+
+    with pytest.raises(BudgetExceededError):
+        _revise(repo, base, _edits_then_done([]))
+
+
+def test_revision_prompt_sanitizes_the_request_path() -> None:
+    request = ChangeRequest(comment_ids=[1], instruction="x", path="a\x1b[31m.py", line=2)
+
+    prompt = build_revision_prompt([request], [], "", Conventions(), [], None)
+
+    assert "\x1b" not in prompt

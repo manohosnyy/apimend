@@ -318,14 +318,35 @@ def test_critic_runs_when_the_fixer_edited_without_claiming_a_fix() -> None:
     assert critic.status == "passed"
 
 
+OTHER = "acmepay/2027-03-01/other-change"
+
+
+def _verify_events(critic: LLMCritic, patch: Patch) -> VerificationReport:
+    other = EVENT.model_copy(update={"change_id": OTHER})
+    verifier = CriticVerifier(FakeStatic(_passed()), critic)
+    state = RunState(repo=Path("/r"), events=[EVENT, other])
+    return asyncio.run(verifier.verify(patch, state))
+
+
 def test_critic_reviews_unclaimed_llm_edits_against_all_events() -> None:
     seen: list[str] = []
     patch = Patch(diff="diff --git a/x b/x\n", files=["x"], outcomes=[], llm_edits=True)
 
-    report = _verify(_passed(), _critic(_review(True, [], seen)), patch)
+    report = _verify_events(_critic(_review(True, [], seen)), patch)
 
     assert report.check("critic") is not None
     assert any(CHANGE in part for part in seen)
+    assert any(OTHER in part for part in seen)
+
+
+def test_claimed_llm_edits_are_reviewed_against_the_claimed_change_only() -> None:
+    seen: list[str] = []
+    patch = _llm_patch().model_copy(update={"llm_edits": True})
+
+    _verify_events(_critic(_review(True, [], seen)), patch)
+
+    assert any(CHANGE in part for part in seen)
+    assert not any(OTHER in part for part in seen)
 
 
 def test_no_critic_review_without_llm_edits_or_outcomes() -> None:

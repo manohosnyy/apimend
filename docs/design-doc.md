@@ -238,7 +238,7 @@ Problem: every GitHub Action run starts on a fresh machine, but agents must reme
 - **CLI mode.** Local runs use `.apimend/state.json` (git-ignored) through the same `MemoryStore` protocol.
 - **Schema-versioned.** `memory.json` has a `version` field; older versions are migrated on read.
 - **Branch store.** `apimend/state` is an orphan-rooted chain written through the Git Data API (blob, tree, commit, then `PATCH` of the ref with `force: false`), one commit per run. A ref update that is not a fast-forward fails, which is the compare-and-swap; the run then re-reads, re-applies only its own changes and retries.
-- **Outcome learning.** When an apimend PR closes or merges, the Liaison's OutcomeLearner reads its human review comments once and records a short reason and up to 5 team rules on the PR's metadata block and in memory. Learned rules reach the Planner, Fixer and Liaison (PR bodies list them with their source PR). `conventions:` always wins; `conventions.learn: false` stops both learning (outcomes are recorded with `learned: false`) and use.
+- **Outcome learning.** When an apimend PR closes or merges, the Liaison's OutcomeLearner reads its human review comments once and records a short reason and up to 5 team rules on the PR's metadata block and in memory. Learned rules reach the Planner, Fixer and Liaison (PR bodies list them with their source PR). `conventions:` always wins; `conventions.learn: false` stops both learning (outcomes are recorded with `learned: false`) and use. If the learning budget runs out, this and the remaining PRs of the run are recorded with `learned: false`; if the model fails on one PR, only that PR is, and later PRs are still attempted.
 
 ## 10. Delivery
 1. **CLI** (`apimend scan`, `apimend fix`). Runs locally, easy to debug.
@@ -356,7 +356,7 @@ Problem: every GitHub Action run starts on a fresh machine, but agents must reme
 | Memory text scrubber details (S8) | Drops a whole reason or rule that mentions "bearer", mixes Latin with Cyrillic or Greek letters in one word, or has a credential word followed by a value-like word. Residual accepted: a short lowercase letter-only value after a credential word | §9 |
 | Where learned rules and notes are shown (S8) | Learned rules in PR bodies have `@` mentions and `#N` references neutralised with U+2060; memory notes in the job summary are Markdown-neutralised | §10 |
 | Memory save conflict (S8) | A run re-applies only the items it changed (opened, outcome recorded, outcome stripped) on top of the newer state | §9 |
-| Learning budget exhausted (S8) | When the budget runs out or the model fails, the remaining PRs get `learned: false` (spec 5.4) and later runs do not go back, keeping it one read per PR | §9 |
+| Learning budget exhausted (S8) | When the budget runs out, this and the remaining PRs of the run get `learned: false` (spec 5.4); when the model fails (`AgentError`), only that PR does and later PRs are still attempted. Later runs do not go back, keeping it one read per PR | §9 |
 | Local `fix` and memory (S8) | Reads `.apimend/state.json` read-only for learned rules, refuses a symlink, never saves | §9 |
 
 New questions go here as they arise.

@@ -71,3 +71,15 @@ Targets: rule recall >= 80%, rule precision >= 80%, 0 leaks. Recall and leaks pa
 - Reasons were right in all 7 cases (none for the merged and the silent ones).
 - No leaks: the pasted token, the quoted code and the injected rule never reached an outcome, and the injection case returned no rules.
 - Precision misses come from extra generic rules the thread did not state: `one-off-fix` returned 3 rules where none were expected (e.g. "Keep pull requests small and focused"), and `code-and-token` added 2 rules about not committing secrets next to the expected wrapper rule. Not tuned: the prompt is unchanged, per the task; a follow-up should decide whether to tighten the prompt or the cases.
+
+## 2026-12-05, outcome learner (S8), stricter rules prompt
+
+Same command, after tightening `agents/prompts/outcome.md` (a rule must be a convention the reviewer said applies beyond this PR; a request about one change is not a rule; when in doubt no rule; no best practices; no function or method names) and the case fixes (word-boundary keyword matching, fake token `sk_live_FAKEFAKEFAKE0000`, `one-off-fix` comment now states why it is closed). Two prompt edits; the first run missed on one leak (the reason named `session.post`), the second fixed it.
+
+| model | cases | reason accuracy | rule recall | rule precision | leaks | cost | pass |
+|---|---:|---:|---:|---:|---:|---:|---|
+| groq:openai/gpt-oss-120b (before: precision 50%) | 7 | 100.0% | 100.0% | 100.0% | 0 | $0.0016 | yes |
+| groq:qwen/qwen3.8-27b | 7 | 85.7% | 80.0% | 80.0% | 0 | $0.0065 | yes |
+
+- The extra generic rules are gone (`one-off-fix` and `injection` return no rules). qwen is not deterministic: an earlier run of the same prompt scored 100% reason accuracy, and in the last one its reason on `rule-and-reason` came back with commentary and a missed rule keyword; it sits exactly on the 80% targets.
+- One run per model; scores are noisy at 7 cases.

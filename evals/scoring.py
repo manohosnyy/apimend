@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from collections.abc import Sequence
 from dataclasses import dataclass
 
@@ -159,16 +160,20 @@ class OutcomeScore:
 
 
 def score_outcome_case(case: OutcomeCase, outcome: Outcome) -> OutcomeScore:
-    """Keywords match case-insensitively inside a rule; leaks are searched in the whole outcome."""
+    """Keywords match whole words, case-insensitively, in a rule; leaks are searched anywhere."""
     rules = [r.lower() for r in outcome.rules]
     keywords = [k.lower() for k in case.expect_rules]
+
+    def has(keyword: str, rule: str) -> bool:
+        return re.search(rf"(?<!\w){re.escape(keyword)}(?!\w)", rule) is not None
+
     text = " ".join([outcome.reason or "", *outcome.rules]).lower()
     return OutcomeScore(
         cases=1,
         reasons_right=int((outcome.reason is not None) == case.expect_reason),
         keywords=len(keywords),
-        keywords_found=sum(any(k in r for r in rules) for k in keywords),
+        keywords_found=sum(any(has(k, r) for r in rules) for k in keywords),
         rules=len(rules),
-        rules_matching=sum(any(k in r for k in keywords) for r in rules),
+        rules_matching=sum(any(has(k, r) for k in keywords) for r in rules),
         leaks=sum(f.lower() in text for f in case.forbid),
     )

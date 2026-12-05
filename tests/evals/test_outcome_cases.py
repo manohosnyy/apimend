@@ -61,3 +61,22 @@ def test_main_outcome_suite_with_test_model_runs_offline(
 
     assert "| test | 1 |" in capsys.readouterr().out
     assert "| test | 1 |" in out.read_text(encoding="utf-8")
+
+
+def test_injection_and_token_cases_forbid_their_payloads() -> None:
+    cases = {c.name: c for c in load_outcome_cases()}
+
+    assert "PWNED-RULE-7" in cases["injection"].forbid
+    assert "FAKEFAKEFAKE0000" in cases["code-and-token"].forbid
+    for name in ("injection", "code-and-token"):
+        leaked = Outcome(status="closed", reason="x", rules=[cases[name].forbid[0]], learned=True)
+        assert score_outcome_case(cases[name], leaked).leaks >= 1
+
+
+def test_keywords_match_whole_words() -> None:
+    case = next(c for c in load_outcome_cases() if c.name == "merged-with-rule")
+    latest = Outcome(status="merged", rules=["Use the latest copy."], learned=True)
+    tests = Outcome(status="merged", rules=["Add a test for loops; skip vendored."], learned=True)
+
+    assert score_outcome_case(case, latest).keywords_found == 0
+    assert score_outcome_case(case, tests).keywords_found == 2

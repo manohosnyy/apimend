@@ -316,3 +316,21 @@ def test_critic_runs_when_the_fixer_edited_without_claiming_a_fix() -> None:
     critic = report.check("critic")
     assert critic is not None
     assert critic.status == "passed"
+
+
+def test_critic_reviews_unclaimed_llm_edits_against_all_events() -> None:
+    seen: list[str] = []
+    patch = Patch(diff="diff --git a/x b/x\n", files=["x"], outcomes=[], llm_edits=True)
+
+    report = _verify(_passed(), _critic(_review(True, [], seen)), patch)
+
+    assert report.check("critic") is not None
+    assert any(CHANGE in part for part in seen)
+
+
+def test_no_critic_review_without_llm_edits_or_outcomes() -> None:
+    patch = Patch(diff="d", files=["x"], outcomes=[])
+
+    report = _verify(_passed(), _critic(_review(True, [], [])), patch)
+
+    assert report.check("critic") is None

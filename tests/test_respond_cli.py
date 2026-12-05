@@ -33,9 +33,22 @@ ENV: dict[str, str | None] = {
 runner = CliRunner()
 
 
+# A trusted collaborator's comment on PR #1: passes the static event filters.
+COMMENT_EVENT: dict[str, Any] = {
+    "action": "created",
+    "issue": {"number": 1, "pull_request": {"url": "https://api.github.test/pulls/1"}},
+    "comment": {
+        "id": 5,
+        "body": "/apimend fix x",
+        "author_association": "COLLABORATOR",
+        "user": {"login": "alice", "type": "User"},
+    },
+}
+
+
 def _event(tmp_path: Path, payload: Any = None) -> Path:
     path = tmp_path / "event.json"
-    path.write_text(json.dumps(payload if payload is not None else {"action": "created"}))
+    path.write_text(json.dumps(payload if payload is not None else COMMENT_EVENT))
     return path
 
 
@@ -70,12 +83,12 @@ def test_respond_cli_reads_github_event_path(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     seen = _stub(monkeypatch, RespondResult(action="replied", reason="pushed", reply_id=7))
-    event = _event(tmp_path, {"action": "created", "marker": 1})
+    event = _event(tmp_path, {**COMMENT_EVENT, "marker": 1})
 
     result = _invoke(tmp_path, {**ENV, "GITHUB_EVENT_PATH": str(event)})
 
     assert result.exit_code == 0, result.output
-    assert seen["event"] == {"action": "created", "marker": 1}
+    assert seen["event"] == {**COMMENT_EVENT, "marker": 1}
     assert seen["target"].repo == "acme/shop"
     assert "replied" in result.stdout
     assert TOKEN not in result.output
@@ -132,3 +145,40 @@ def test_respond_cli_requires_github_repo(tmp_path: Path) -> None:
 
     assert result.exit_code == 1
     assert "--github-repo" in result.stderr
+
+
+def _bot_event() -> dict[str, Any]:
+    comment = {**COMMENT_EVENT["comment"], "user": {"login": "ci[bot]", "type": "Bot"}}
+    return {**COMMENT_EVENT, "comment": comment}
+
+
+@pytest.mark.parametrize(
+    ("payload", "reason"),
+    [
+        (_bot_event(), "the commenter is a bot"),
+        ({"action": "created"}, "not a comment or review on a pull request"),
+        (
+            {**COMMENT_EVENT, "issue": {"number": 1}},
+            "not a comment or review on a pull request",
+        ),
+    ],
+)
+def test_respond_cli_filters_the_event_before_loading_anything(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, payload: dict[str, Any], reason: str
+) -> None:
+    seen = _stub(monkeypatch, RespondResult(action="replied", reason="should not run"))
+
+    def no_fetch(*args: Any, **kwargs: Any) -> None:
+        raise AssertionError("specs are not fetched for an ignored event")
+
+    monkeypatch.setattr(cli, "_spec_document", no_fetch)
+    event = _event(tmp_path, payload)
+    broken = tmp_path / "broken-manifest.yaml"
+    broken.write_text("release: [not a manifest\n")  # never read for an ignored event
+    options = ["--manifest", str(broken), "--event", str(event)]
+
+    result = runner.invoke(app, ["respond", str(tmp_path), *options], env=ENV)
+
+    assert result.exit_code == 0, result.output
+    assert f"ignored: {reason}" in result.stdout
+    assert seen == {}

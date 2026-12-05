@@ -23,10 +23,13 @@ jobs:
   respond:
     # Only saves runner minutes: apimend re-checks the commenter, the PR and the event.
     # A missing field is null in an expression, so each side is true when it does not apply.
+    # The label sits on `issue` for comments and on `pull_request` for reviews.
     if: >-
       github.event.comment.user.type != 'Bot' &&
       github.event.review.user.type != 'Bot' &&
-      (github.event_name != 'issue_comment' || github.event.issue.pull_request)
+      (github.event_name != 'issue_comment' || github.event.issue.pull_request) &&
+      (contains(github.event.issue.labels.*.name, 'apimend') ||
+      contains(github.event.pull_request.labels.*.name, 'apimend'))
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0

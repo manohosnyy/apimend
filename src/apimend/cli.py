@@ -36,7 +36,7 @@ from apimend.orchestrator.pipeline import FixResult
 from apimend.orchestrator.pipeline import fix as run_fix
 from apimend.orchestrator.pipeline import scan as run_scan
 from apimend.orchestrator.policy import unfollowed_in
-from apimend.orchestrator.respond import respond_github
+from apimend.orchestrator.respond import RespondResult, respond_github, screen_event
 from apimend.orchestrator.stages import build_stages
 from apimend.registry.ci import check_registry, registry_manifests
 from apimend.registry.kinds import load_kinds
@@ -687,6 +687,12 @@ def respond(
         target = _github_target(github_repo)
         test_env = _passed_env(pass_env)
         payload = _read_event(event)
+        # Most comments are ignored: decide that before any manifest or spec fetch, so an
+        # ignored event costs no network and can't fail on it.
+        screened = screen_event(payload)
+        if isinstance(screened, RespondResult):
+            typer.echo(f"{screened.action}: {sanitize(screened.reason, _NOTE_CHARS)}")
+            return
         manifest_doc = load_manifest(manifest)
         from_document = _spec_document(manifest_doc, spec, "from")
         to_document = _spec_document(manifest_doc, to_spec, "to")

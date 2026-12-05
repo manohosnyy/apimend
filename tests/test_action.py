@@ -208,14 +208,17 @@ def _uses(steps: list[dict[str, Any]]) -> list[str]:
     return [str(s["uses"]) for s in steps if "uses" in s]
 
 
-def test_third_party_actions_are_pinned_to_commit_shas() -> None:
+@pytest.mark.parametrize(
+    ("workflow", "job"), [(WORKFLOW, "apimend"), (RESPOND_WORKFLOW, "respond")]
+)
+def test_third_party_actions_are_pinned_to_commit_shas(workflow: Path, job: str) -> None:
     action_steps = _yaml(ACTION_DIR / "action.yml")["runs"]["steps"]
-    workflow_steps = _yaml(WORKFLOW)["jobs"]["apimend"]["steps"]
+    workflow_steps = _yaml(workflow)["jobs"][job]["steps"]
     third_party = [
         u for u in _uses(action_steps) + _uses(workflow_steps) if "/apimend/action@" not in u
     ]
 
-    assert third_party
+    assert _uses(workflow_steps)
     assert [u for u in third_party if not _SHA_PIN.match(u)] == []
 
 
@@ -283,6 +286,8 @@ def test_respond_workflow_has_per_pr_concurrency_and_no_persisted_credentials() 
     job = workflow["jobs"]["respond"]
     assert "Bot" in job["if"]
     assert "issue.pull_request" in job["if"]
+    assert "contains(github.event.issue.labels.*.name, 'apimend')" in job["if"]
+    assert "contains(github.event.pull_request.labels.*.name, 'apimend')" in job["if"]
     steps = job["steps"]
     checkout = next(s for s in steps if str(s.get("uses", "")).startswith("actions/checkout"))
     assert checkout["with"]["persist-credentials"] is False

@@ -23,10 +23,22 @@ def test_every_apimend_error_derives_from_the_base(exc_type: type[Exception]) ->
 
 
 @pytest.mark.parametrize(
-    "exc_type", [errors.SandboxError, errors.SecretGuardError, errors.GitHubContentError]
+    "exc_type",
+    [
+        errors.SandboxError,
+        errors.SecretGuardError,
+        errors.GitHubContentError,
+        errors.BranchMovedError,
+    ],
 )
 def test_tool_failures_are_tool_errors(exc_type: type[Exception]) -> None:
     assert issubclass(exc_type, errors.ToolError)
+
+
+def test_branch_moved_is_a_github_error_with_the_reply_text() -> None:
+    err = errors.BranchMovedError()
+    assert isinstance(err, errors.GitHubError)
+    assert str(err) == "the branch moved; comment again"
 
 
 def test_not_implemented_yet_names_the_feature_and_its_slice() -> None:

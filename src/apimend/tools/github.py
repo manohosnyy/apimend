@@ -18,7 +18,7 @@ import json
 import os
 import re
 import tempfile
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 from types import TracebackType
 from typing import Any, Literal, Self, cast
@@ -27,7 +27,13 @@ from urllib.parse import quote
 import httpx
 from pydantic import BaseModel, ConfigDict, ValidationError
 
-from apimend.errors import ConfigError, GitHubContentError, GitHubError, MemoryConflictError
+from apimend.errors import (
+    BranchMovedError,
+    ConfigError,
+    GitHubContentError,
+    GitHubError,
+    MemoryConflictError,
+)
 from apimend.log import get_logger
 from apimend.models import PRMeta, ReplyMeta, RespondEvent, ReviewComment, TrackedItem
 from apimend.tools import sandbox
@@ -552,6 +558,18 @@ class GitHubClient:
 _ISOLATED_GIT = ("-c", "core.hooksPath=/dev/null")
 _ISOLATED_ENV = {"GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"}
 _REJECTED = ("stale info", "already exists", "rejected", "fetch first")
+# A lease push refused because the branch is not where apimend read it. Narrower than
+# `_REJECTED`: a "remote rejected" (protected branch, hook) is not a moved branch.
+_MOVED = ("(stale info)", "(fetch first)", "(non-fast-forward)")
+# git's messages are matched below, so they must not be translated.
+_C_LOCALE = {"LC_ALL": "C"}
+_FETCH_NS = "refs/apimend/fetch/"
+_FETCH_TIMEOUT = 300.0
+_MISSING_REF_RE = re.compile(r"couldn't find remote ref (\S+)")
+_SHA_RE = re.compile(r"[0-9a-f]{40}")
+# Deliberately narrower than git's ref-name rules: plain names only, so a branch can
+# never be read as an option (`-x`), a refspec (`+a`, `a:b`) or a revision (`a~1`, `@{-1}`).
+_BRANCH_PART_RE = re.compile(r"[A-Za-z0-9_+-][A-Za-z0-9._+-]*")
 
 
 def _token_env(server: str, token: str) -> tuple[dict[str, str], str]:
@@ -664,3 +682,168 @@ async def delete_branch(
         detail = _scrub(result.stderr.strip(), token, encoded)[-_MAX_MESSAGE * 2 :]
         raise GitHubError(f"could not delete {branch} after a failed pull request: {detail}")
     _log.info("github.branch_deleted", branch=branch)
+
+
+def _check_remote_branch(branch: str) -> str:
+    parts = branch.split("/")
+    if (
+        branch.startswith(("-", "+"))
+        or ".." in branch
+        or not all(_BRANCH_PART_RE.fullmatch(p) and not p.endswith((".", ".lock")) for p in parts)
+    ):
+        raise GitHubError(f"invalid branch name: {branch!r}")
+    return branch
+
+
+def _check_sha(sha: str) -> str:
+    if not _SHA_RE.fullmatch(sha):
+        raise GitHubError(f"invalid commit sha: {sha!r}")
+    return sha
+
+
+async def fetch_refs(
+    git_root: Path,
+    *,
+    repo: str,
+    refs: Sequence[str],
+    token: str,
+    server_url: str = "https://github.com",
+) -> dict[str, str]:
+    """Fetch branches `refs` of `repo` into `git_root` as `refs/apimend/fetch/<branch>`;
+    return branch name → commit sha.
+
+    Like `push_branch`, the authenticated fetch runs only in a fresh staging bare repo
+    with the token in git's environment config; the commits then go from staging into
+    `git_root` without a token, with no hooks, no global or system config and no tags.
+    A branch missing on GitHub raises `GitHubError("branch <b> not found on <repo>")`.
+    """
+    check_repo_name(repo)
+    branches = list(dict.fromkeys(_check_remote_branch(b) for b in refs))
+    if not branches:
+        return {}
+    server = server_url.rstrip("/")
+    names = ", ".join(branches)
+    with tempfile.TemporaryDirectory(prefix="apimend-fetch-") as tmp:
+        staging = Path(tmp) / "staging.git"
+        await sandbox.run_git(
+            [*_ISOLATED_GIT, "init", "--quiet", "--bare", str(staging)], cwd=Path(tmp)
+        )
+        env, encoded = _token_env(server, token)
+        result = await sandbox.run_command(
+            [
+                "git",
+                *_ISOLATED_GIT,
+                "fetch",
+                "--quiet",
+                "--no-tags",
+                f"{server}/{repo}.git",
+                *(f"+refs/heads/{b}:{_FETCH_NS}{b}" for b in branches),
+            ],
+            cwd=staging,
+            timeout=_FETCH_TIMEOUT,
+            env={**env, **_C_LOCALE},
+        )
+        if result.returncode != 0:
+            detail = _scrub(result.stderr.strip(), token, encoded)[-_MAX_MESSAGE * 2 :]
+            missing = _MISSING_REF_RE.search(detail)
+            for b in branches:
+                if missing and missing.group(1) == f"refs/heads/{b}":
+                    raise GitHubError(f"branch {b} not found on {repo}")
+            raise GitHubError(f"fetch of {names} failed: {detail}")
+        local = await sandbox.run_command(
+            [
+                "git",
+                *_ISOLATED_GIT,
+                "fetch",
+                "--quiet",
+                "--no-tags",
+                "--no-write-fetch-head",
+                str(staging),
+                *(f"+{_FETCH_NS}{b}:{_FETCH_NS}{b}" for b in branches),
+            ],
+            cwd=git_root,
+            timeout=_FETCH_TIMEOUT,
+            env={**_ISOLATED_ENV, **_C_LOCALE},
+        )
+        if local.returncode != 0:
+            detail = _scrub(local.stderr.strip(), token, encoded)[-_MAX_MESSAGE * 2 :]
+            raise GitHubError(f"fetch of {names} into the checkout failed: {detail}")
+    shas: dict[str, str] = {}
+    for b in branches:
+        out = await sandbox.run_git(
+            ["rev-parse", "--verify", f"{_FETCH_NS}{b}^{{commit}}"], cwd=git_root
+        )
+        shas[b] = out.strip()
+    _log.info("github.refs_fetched", branches=len(branches))
+    return shas
+
+
+async def push_commit(
+    git_root: Path,
+    *,
+    repo: str,
+    branch: str,
+    sha: str,
+    expected_sha: str,
+    token: str,
+    server_url: str = "https://github.com",
+) -> None:
+    """Move `branch` on GitHub from `expected_sha` to the local commit `sha`, a
+    fast-forward only.
+
+    The commit goes through a staging bare repo as in `push_branch`, so the token never
+    reaches `git_root`. `--force-with-lease=refs/heads/<branch>:<expected_sha>` makes
+    GitHub refuse the push if anyone moved the branch since apimend read it: that raises
+    `BranchMovedError`. A `sha` that does not descend from `expected_sha` is refused
+    before anything is pushed, so the lease can never turn into a force-push.
+    """
+    check_repo_name(repo)
+    _check_remote_branch(branch)
+    _check_sha(sha)
+    _check_sha(expected_sha)
+    ancestor = await sandbox.run_command(
+        ["git", "merge-base", "--is-ancestor", expected_sha, sha], cwd=git_root
+    )
+    if ancestor.returncode == 1:
+        raise GitHubError(
+            f"push of {branch} refused: {sha[:12]} is not a fast-forward of {expected_sha[:12]}"
+        )
+    if ancestor.returncode != 0:
+        detail = ancestor.stderr.strip()[-_MAX_MESSAGE * 2 :]
+        raise GitHubError(f"push of {branch} failed: {detail}")
+    server = server_url.rstrip("/")
+    ref = f"refs/heads/{branch}"
+    with tempfile.TemporaryDirectory(prefix="apimend-push-") as tmp:
+        staging = Path(tmp) / "staging.git"
+        await sandbox.run_git(
+            [*_ISOLATED_GIT, "init", "--quiet", "--bare", str(staging)], cwd=Path(tmp)
+        )
+        await sandbox.run_git(
+            [*_ISOLATED_GIT, "config", "receive.shallowUpdate", "true"], cwd=staging
+        )
+        await sandbox.run_git(
+            [*_ISOLATED_GIT, "push", "--quiet", "--no-verify", str(staging), f"{sha}:{ref}"],
+            cwd=git_root,
+        )
+        env, encoded = _token_env(server, token)
+        result = await sandbox.run_command(
+            [
+                "git",
+                *_ISOLATED_GIT,
+                "push",
+                "--no-verify",
+                f"--force-with-lease={ref}:{expected_sha}",
+                f"{server}/{repo}.git",
+                f"{sha}:{ref}",
+            ],
+            cwd=staging,
+            timeout=_PUSH_TIMEOUT,
+            env={**env, **_C_LOCALE},
+        )
+    if result.returncode != 0:
+        detail = _scrub(result.stderr.strip(), token, encoded)[-_MAX_MESSAGE * 2 :]
+        if any(marker in detail for marker in _MOVED):
+            _log.info("github.commit_push_lease_lost", branch=branch)
+            raise BranchMovedError("the branch moved; comment again")
+        raise GitHubError(f"push of {branch} failed: {detail}")
+    _log.info("github.commit_pushed", branch=branch)

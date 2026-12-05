@@ -135,17 +135,35 @@ class Worktree:
     base_commit: str
 
 
-async def create_worktree(repo: Path) -> Worktree:
-    """A detached worktree of `repo`'s HEAD in a fresh temp dir."""
+def _check_rev(rev: str) -> str:
+    """A revision is never read as an option (`--output=...`) by the git that gets it."""
+    if not rev or rev.startswith("-"):
+        raise SandboxError(f"invalid revision: {rev!r}")
+    return rev
+
+
+async def resolve_commit(git_root: Path, ref: str) -> str:
+    """The full sha of the commit `ref` names; `SandboxError` if it names none."""
+    result = await run_command(
+        ["git", "rev-parse", "--verify", "--quiet", f"{_check_rev(ref)}^{{commit}}"],
+        cwd=git_root,
+    )
+    if result.returncode != 0:
+        raise SandboxError(f"unknown revision: {ref!r}")
+    return result.stdout.strip()
+
+
+async def create_worktree(repo: Path, ref: str = "HEAD") -> Worktree:
+    """A detached worktree of `repo` at `ref` (default HEAD) in a fresh temp dir."""
     repo = repo.resolve()
     probe = await run_command(["git", "rev-parse", "--show-toplevel"], cwd=repo)
     if probe.returncode != 0:
         raise SandboxError(f"{repo} is not inside a git repository")
     git_root = Path(probe.stdout.strip()).resolve()
-    base = (await run_git(["rev-parse", "HEAD"], cwd=git_root)).strip()
+    base = await resolve_commit(git_root, ref)
     root = Path(tempfile.mkdtemp(prefix="apimend-")).resolve() / "worktree"
     try:
-        await run_git(["worktree", "add", "--quiet", "--detach", str(root), "HEAD"], cwd=git_root)
+        await run_git(["worktree", "add", "--quiet", "--detach", str(root), base], cwd=git_root)
     except SandboxError:
         shutil.rmtree(root.parent, ignore_errors=True)
         raise
@@ -168,8 +186,8 @@ async def remove_worktree(wt: Worktree) -> None:
 
 
 @asynccontextmanager
-async def worktree(repo: Path) -> AsyncGenerator[Worktree, None]:
-    wt = await create_worktree(repo)
+async def worktree(repo: Path, ref: str = "HEAD") -> AsyncGenerator[Worktree, None]:
+    wt = await create_worktree(repo, ref)
     try:
         yield wt
     finally:
@@ -191,6 +209,26 @@ _DIFF_OPTIONS = (
 async def diff(repo_dir: Path) -> str:
     """Unified diff of uncommitted changes, paths relative to `repo_dir`."""
     return await run_git(["diff", *_DIFF_OPTIONS], cwd=repo_dir)
+
+
+async def diff_since(repo_dir: Path, base: str) -> str:
+    """Unified diff of the working tree against commit `base` (committed and uncommitted
+    changes together), paths relative to `repo_dir`; same options as `diff`."""
+    return await run_git(["diff", *_DIFF_OPTIONS, _check_rev(base), "--"], cwd=repo_dir)
+
+
+async def files_since(repo_dir: Path, base: str) -> list[str]:
+    """Files (relative to `repo_dir`) whose working-tree content differs from `base`."""
+    out = await run_git(
+        ["diff", "--name-only", "--relative", "-z", _check_rev(base), "--"], cwd=repo_dir
+    )
+    return sorted(name for name in out.split("\0") if name)
+
+
+async def merge_base(git_root: Path, a: str, b: str) -> str:
+    """The best common ancestor of commits `a` and `b`."""
+    out = await run_git(["merge-base", _check_rev(a), _check_rev(b)], cwd=git_root)
+    return out.strip()
 
 
 async def file_at_head(repo_dir: Path, file: str) -> str | None:
@@ -233,23 +271,11 @@ async def check_new_branch(repo: Path, branch: str) -> None:
     await _check_branch(git_root, branch)
 
 
-async def commit_branch(
-    wt: Worktree, *, branch: str, files: Sequence[str], expected_diff: str, message: str
+async def _commit_verified(
+    wt: Worktree, *, files: Sequence[str], expected_diff: str, message: str
 ) -> str:
-    """Commit exactly `files` (relative to `repo_dir`) on a new local branch; return its sha.
-
-    The staged change must equal `expected_diff` (the verified `diff()` output): the
-    repo's tests ran in this worktree and could have changed the files since, and the
-    commit must hold what was verified and passed the secret guard, nothing else.
-    Paths are literal, so a file name is never read as pathspec magic.
-
-    The commit is made on the detached worktree HEAD and the branch is created only
-    afterwards, atomically (`update-ref` with an empty old value refuses an existing
-    ref), so a failed commit leaves no branch behind. The repo's commit hooks and
-    signing are skipped: hooks could change the verified files, and signing needs
-    agents the sandbox does not pass through. The user reviews the branch anyway.
-    """
-    await _check_branch(wt.root, branch)
+    """Commit exactly `files` on the worktree's HEAD if the staged change equals
+    `expected_diff`; return the new commit's sha."""
     await run_git(["--literal-pathspecs", "add", "--", *files], cwd=wt.repo_dir)
     staged = await run_git(["diff", "--cached", *_DIFF_OPTIONS], cwd=wt.repo_dir)
     if staged != expected_diff:
@@ -268,7 +294,27 @@ async def commit_branch(
         ],
         cwd=wt.root,
     )
-    sha = (await run_git(["rev-parse", "HEAD"], cwd=wt.root)).strip()
+    return (await run_git(["rev-parse", "HEAD"], cwd=wt.root)).strip()
+
+
+async def commit_branch(
+    wt: Worktree, *, branch: str, files: Sequence[str], expected_diff: str, message: str
+) -> str:
+    """Commit exactly `files` (relative to `repo_dir`) on a new local branch; return its sha.
+
+    The staged change must equal `expected_diff` (the verified `diff()` output): the
+    repo's tests ran in this worktree and could have changed the files since, and the
+    commit must hold what was verified and passed the secret guard, nothing else.
+    Paths are literal, so a file name is never read as pathspec magic.
+
+    The commit is made on the detached worktree HEAD and the branch is created only
+    afterwards, atomically (`update-ref` with an empty old value refuses an existing
+    ref), so a failed commit leaves no branch behind. The repo's commit hooks and
+    signing are skipped: hooks could change the verified files, and signing needs
+    agents the sandbox does not pass through. The user reviews the branch anyway.
+    """
+    await _check_branch(wt.root, branch)
+    sha = await _commit_verified(wt, files=files, expected_diff=expected_diff, message=message)
     try:
         await run_git(["update-ref", f"refs/heads/{branch}", sha, ""], cwd=wt.root)
     except SandboxError as exc:
@@ -276,4 +322,22 @@ async def commit_branch(
             f"branch {branch} already exists; delete it or choose another name"
         ) from exc
     _log.info("sandbox.branch_committed", branch=branch, files=len(files))
+    return sha
+
+
+async def commit_detached(
+    wt: Worktree, *, files: Sequence[str], expected_diff: str, message: str
+) -> str:
+    """Commit exactly `files` (relative to `repo_dir`) on the worktree's detached HEAD and
+    return the sha; no branch is created or moved (a revision is pushed by sha).
+
+    Same checks as `commit_branch`: `expected_diff` is the verified HEAD → worktree diff,
+    and the staged change must equal it; hooks and signing are skipped. A worktree whose
+    HEAD is on a branch is refused, so the commit can never move a branch.
+    """
+    attached = await run_command(["git", "symbolic-ref", "--quiet", "HEAD"], cwd=wt.root)
+    if attached.returncode == 0:
+        raise SandboxError("the worktree HEAD is not detached; nothing was committed")
+    sha = await _commit_verified(wt, files=files, expected_diff=expected_diff, message=message)
+    _log.info("sandbox.detached_committed", files=len(files))
     return sha

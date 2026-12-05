@@ -71,7 +71,7 @@ After S8:
 ### 5.1 Models (`models/memory.py`)
 
 `PRMeta` gains optional fields; `version` becomes `Literal[1, 2]` (v1 blocks still parse; new blocks are v2):
-- `change_digests: dict[str, str]`: per change id, the first 16 hex chars of sha256 over the change's canonical JSON (`Change.model_dump(mode="json")`, sorted keys, no whitespace). Computed by a pure function in `registry/` from the manifest.
+- `change_digests: dict[str, str]`: per change id, the first 16 hex chars of sha256 over the change's canonical JSON (`Change.model_dump(mode="json", by_alias=True, exclude_defaults=True)`, sorted keys, no whitespace; aliases keep the manifest's own key names, and leaving defaulted fields out means a later optional field with a default does not change every published digest and re-propose every closed change). Computed by a pure function in `registry/` from the manifest.
 - `outcome: Outcome | None`: written when apimend records a closed PR. `Outcome = {status: "merged" | "closed", reason: str | None, rules: list[str], learned: bool}`. `learned` is false when no Liaison model ran (then `reason` is None and `rules` empty).
 - `branch: str | None`: the head branch of a PR (v1 blocks: `apimend/<release>` implied).
 - The digest issue carries its own block type, `DigestMeta` (`<!-- apimend:digest {...} -->`, §7.2), not a `PRMeta`, so dedup never reads it as handling a change.

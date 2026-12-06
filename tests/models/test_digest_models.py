@@ -100,4 +100,5 @@ def test_digest_issue_holds_state() -> None:
         body="b",
         digest=DigestState(entries=[]),
     )
-    assert issue.digest.entries == []
+    assert issue.digest == DigestState(entries=[])
+    assert DigestIssue(number=8, state="closed", url="u", body="b", digest=None).digest is None

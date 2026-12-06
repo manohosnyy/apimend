@@ -340,7 +340,7 @@ class GitHubClient:
 
     async def tracked_and_digest(self) -> tuple[list[TrackedItem], list[DigestIssue]]:
         """One listing of the `apimend`-labelled items: those with a valid metadata block,
-        and the issues (not PRs) with a valid digest block."""
+        and the issues (not PRs) carrying a digest block, whose `digest` is None if unreadable."""
         raws = await self._get_all(
             f"/repos/{self._repo}/issues?state=all&labels={LABEL}&per_page=100&sort=created"
             "&direction=asc"
@@ -353,15 +353,15 @@ class GitHubClient:
     def _digest_issue(raw: dict[str, Any]) -> DigestIssue | None:
         if "pull_request" in raw:
             return None
-        digest = parse_digest_meta(raw.get("body"))
-        if digest is None:
+        body = str(raw.get("body") or "")
+        if DIGEST_PREFIX not in body:
             return None
         return DigestIssue(
             number=int(raw["number"]),
             state="open" if raw.get("state") == "open" else "closed",
             url=str(raw.get("html_url", "")),
-            body=str(raw.get("body") or ""),
-            digest=digest,
+            body=body,
+            digest=parse_digest_meta(body),
         )
 
     def _next_page(self, response: httpx.Response) -> str | None:

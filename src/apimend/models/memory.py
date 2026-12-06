@@ -189,7 +189,8 @@ class DigestIssue(BaseModel):
     state: Literal["open", "closed"]
     url: str
     body: str
-    digest: DigestState
+    # None: the issue carries the digest marker but its block did not parse.
+    digest: DigestState | None
 
 
 class RepoMemory(BaseModel):

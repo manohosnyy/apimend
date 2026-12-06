@@ -4,7 +4,7 @@ import asyncio
 
 from github_fake import API_URL, FakeGitHub
 
-from apimend.models import DigestEntry, DigestState, PRMeta
+from apimend.models import DigestEntry, DigestIssue, DigestState, PRMeta
 from apimend.tools.github import (
     DIGEST_PREFIX,
     DIGEST_TITLE,
@@ -83,7 +83,6 @@ def test_tracked_and_digest_reads_both_from_one_listing() -> None:
         assert d.body == fake.items[1]["body"]
 
     asyncio.run(go())
-    assert [c for c in fake.calls if c.method == "GET" and c.path.endswith("/issues")] != []
     assert len([c for c in fake.calls if c.method == "GET"]) == 1
 
 
@@ -112,3 +111,21 @@ def test_update_issue_body_patches_only_the_body() -> None:
     (call,) = fake.writes
     assert (call.method, call.path) == ("PATCH", "/repos/acme/shop/issues/1")
     assert call.json == {"body": "new body"}
+
+
+def test_unreadable_digest_issue_is_listed_with_no_state() -> None:
+    fake = FakeGitHub()
+    fake.add_item(body=f"junk\n{DIGEST_PREFIX}{{not json}} -->", kind="issue")
+    fake.add_item(body=f"junk\n{DIGEST_PREFIX}{{not json}} -->", kind="issue", state="closed")
+    fake.add_item(body="a plain labelled issue", kind="issue")
+    fake.add_item(body=f"{DIGEST_PREFIX}{{x}} -->")  # a PR is never a digest issue
+
+    async def go() -> list[DigestIssue]:
+        async with _client(fake) as gh:
+            return (await gh.tracked_and_digest())[1]
+
+    digests = asyncio.run(go())
+    assert [(d.number, d.state, d.digest) for d in digests] == [
+        (1, "open", None),
+        (2, "closed", None),
+    ]

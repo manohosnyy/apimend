@@ -71,6 +71,19 @@ version: 1
 autonomy: draft_pr   # report | issue | draft_pr | pr  (apimend never merges)
 ```
 
+Model keys for LLM roles go in the action's `model-env` input, one `NAME=value` per line, never in the step's `env:`:
+
+```yaml
+      - uses: manohosnyy/apimend/action@<sha>
+        with:
+          manifest: apimend/acme-2026-11-01.yaml
+          model-env: |
+            OPENAI_API_KEY=${{ secrets.OPENAI_API_KEY }}
+            OPENAI_BASE_URL=${{ vars.OPENAI_BASE_URL }}
+```
+
+The repo's tests run during verification, as the same user as apimend. A key in the step's `env:` would be in the environment apimend starts with, which those tests can read from `/proc`. Through `model-env` it goes to a private file that apimend reads, deletes and loads into its own process after start. Names the tests get anyway (`PATH`, `HOME`, ...), `GITHUB_TOKEN` and `APIMEND_*` are refused, an empty value (a missing secret) is an error, and `--pass-env` refuses the names loaded.
+
 Repo memory lives on the orphan branch `apimend/state` (`memory.json`), committed through the API once per run:
 
 - The job needs `contents: write` for that branch too. If the token can't write it (a 403 on save), the run fails after its PRs and issues were opened; they carry their metadata, so the next run with a writable token rebuilds memory from them.

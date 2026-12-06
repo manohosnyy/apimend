@@ -40,3 +40,7 @@ jobs:
           manifest: apimend/acmepay-2026-11-01.yaml
           spec: apimend/openapi-2026-05-01.json
           to-spec: apimend/openapi-2026-11-01.json
+          # Model keys (needed for LLM roles; see .apimend.yml `models`): pass them here,
+          # never in this step's `env:`, where the repo's tests could read them.
+          # model-env: |
+          #   OPENAI_API_KEY=${{ secrets.OPENAI_API_KEY }}

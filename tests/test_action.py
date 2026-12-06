@@ -68,6 +68,38 @@ def test_token_reaches_apimend_only_through_a_file_it_deletes() -> None:
     assert 'rm -f "$RUNNER_TEMP/apimend-token"' in cleanup["run"]
 
 
+def test_model_keys_reach_apimend_only_through_a_file_it_deletes() -> None:
+    action = _yaml(ACTION_DIR / "action.yml")
+    assert action["inputs"]["model-env"]["required"] is False
+    assert action["inputs"]["model-env"]["default"] == ""
+    steps = action["runs"]["steps"]
+    names = [s.get("name") for s in steps]
+    stash = steps[names.index("Hand the model keys to apimend")]
+    main = steps[names.index("apimend run")]
+    cleanup = steps[names.index("Remove the token file")]
+
+    assert stash["env"] == {"APIMEND_MODEL_ENV": "${{ inputs.model-env }}"}
+    assert "umask 077" in stash["run"]
+    assert '"$RUNNER_TEMP/apimend-model-env"' in stash["run"]
+    # Only the stash step sees the input; the process that starts the tests gets a path.
+    others = [s for s in steps if s is not stash]
+    assert all("inputs.model-env" not in str(s) for s in others)
+    assert main["env"]["APIMEND_MODEL_ENV_FILE"] == "${{ runner.temp }}/apimend-model-env"
+    assert cleanup["if"] == "always()"
+    assert cleanup["run"].startswith("rm -f ")
+    assert '"$RUNNER_TEMP/apimend-model-env"' in cleanup["run"]
+
+
+def test_example_workflows_pass_model_keys_through_model_env_not_env() -> None:
+    for path in (WORKFLOW, RESPOND_WORKFLOW):
+        text = path.read_text(encoding="utf-8")
+        assert "model-env: |" in text, path
+        for job in _yaml(path)["jobs"].values():
+            for step in job["steps"]:
+                if str(step.get("uses", "")).startswith("manohosnyy/apimend/action"):
+                    assert "env" not in step, path
+
+
 def test_entrypoint_is_strict_and_has_no_eval() -> None:
     text = ENTRYPOINT.read_text(encoding="utf-8")
 

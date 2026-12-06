@@ -47,6 +47,15 @@ inputs:
       repo's tests.
     required: false
     default: ${{ github.token }}
+  model-env:
+    description: >
+      Model keys and endpoints for apimend, one NAME=value per line (values from
+      secrets and variables). Use this, not the step's `env:`:
+      apimend loads these into its own process only, so the repo's tests (which run
+      during verification) can't read them. Names the tests get (PATH, HOME, ...),
+      GITHUB_TOKEN and APIMEND_* are refused.
+    required: false
+    default: ""
 runs:
   using: composite
   steps:
@@ -59,12 +68,20 @@ runs:
       run: umask 077 && printf '%s' "$APIMEND_TOKEN" > "$RUNNER_TEMP/apimend-token"
       env:
         APIMEND_TOKEN: ${{ inputs.github-token }}
+    # The same for model keys: a private file apimend reads, deletes, and loads into its
+    # own process after start, where /proc/<pid>/environ doesn't show them.
+    - name: Hand the model keys to apimend
+      shell: bash
+      run: umask 077 && printf '%s' "$APIMEND_MODEL_ENV" > "$RUNNER_TEMP/apimend-model-env"
+      env:
+        APIMEND_MODEL_ENV: ${{ inputs.model-env }}
     - name: apimend run
       shell: bash
       # Inputs reach the script only as environment variables, never interpolated into it.
       run: '"$GITHUB_ACTION_PATH/entrypoint.sh"'
       env:
         APIMEND_GITHUB_TOKEN_FILE: ${{ runner.temp }}/apimend-token
+        APIMEND_MODEL_ENV_FILE: ${{ runner.temp }}/apimend-model-env
         INPUT_COMMAND: ${{ inputs.command }}
         INPUT_MANIFEST: ${{ inputs.manifest }}
         INPUT_SPEC: ${{ inputs.spec }}
@@ -76,4 +93,4 @@ runs:
     - name: Remove the token file
       if: always()
       shell: bash
-      run: rm -f "$RUNNER_TEMP/apimend-token"
+      run: rm -f "$RUNNER_TEMP/apimend-token" "$RUNNER_TEMP/apimend-model-env"

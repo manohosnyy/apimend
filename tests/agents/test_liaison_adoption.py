@@ -192,3 +192,17 @@ def test_backslash_cannot_reopen_a_link() -> None:
         [Opportunity(change_id="c", summary=nasty, benefit=nasty)],
     )
     assert _live_links(notes) == []
+
+
+def test_digest_summary_cannot_open_a_fence_or_heading() -> None:
+    """F4: the summary sits on its own line; a leading fence, heading, quote, list marker
+    or ordered-list number must not take effect."""
+    for summary in ("```python", "# Big heading", "> quoted", "- item", "+ item", "1. first"):
+        body, _ = render_digest(DigestState(entries=[_entry(1, summary=summary)]))
+        visible = body.split("<!-- apimend:digest", 1)[0]
+        [line] = [
+            ln for ln in visible.splitlines() if summary.split()[-1] in ln and "###" not in ln
+        ]
+        assert not line.startswith(summary.split()[0][0]), line
+    body, _ = render_digest(DigestState(entries=[_entry(1, summary="```python")]))
+    assert not any(ln.startswith("```") for ln in body.splitlines())

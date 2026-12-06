@@ -451,7 +451,8 @@ def _digest_entry(entry: DigestEntry) -> list[str]:
     lines = [
         f"### {_manifest(entry.provider)} {_manifest(entry.release)}: {_manifest(entry.change_id)}",
         "",
-        _manifest(entry.summary),
+        # A fixed prefix: a summary alone on its line could open a fence or a heading.
+        f"**Summary:** {_manifest(entry.summary)}",
         "",
         f"**Benefit:** {_manifest(entry.benefit)}",
         "",

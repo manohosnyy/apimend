@@ -587,3 +587,80 @@ def test_a_returned_unresolved_discards_the_sites_edits() -> None:
             dedent(no_argument),
             "unresolved",
         )
+
+
+# The parent of a nested pointer ------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "store",
+    [
+        'body["card"]["source"] = t',
+        'body["card"] = {"source": t}',
+        'body["card"].update(source=t)',
+        'del body["card"]',
+    ],
+)
+def test_nested_pointer_store_through_the_parent_is_unresolved(store: str) -> None:
+    # The walk cannot see a key set through `body["card"]`: renaming the literal would
+    # still send the old key.
+    source = f"""\
+        body = {{"card": {{"source": s}}}}
+        {store}
+        requests.post(URL, json=body)
+        """
+    out, statuses = _rename(
+        source, [(3, 1)], from_pointer="/card/source", to_pointer="/card/payment_method"
+    )
+
+    assert (out, statuses) == (dedent(source), ["unresolved"])
+
+
+def test_nested_pointer_ignores_stores_of_other_top_level_keys() -> None:
+    out, statuses = _rename(
+        """\
+        body = {"card": {"source": s}}
+        body["amount"] = 1
+        requests.post(URL, json=body)
+        """,
+        [(3, 1)],
+        from_pointer="/card/source",
+        to_pointer="/card/payment_method",
+    )
+
+    assert 'body = {"card": {"payment_method": s}}' in out
+    assert statuses == ["applied"]
+
+
+@pytest.mark.parametrize("to_key", ["class", "None", "match"])
+def test_dict_call_keyword_must_stay_valid_python(to_key: str) -> None:
+    source = "requests.post(URL, json=dict(source=s))\n"
+    out, edits = rename_field_in_source(
+        source,
+        sites=[(1, 1)],
+        location="request.body",
+        from_pointer="/source",
+        to_pointer=f"/{to_key}",
+    )
+
+    if to_key == "match":  # a soft keyword is a valid keyword argument
+        assert out == "requests.post(URL, json=dict(match=s))\n"
+        assert edits[0].status == "applied"
+    else:
+        assert (out, edits[0].status) == (source, "unresolved")
+        cst.parse_module(out)
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        'requests.get("https://x/v1/charges?source=x", params={"source": s})\n',
+        'u = "https://x/v1/charges?source=x"\nrequests.get(u, params={"source": s})\n',
+    ],
+)
+def test_query_rename_with_a_url_query_string_is_unresolved(source: str) -> None:
+    # The URL may send the old key too; renaming params= alone would leave it.
+    line = source.count("\n")
+    out, statuses = _rename(source, [(line, 1)], location="request.query")
+
+    assert (out, statuses) == (source, ["unresolved"])

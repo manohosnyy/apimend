@@ -260,30 +260,6 @@ def _updated(node: cst.CSTNode, path: Sequence[int], change: Rebuild) -> cst.CST
     raise TypeError(f"{type(node).__name__} is not a mapping")
 
 
-def _shows_query(node: cst.CSTNode) -> bool:
-    """Whether a string literal in `node` visibly holds a `?` (a URL with a query)."""
-    stack = [node]
-    while stack:
-        current = stack.pop()
-        if isinstance(current, cst.SimpleString):
-            value = current.evaluated_value
-            if isinstance(value, str) and "?" in value:
-                return True
-        elif isinstance(current, cst.FormattedStringText) and "?" in current.value:
-            return True
-        stack.extend(current.children)
-    return False
-
-
-def _url_shows_query(call: cst.Call) -> bool:
-    """Whether the call's URL (a positional argument or `url=`) visibly holds a `?`."""
-    return any(
-        _shows_query(arg.value)
-        for arg in call.args
-        if arg.keyword is None or arg.keyword.value == "url"
-    )
-
-
 _BODY_OVERRIDES = frozenset({"files", "content"})
 """Keywords that send a body in place of `json=` (requests and httpx ignore it then)."""
 
@@ -330,6 +306,10 @@ class _ValueAnalysis(PayloadAnalysis):
         self.rebuilds: dict[int, Rebuild] = {}
 
     def _call(self, call: cst.Call, edits: NodeEdits) -> tuple[SiteStatus, str]:
+        # The URL may already send the key: a pin in params= would send it twice, and a
+        # rewrite or removal there would leave the URL's copy.
+        if self._location == "request.query" and self.url_shows_query(call):
+            raise SiteDecision("unresolved", "the URL already carries a query string")
         if self._location == "request.body" and _body_overridden(call):
             raise SiteDecision("unresolved", "the body may be sent by files= or content=")
         return super()._call(call, edits)
@@ -443,13 +423,6 @@ class _ChangeDefaultAnalysis(_ValueAnalysis):
         if edit.status == "not_present" and self._sent and not edit.detail:
             return edit.model_copy(update={"detail": f"already sends `{self.key}`"})
         return edit
-
-    def _call(self, call: cst.Call, edits: NodeEdits) -> tuple[SiteStatus, str]:
-        # The URL may already send the key: a pin in params= would send it twice, and
-        # which one the server keeps is its own choice.
-        if self._location == "request.query" and _url_shows_query(call):
-            raise SiteDecision("unresolved", "the URL already carries a query string")
-        return super()._call(call, edits)
 
     def _argument(
         self, kwarg: str, value: cst.BaseExpression, call: cst.Call, edits: NodeEdits
@@ -633,7 +606,7 @@ class _MoveFieldAnalysis(_ValueAnalysis):
 
     def _call(self, call: cst.Call, edits: NodeEdits) -> tuple[SiteStatus, str]:
         self._check_call(call)
-        if "request.query" in self._locations and _url_shows_query(call):
+        if "request.query" in self._locations and self.url_shows_query(call):
             raise SiteDecision("unresolved", "the URL already carries a query string")
         if "request.body" in self._locations and _body_overridden(call):
             raise SiteDecision("unresolved", "the body may be sent by files= or content=")

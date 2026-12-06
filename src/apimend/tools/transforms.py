@@ -12,6 +12,7 @@ binding rules, use checks); each codemod is a subclass supplying the edit as hoo
 from __future__ import annotations
 
 import ast
+import keyword
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -98,6 +99,21 @@ def _settled(status: SiteStatus) -> SiteStatus:
     if status == "unresolved":
         raise SiteDecision("unresolved", "the codemod cannot prove the edit is safe")
     return status
+
+
+def _shows_query(node: cst.CSTNode) -> bool:
+    """Whether a string literal in `node` visibly holds a `?` (a URL with a query)."""
+    stack = [node]
+    while stack:
+        current = stack.pop()
+        if isinstance(current, cst.SimpleString):
+            value = current.evaluated_value
+            if isinstance(value, str) and "?" in value:
+                return True
+        elif isinstance(current, cst.FormattedStringText) and "?" in current.value:
+            return True
+        stack.extend(current.children)
+    return False
 
 
 class PayloadAnalysis:
@@ -213,6 +229,47 @@ class PayloadAnalysis:
             statuses.append(_settled(self._argument(kwarg, value, call, pending)))
         edits.nodes.update(pending.nodes)
         return ("applied", "") if "applied" in statuses else ("not_present", "")
+
+    def url_shows_query(self, call: cst.Call) -> bool:
+        """Whether the call's URL (a positional argument or `url=`) visibly holds a `?`:
+        in a string literal in it, or in a value assigned to a name it uses, in the
+        call's scope or at module level. A URL that comes from a parameter, an import
+        or a function call is not visible."""
+        urls = [a.value for a in call.args if a.keyword is None or a.keyword.value == "url"]
+        names = {
+            node.value
+            for url in urls
+            for node in (url, *_descendants(url))
+            if isinstance(node, cst.Name) and self._is_reference(node)
+        }
+        return any(_shows_query(url) for url in urls) or any(
+            _shows_query(value) for name in names for value in self._assigned_values(name, call)
+        )
+
+    def _assigned_values(self, name: str, call: cst.Call) -> list[cst.BaseExpression]:
+        """Values assigned to `name` (`=`, `: T =`, `+=`, `:=`) in the call's scope and
+        at module level."""
+        scopes: list[cst.CSTNode] = [self._scope_of(call)]
+        if not isinstance(scopes[0], cst.Module):
+            scopes.append(self._module)
+        found: list[cst.BaseExpression] = []
+        for scope in scopes:
+            for node in self._in_scope(scope):
+                if not (
+                    isinstance(node, cst.Name)
+                    and node.value == name
+                    and self._contexts.get(node) == ExpressionContext.STORE
+                ):
+                    continue
+                parent = self._parents[node]
+                if isinstance(parent, cst.AssignTarget):
+                    parent = self._parents[parent]
+                if (
+                    isinstance(parent, cst.Assign | cst.AnnAssign | cst.AugAssign | cst.NamedExpr)
+                    and parent.value is not None
+                ):
+                    found.append(parent.value)
+        return found
 
     def _argument(
         self, kwarg: str, value: cst.BaseExpression, call: cst.Call, edits: NodeEdits
@@ -433,13 +490,24 @@ class _RenameAnalysis(PayloadAnalysis):
         kwargs: tuple[str, ...],
         from_segments: list[str],
         to_key: str,
+        location: Location,
     ) -> None:
         super().__init__(wrapper, kwargs=kwargs, segments=from_segments)
         self._from_key = from_segments[-1]
         self._to_key = to_key
+        self._location = location
 
     def keys(self) -> frozenset[str]:
-        return frozenset({self._from_key, self._to_key})
+        """The old and new keys, and for a nested pointer the top-level parent: a read
+        or store through `name["<parent>"]` could set the key where the walk cannot see
+        it."""
+        return frozenset({self._from_key, self._to_key, *self.parent_path[:1]})
+
+    def _call(self, call: cst.Call, edits: NodeEdits) -> tuple[SiteStatus, str]:
+        # The URL may send the old key too: renaming it in params= alone would leave it.
+        if self._location == "request.query" and self.url_shows_query(call):
+            raise SiteDecision("unresolved", "the URL already carries a query string")
+        return super()._call(call, edits)
 
     def edit_in(
         self, node: cst.BaseExpression, edits: NodeEdits, *, extra_keys: bool
@@ -464,8 +532,10 @@ class _RenameAnalysis(PayloadAnalysis):
                 elif arg.keyword.value == self._to_key:
                     has_target = True
                 elif arg.keyword.value == self._from_key:
-                    if not self._to_key.isidentifier():
-                        raise SiteDecision("unresolved", f"{self._to_key!r} is not a keyword name")
+                    if not self._to_key.isidentifier() or keyword.iskeyword(self._to_key):
+                        raise SiteDecision(
+                            "unresolved", f"{self._to_key!r} is not a keyword name for dict()"
+                        )
                     found.append((arg.keyword, cst.Name(self._to_key)))
         if has_target:
             raise SiteDecision("unresolved", f"the payload already has {self._to_key!r}")
@@ -482,9 +552,14 @@ class _RenameAnalysis(PayloadAnalysis):
     def on_store(
         self, name: str, key: cst.SimpleString | None, store: cst.Subscript, edits: NodeEdits
     ) -> str:
-        """Rename `name["<from>"] = ...`."""
-        if self.parent_path or key is None:
+        """Rename `name["<from>"] = ...`. Under a nested pointer, a store of the parent
+        could set the key where the walk cannot see it."""
+        if key is None:
             return "unknown"
+        if self.parent_path:
+            if key.evaluated_value == self.parent_path[0]:
+                raise SiteDecision("unresolved", f"`{name}` sets {self.parent_path[0]!r} elsewhere")
+            return ""
         if key.evaluated_value == self._to_key:
             raise SiteDecision("unresolved", f"`{name}` already gets {self._to_key!r}")
         if key.evaluated_value == self._from_key:
@@ -558,7 +633,11 @@ def rename_field_in_source(
     except cst.ParserSyntaxError as exc:
         raise ToolError(f"cannot parse source: {exc.message}") from exc
     analysis = _RenameAnalysis(
-        wrapper, kwargs=kwargs, from_segments=from_segments, to_key=to_segments[-1]
+        wrapper,
+        kwargs=kwargs,
+        from_segments=from_segments,
+        to_key=to_segments[-1],
+        location=location,
     )
     edits = NodeEdits()
     results = [analysis.site(line, column, edits) for line, column in sites]

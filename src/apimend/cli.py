@@ -523,20 +523,23 @@ def _github_target(github_repo: str | None) -> GitHubTarget:
 
 
 def _run_summary(result: RunResult) -> str:
-    if result.opened:
-        lines: list[str] = []
-        for delivery, item in result.opened:
-            kind = "issue"
-            if delivery.kind == "pull_request":
-                kind = "draft PR" if delivery.draft else "PR"
-            lines.append(f"Opened {kind} {item.url}")
-        return "\n".join(lines)
+    lines: list[str] = []
+    for delivery, item in result.opened:
+        kind = "issue"
+        if delivery.kind == "pull_request":
+            kind = "draft PR" if delivery.draft else "PR"
+        lines.append(f"Opened {kind} {item.url}")
     handled = len(result.duplicates)
     other = sum(1 for d in result.state.decisions if d.change_id not in result.duplicates)
     parts = [f"{handled} already handled"] if handled else []
     if other:
         parts.append(f"{other} not delivered (see the summary)")
-    return "Nothing opened: " + (", ".join(parts) or "no changes for this repository") + "."
+    if not lines and parts:
+        lines.append("Nothing opened: " + ", ".join(parts) + ".")
+    # The digest issue the run opened or kept up to date (a closed one is in the notes).
+    if result.digest is not None and result.digest.state == "open":
+        lines.append(f"Digest issue {result.digest.url}")
+    return "\n".join(lines) or "Nothing opened: no changes for this repository."
 
 
 @app.command()

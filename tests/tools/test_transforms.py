@@ -664,3 +664,57 @@ def test_query_rename_with_a_url_query_string_is_unresolved(source: str) -> None
     out, statuses = _rename(source, [(line, 1)], location="request.query")
 
     assert (out, statuses) == (source, ["unresolved"])
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        # Bound in an enclosing function, called from a lambda or a nested function.
+        'def f():\n    u = "https://x?source=old"\n'
+        '    return run(lambda: requests.get(u, params={"source": s}))\n',
+        'def outer():\n    u = "https://x?source=old"\n'
+        '    def inner():\n        return requests.get(u, params={"source": s})\n',
+        # Tuple unpacking, a for target, a global set elsewhere, and a second hop.
+        'u, v = "https://x?source=old", 1\nrequests.get(u, params={"source": s})\n',
+        'for u in ["https://x?source=old"]:\n    requests.get(u, params={"source": s})\n',
+        'def setup():\n    global U\n    U = "https://x?source=old"\n'
+        'requests.get(U, params={"source": s})\n',
+        'Q = "?source=old"\nU = BASE + Q\nrequests.get(U, params={"source": s})\n',
+    ],
+)
+def test_query_rename_sees_a_query_string_through_any_visible_binding(source: str) -> None:
+    lines = source.splitlines()
+    line = next(n for n, text in enumerate(lines, 1) if "requests.get" in text)
+    column = lines[line - 1].index("requests") + 1
+    out, statuses = _rename(source, [(line, column)], location="request.query")
+
+    assert (out, statuses) == (source, ["unresolved"])
+
+
+@pytest.mark.parametrize("to_key", ["__debug__", "ﬁeld"])
+def test_dict_call_keyword_refuses_names_python_rejects_or_rewrites(to_key: str) -> None:
+    # `dict(__debug__=s)` is a SyntaxError; `dict(ﬁeld=s)` sends the NFKC form `field`.
+    source = "requests.post(URL, json=dict(source=s))\n"
+    out, edits = rename_field_in_source(
+        source,
+        sites=[(1, 1)],
+        location="request.body",
+        from_pointer="/source",
+        to_pointer=f"/{to_key}",
+    )
+
+    assert (out, edits[0].status) == (source, "unresolved")
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        'requests.post(URL, {"source": s})\n',
+        "requests.post(URL, *args)\n",
+        'session.request("POST", URL, {"source": s})\n',
+    ],
+)
+def test_rename_with_a_payload_it_cannot_see_is_unresolved(source: str) -> None:
+    out, statuses = _rename(source, [(1, 1)], location="request.query")
+
+    assert (out, statuses) == (source, ["unresolved"])

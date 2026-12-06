@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import ast
 import keyword
+import unicodedata
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -116,6 +117,24 @@ def _shows_query(node: cst.CSTNode) -> bool:
     return False
 
 
+def is_keyword_name(key: str) -> bool:
+    """Whether `key` can be written as a keyword argument (`dict(key=...)`) and still
+    send `key`: an identifier, not a keyword or `__debug__`, and unchanged by the
+    NFKC normalisation Python applies to identifiers."""
+    return (
+        key.isidentifier()
+        and not keyword.iskeyword(key)
+        and key != "__debug__"
+        and unicodedata.normalize("NFKC", key) == key
+    )
+
+
+def method_name(call: cst.Call) -> str:
+    if isinstance(call.func, cst.Attribute):
+        return call.func.attr.value
+    return call.func.value if isinstance(call.func, cst.Name) else ""
+
+
 class PayloadAnalysis:
     """Finds the payload a call sends and walks it to the pointer's last segment.
 
@@ -184,9 +203,17 @@ class PayloadAnalysis:
     def on_no_argument(self, call: cst.Call, edits: NodeEdits) -> SiteStatus:
         """`call` passes none of the payload keywords. Signal unresolved by raising
         `SiteDecision` (a returned "unresolved" is also safe)."""
-        if any(a.star == "**" for a in call.args):
-            raise SiteDecision("unresolved", "the payload may be passed through **kwargs")
+        self._check_call(call)
         return "not_present"
+
+    def _check_call(self, call: cst.Call) -> None:
+        """A call without a payload keyword may still pass one positionally or through
+        `*args` / `**kwargs` (`requests.post(url, data)`, `Session.request(m, url, p)`)."""
+        if any(arg.star for arg in call.args):
+            raise SiteDecision("unresolved", "the payload may be passed through *args or **kwargs")
+        positional = sum(1 for arg in call.args if arg.keyword is None)
+        if positional > (2 if method_name(call) == "request" else 1):
+            raise SiteDecision("unresolved", "a positional argument may carry the payload")
 
     # Walk ------------------------------------------------------------------------
 
@@ -232,44 +259,77 @@ class PayloadAnalysis:
 
     def url_shows_query(self, call: cst.Call) -> bool:
         """Whether the call's URL (a positional argument or `url=`) visibly holds a `?`:
-        in a string literal in it, or in a value assigned to a name it uses, in the
-        call's scope or at module level. A URL that comes from a parameter, an import
-        or a function call is not visible."""
-        urls = [a.value for a in call.args if a.keyword is None or a.keyword.value == "url"]
-        names = {
-            node.value
-            for url in urls
-            for node in (url, *_descendants(url))
-            if isinstance(node, cst.Name) and self._is_reference(node)
-        }
-        return any(_shows_query(url) for url in urls) or any(
-            _shows_query(value) for name in names for value in self._assigned_values(name, call)
-        )
-
-    def _assigned_values(self, name: str, call: cst.Call) -> list[cst.BaseExpression]:
-        """Values assigned to `name` (`=`, `: T =`, `+=`, `:=`) in the call's scope and
-        at module level."""
-        scopes: list[cst.CSTNode] = [self._scope_of(call)]
-        if not isinstance(scopes[0], cst.Module):
-            scopes.append(self._module)
-        found: list[cst.BaseExpression] = []
-        for scope in scopes:
-            for node in self._in_scope(scope):
-                if not (
-                    isinstance(node, cst.Name)
-                    and node.value == name
-                    and self._contexts.get(node) == ExpressionContext.STORE
-                ):
+        in a string literal in it, or in what a name it uses is bound to, followed
+        through further names. A name's bindings are looked up in the scopes the call
+        can see (enclosing functions and the module, and `global` stores elsewhere). A
+        URL from a parameter, an import, an attribute or a function call is not
+        visible."""
+        pending: list[cst.CSTNode] = [
+            a.value for a in call.args if a.keyword is None or a.keyword.value == "url"
+        ]
+        seen: set[str] = set()
+        while pending:
+            node = pending.pop()
+            if _shows_query(node):
+                return True
+            for name in (n for n in (node, *_descendants(node)) if isinstance(n, cst.Name)):
+                if name.value in seen or not self._is_reference(name):
                     continue
-                parent = self._parents[node]
-                if isinstance(parent, cst.AssignTarget):
-                    parent = self._parents[parent]
-                if (
-                    isinstance(parent, cst.Assign | cst.AnnAssign | cst.AugAssign | cst.NamedExpr)
-                    and parent.value is not None
-                ):
-                    found.append(parent.value)
+                seen.add(name.value)
+                pending.extend(self._bound_to(name.value, call))
+        return False
+
+    def _visible_scopes(self, call: cst.Call) -> list[cst.CSTNode]:
+        """The scopes a name in `call` resolves through: its own scope, the enclosing
+        functions (a class body is visible only from directly inside it) and the
+        module."""
+        scopes: list[cst.CSTNode] = []
+        current: cst.CSTNode = call
+        while not isinstance(current, cst.Module):
+            current = self._parents[current]
+            if isinstance(current, _SCOPE_NODES) and not (
+                isinstance(current, cst.ClassDef) and scopes
+            ):
+                scopes.append(current)
+        scopes.append(current)
+        return scopes
+
+    def _bound_to(self, name: str, call: cst.Call) -> list[cst.CSTNode]:
+        """What `name` may be bound to, as seen from `call`: the value of each store in a
+        visible scope, or for a store we don't model (tuple unpacking, `for`, `with`)
+        the expression it comes from."""
+        scopes = self._visible_scopes(call)
+        nodes = [node for scope in scopes for node in self._in_scope(scope)]
+        module = scopes[-1]
+        for node in _descendants(module):  # `global name` in some function
+            if isinstance(node, cst.Global) and any(i.name.value == name for i in node.names):
+                nodes.extend(self._in_scope(self._scope_of(node)))
+        found: list[cst.CSTNode] = []
+        for node in nodes:
+            if (
+                isinstance(node, cst.Name)
+                and node.value == name
+                and self._contexts.get(node) == ExpressionContext.STORE
+            ):
+                found.append(self._binding_source(node))
         return found
+
+    def _binding_source(self, target: cst.Name) -> cst.CSTNode:
+        """The expression a store of `target` takes its value from."""
+        current: cst.CSTNode = target
+        while not isinstance(current, cst.Module):
+            current = self._parents[current]
+            if isinstance(current, cst.Assign | cst.AugAssign | cst.NamedExpr):
+                return current.value
+            if isinstance(current, cst.AnnAssign):
+                return current.value if current.value is not None else target
+            if isinstance(current, cst.For | cst.CompFor):
+                return current.iter
+            if isinstance(current, cst.WithItem):
+                return current.item
+            if isinstance(current, cst.BaseStatement):
+                break
+        return target
 
     def _argument(
         self, kwarg: str, value: cst.BaseExpression, call: cst.Call, edits: NodeEdits
@@ -532,7 +592,7 @@ class _RenameAnalysis(PayloadAnalysis):
                 elif arg.keyword.value == self._to_key:
                     has_target = True
                 elif arg.keyword.value == self._from_key:
-                    if not self._to_key.isidentifier() or keyword.iskeyword(self._to_key):
+                    if not is_keyword_name(self._to_key):
                         raise SiteDecision(
                             "unresolved", f"{self._to_key!r} is not a keyword name for dict()"
                         )

@@ -19,7 +19,6 @@ Anything the walk or the edit cannot prove is `unresolved` and left untouched.
 from __future__ import annotations
 
 import json
-import keyword
 import math
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
@@ -37,6 +36,7 @@ from apimend.tools.transforms import (
     PayloadAnalysis,
     SiteDecision,
     SiteEdit,
+    is_keyword_name,
     pointer_segments,
     renamed_string,
     safe_path,
@@ -216,16 +216,6 @@ class _ApplyValueEdits(ApplyEdits):
 # Analyses ---------------------------------------------------------------------------
 
 
-def _is_keyword_name(key: str) -> bool:
-    return key.isidentifier() and not keyword.iskeyword(key)
-
-
-def _method_name(call: cst.Call) -> str:
-    if isinstance(call.func, cst.Attribute):
-        return call.func.attr.value
-    return call.func.value if isinstance(call.func, cst.Name) else ""
-
-
 def _item_value(node: cst.BaseExpression, index: int) -> cst.BaseExpression:
     if isinstance(node, cst.Dict):
         return node.elements[index].value
@@ -326,15 +316,6 @@ class _ValueAnalysis(PayloadAnalysis):
         """The key, and for a nested pointer the top-level parent: any read or store
         through `name["<parent>"]` could set the key where the walk cannot see it."""
         return frozenset({self.key, *self.parent_path[:1]})
-
-    def _check_call(self, call: cst.Call) -> None:
-        """A call without a payload keyword may still pass one positionally or through
-        `*args` / `**kwargs` (`requests.post(url, data)`, `Session.request(m, url, p)`)."""
-        if any(arg.star for arg in call.args):
-            raise SiteDecision("unresolved", "the payload may be passed through *args or **kwargs")
-        positional = sum(1 for arg in call.args if arg.keyword is None)
-        if positional > (2 if _method_name(call) == "request" else 1):
-            raise SiteDecision("unresolved", "a positional argument may carry the payload")
 
     def on_no_argument(self, call: cst.Call, edits: NodeEdits) -> SiteStatus:
         self._check_call(call)
@@ -464,7 +445,7 @@ class _ChangeDefaultAnalysis(_ValueAnalysis):
             element = self._element()
             self._replace(node, lambda n: _appended(n, element), edits)
             return "applied"
-        if not _is_keyword_name(self.key):
+        if not is_keyword_name(self.key):
             raise SiteDecision("unresolved", f"{self.key!r} is not a keyword name for dict()")
         arg = cst.Arg(
             keyword=cst.Name(self.key),
@@ -642,7 +623,7 @@ class _MoveFieldAnalysis(_ValueAnalysis):
             mapping = _at(call, target)
             if self._present(mapping, self._to_key) is not None:
                 raise SiteDecision("unresolved", f"the destination already has {self._to_key!r}")
-            if isinstance(mapping, cst.Call) and not _is_keyword_name(self._to_key):
+            if isinstance(mapping, cst.Call) and not is_keyword_name(self._to_key):
                 raise SiteDecision(
                     "unresolved", f"{self._to_key!r} is not a keyword name for dict()"
                 )

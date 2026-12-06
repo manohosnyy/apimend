@@ -180,16 +180,28 @@ async def save_memory(
     notes.append(f"memory: not saved after {SAVE_ATTEMPTS} conflicts; the next run catches up")
 
 
-async def free_branch(gh: GitHubClient, repo: Path, release: str, reproposal: bool) -> str:
-    """`apimend/<release>` for a first proposal (an existing local branch fails, as
-    before). A re-proposal takes `apimend/<release>-r<N>`, N from 2, the first name that
-    exists neither locally nor on GitHub."""
-    branch = f"apimend/{release}"
-    if not reproposal:
+async def free_branch(
+    gh: GitHubClient,
+    repo: Path,
+    release: str,
+    reproposal: bool,
+    *,
+    suffix: str = "",
+    probe_base: bool = False,
+) -> str:
+    """`apimend/<release><suffix>` for a first proposal (an existing local branch fails,
+    as before). A re-proposal takes `apimend/<release><suffix>-r<N>`, N from 2, the first
+    name that exists neither locally nor on GitHub. With `probe_base`, the plain name is
+    tried first like the `-r<N>` names: taken locally or on GitHub, it moves on to `-r2`
+    instead of failing (the feature pass, which has no first-proposal check)."""
+    branch = f"apimend/{release}{suffix}"
+    if not reproposal and not probe_base:
         await sandbox.check_new_branch(repo, branch)
         return branch
-    for n in range(2, _MAX_SUFFIX + 1):
-        candidate = f"{branch}-r{n}"
+    candidates = [f"{branch}-r{n}" for n in range(2, _MAX_SUFFIX + 1)]
+    if probe_base:
+        candidates.insert(0, branch)
+    for candidate in candidates:
         try:
             await sandbox.check_new_branch(repo, candidate)
         except SandboxError:

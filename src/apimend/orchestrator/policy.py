@@ -13,6 +13,7 @@ table value, a lambda). That is not an all-clear, so it goes to a person as an
 from __future__ import annotations
 
 from collections.abc import Iterable, Sequence
+from typing import Literal
 
 from apimend.models import (
     Action,
@@ -118,6 +119,26 @@ def route(
         (autonomy, f"autonomy `{autonomy}`"),
     ]
     return _decision(event, caps)
+
+
+def route_feature(
+    event: ChangeEvent,
+    *,
+    call_sites: int,
+    adoption: Literal["off", "digest", "pr"],
+    autonomy: Autonomy,
+) -> Decision:
+    """The action for a `category: feature` change (spec §7.1), capped by `autonomy`.
+    `pr` is a candidate for the feature pass, not a verdict: a failed fix lands in the
+    digest."""
+    if call_sites == 0:
+        return Decision(change_id=event.change_id, action="skip", reasons=["feature not used here"])
+    routed: dict[str, tuple[Action, str]] = {
+        "off": ("skip", "adoption `off`"),
+        "digest": ("digest", "adoption `digest`"),
+        "pr": ("pr", "adoption `pr`: feature pass"),
+    }
+    return _decision(event, [routed[adoption], (autonomy, f"autonomy `{autonomy}`")])
 
 
 def _decision(event: ChangeEvent, caps: Sequence[tuple[Action, str]]) -> Decision:

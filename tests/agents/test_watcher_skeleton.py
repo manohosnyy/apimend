@@ -145,3 +145,82 @@ def test_unknown_oasdiff_check_is_noted() -> None:
 
     assert len(manifest.changes) == 1
     assert any("brand-new-check" in n and "1.41.0" in n for n in notes)
+
+
+def test_watcher_maps_every_new_transform() -> None:
+    from apimend.agents.watcher import _spec  # pyright: ignore[reportPrivateUsage]
+    from apimend.models import (
+        AddOptionalHeaderSpec,
+        ChangeDefaultSpec,
+        ChangeEnumSpec,
+        ChangeTypeSpec,
+        ErrorContractChangeSpec,
+        MoveFieldSpec,
+        RemoveFieldSpec,
+    )
+    from apimend.registry import schema as s
+
+    ref = s.FieldRef
+    assert _spec(
+        s.ChangeDefaultTransform(
+            change_default=s.ChangeDefault.model_validate(
+                {"pointer": "limit", "from": 10, "to": 100}
+            )
+        )
+    ) == ChangeDefaultSpec(
+        pointer="/limit", from_value=10, to_value=100, preserve="explicit_old_value"
+    )
+    assert _spec(
+        s.ChangeEnumTransform(change_enum=s.ChangeEnum(pointer="status", mapping={"a": "b"}))
+    ) == ChangeEnumSpec(pointer="/status", mapping={"a": "b"})
+    assert _spec(
+        s.RemoveFieldTransform(remove_field=s.RemoveField(pointer="/x", replacement_note="n"))
+    ) == RemoveFieldSpec(pointer="/x", replacement_note="n")
+    assert _spec(
+        s.MoveFieldTransform(
+            move_field=s.MoveField.model_validate(
+                {
+                    "from": ref(location="request.body", pointer="limit"),
+                    "to": ref(location="request.query", pointer="/limit"),
+                }
+            )
+        )
+    ) == MoveFieldSpec(
+        from_location="request.body",
+        from_pointer="/limit",
+        to_location="request.query",
+        to_pointer="/limit",
+    )
+    assert _spec(
+        s.ChangeTypeTransform(
+            change_type=s.ChangeType.model_validate(
+                {"pointer": "amount", "from": "integer", "to": "string", "convert": "str"}
+            )
+        )
+    ) == ChangeTypeSpec(pointer="/amount", from_type="integer", to_type="string", convert="str")
+    assert _spec(
+        s.AddOptionalHeaderTransform(
+            add_optional_header=s.AddOptionalHeader(name="X-Key", value_hint="uuid")
+        )
+    ) == AddOptionalHeaderSpec(name="X-Key", value_hint="uuid")
+    assert _spec(
+        s.ErrorContractChangeTransform(
+            error_contract_change=s.ErrorContractChange(
+                status=402, added_codes=["a"], related=["b"]
+            )
+        )
+    ) == ErrorContractChangeSpec(status=402, added_codes=["a"], removed_codes=[], related=["b"])
+
+
+def test_deterministic_transforms_include_the_s9_codemods() -> None:
+    from apimend.models import DETERMINISTIC_TRANSFORMS
+
+    assert {
+        "rename_field",
+        "replace_operation",
+        "bump_version",
+        "change_default",
+        "change_enum",
+        "remove_field",
+        "move_field",
+    } == DETERMINISTIC_TRANSFORMS

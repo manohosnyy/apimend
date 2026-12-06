@@ -321,12 +321,18 @@ def _load_model_env() -> frozenset[str]:
             raise ConfigError(f"model-env: line {number} is not NAME=value")
         if name in ENV_ALLOWLIST:
             raise ConfigError(f"model-env: {name} reaches the repo's tests")
-        if name.startswith("APIMEND_"):
-            raise ConfigError(f"model-env: {name} is apimend's own setting")
-        if name in _OWN_CREDENTIALS or name.startswith(_OWN_PREFIXES):
+        # A secret spanning lines yields name-shaped fragments: messages quote only names
+        # from fixed lists, else the line number.
+        if name in _OWN_CREDENTIALS:
             raise ConfigError(f"model-env: {name} holds apimend's own credentials")
+        if name.startswith("APIMEND_"):
+            raise ConfigError(f"model-env: line {number} names an APIMEND_ setting")
+        if name.startswith(_OWN_PREFIXES):
+            raise ConfigError(f"model-env: line {number} names an ACTIONS_ variable")
         if not value:
-            raise ConfigError(f"model-env: {name} is empty (is the secret or variable set?)")
+            raise ConfigError(
+                f"model-env: line {number} has an empty value (is the secret or variable set?)"
+            )
         loaded[name] = value
     os.environ.update(loaded)
     return frozenset(loaded)

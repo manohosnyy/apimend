@@ -112,12 +112,13 @@ def test_empty_model_env_file_loads_nothing(
     [
         ("OPENAI_API_KEY", "line 1 is not NAME=value"),
         ("1BAD=x", "line 1 is not NAME=value"),
-        ("OPENAI_API_KEY=", "OPENAI_API_KEY is empty (is the secret or variable set?)"),
+        ("OPENAI_API_KEY=", "line 1 has an empty value (is the secret or variable set?)"),
         ("PATH=/evil", "PATH reaches the repo's tests"),
         ("HOME=/tmp", "HOME reaches the repo's tests"),
         ("GITHUB_TOKEN=x", "GITHUB_TOKEN holds apimend's own credentials"),
-        ("APIMEND_GITHUB_TOKEN_FILE=x", "APIMEND_GITHUB_TOKEN_FILE is apimend's own setting"),
-        ("APIMEND_MODEL_ENV_FILE=x", "APIMEND_MODEL_ENV_FILE is apimend's own setting"),
+        ("APIMEND_GITHUB_TOKEN_FILE=x", "line 1 names an APIMEND_ setting"),
+        ("APIMEND_MODEL_ENV_FILE=x", "line 1 names an APIMEND_ setting"),
+        ("ACTIONS_RUNTIME_TOKEN=x", "line 1 names an ACTIONS_ variable"),
     ],
 )
 def test_bad_model_env_line_is_a_config_error_without_values(
@@ -131,6 +132,19 @@ def test_bad_model_env_line_is_a_config_error_without_values(
     assert f"model-env: {message}" in result.stderr.replace("line 2", "line 1")
     assert URL not in result.output
     assert "/evil" not in result.output
+
+
+def test_a_multiline_secret_never_reaches_the_error(tmp_path: Path) -> None:
+    """A secret whose value spans lines (base64 with `=` padding, a PEM block) yields
+    name-shaped fragments: errors must quote only fixed names, never a fragment."""
+    text = "OPENAI_API_KEY=MIIEvQIBADANBgkqhkiG9w0BAQEFAASC\nQUJDREVGR0hJSktM=\n"
+
+    result = _run(tmp_path, _env(tmp_path, text))
+
+    assert result.exit_code == 1
+    assert "model-env: line 2 has an empty value" in result.stderr
+    assert "QUJDREVGR0hJSktM" not in result.output
+    assert "MIIEvQ" not in result.output
 
 
 def test_bad_model_env_file_is_still_deleted(tmp_path: Path) -> None:

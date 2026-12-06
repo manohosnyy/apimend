@@ -13,8 +13,11 @@ from apimend.models import OperationRef
 from apimend.tools.contract_check import (
     RecordedRequest,
     find_missing_fields,
+    find_missing_header,
+    find_stale_fields,
     find_stale_header,
     find_stale_operations,
+    find_stale_values,
     read_recordings,
     validate_requests,
 )
@@ -346,3 +349,76 @@ def test_stale_version_header_is_a_violation(spec: dict[str, Any]) -> None:
     )
 
     assert "Acme-Version" in violation.message
+
+
+def test_find_stale_values_flags_old_enum_values(spec: dict[str, Any]) -> None:
+    old = _post({"amount": 1, "currency": "usd", "capture_method": "manual"})
+    new = _post({"amount": 1, "currency": "usd", "capture_method": "deferred"})
+    query_old = _get(f"{API}/v1/charges?status=open")
+    kwargs: dict[str, Any] = {"operation": CREATE_CHARGE, "mapping": {"manual": "deferred"}}
+
+    body = find_stale_values(
+        [old, new], spec, location="request.body", pointer="/capture_method", **kwargs
+    )
+    assert [v.message for v in body] == [
+        "still sends /capture_method='manual', which this migration renames to 'deferred'"
+    ]
+    assert (
+        find_stale_values([new], spec, location="request.body", pointer="/capture_method", **kwargs)
+        == []
+    )
+
+    query = find_stale_values(
+        [query_old],
+        spec,
+        operation=OperationRef(method="GET", path="/v1/charges"),
+        location="request.query",
+        pointer="/status",
+        mapping={"open": "pending"},
+    )
+    assert len(query) == 1
+
+
+def test_find_missing_header_is_case_insensitive(spec: dict[str, Any]) -> None:
+    sent = RecordedRequest(
+        client="requests",
+        method="POST",
+        url=f"{API}/v1/charges",
+        headers={**AUTH, "x-trace-id": "t"},
+        body=b"{}",
+        body_captured=True,
+    )
+    bare = _post({"amount": 1})
+
+    assert find_missing_header([sent], spec, operation=CREATE_CHARGE, header="X-Trace-Id") == []
+    [violation] = find_missing_header([bare], spec, operation=CREATE_CHARGE, header="X-Trace-Id")
+    assert violation.message == "does not send the X-Trace-Id header, which this change adds"
+
+
+def test_find_stale_fields_removal_message(spec: dict[str, Any]) -> None:
+    [violation] = find_stale_fields(
+        [_post({"amount": 1, "source": "t"})],
+        spec,
+        operation=CREATE_CHARGE,
+        location="request.body",
+        pointer="/source",
+        replacement=None,
+    )
+    assert violation.message == "still sends /source, which this migration removes"
+
+
+def test_change_type_before_after_is_caught_by_validate_requests(spec: dict[str, Any]) -> None:
+    typed = json.loads(json.dumps(spec))
+    charge = typed["paths"]["/v1/charges"]["post"]["requestBody"]["content"]["application/json"]
+    schema = charge["schema"]
+    if "$ref" in schema:
+        name = schema["$ref"].rsplit("/", 1)[1]
+        schema = typed["components"]["schemas"][name]
+    schema["properties"]["amount"] = {"type": "string"}
+    base = {"currency": "usd", "payment_method": "tok_visa"}
+
+    before = validate_requests([_post({**base, "amount": 1000})], typed)
+    after = validate_requests([_post({**base, "amount": "1000"})], typed)
+
+    assert len(before.violations) >= 1
+    assert after.violations == []

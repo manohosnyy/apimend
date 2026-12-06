@@ -218,8 +218,16 @@ def _segments(pointer: str) -> list[str]:
 
 
 def _body_has(request: RecordedRequest, segments: list[str]) -> bool:
+    return _body_value(request, segments) is not _ABSENT
+
+
+_ABSENT = object()
+
+
+def _body_value(request: RecordedRequest, segments: list[str]) -> object:
+    """The body value at `segments` (JSON or form), or `_ABSENT`."""
     if request.body is None:
-        return False
+        return _ABSENT
     content_type = request.headers.get("Content-Type") or next(
         (v for k, v in request.headers.items() if k.lower() == "content-type"), ""
     )
@@ -231,12 +239,12 @@ def _body_has(request: RecordedRequest, segments: list[str]) -> bool:
         try:
             node = json.loads(request.body)
         except (json.JSONDecodeError, UnicodeDecodeError):
-            return False
+            return _ABSENT
     for segment in segments:
         if not isinstance(node, Mapping) or segment not in node:
-            return False
+            return _ABSENT
         node = cast(Mapping[str, object], node)[segment]
-    return True
+    return node
 
 
 def find_stale_fields(
@@ -246,9 +254,10 @@ def find_stale_fields(
     operation: OperationRef,
     location: str,
     pointer: str,
-    replacement: str,
+    replacement: str | None,
 ) -> list[ContractViolation]:
-    """Requests to `operation` that still send the field a `rename_field` removed.
+    """Requests to `operation` that still send the field a `rename_field` (or
+    `remove_field`, with `replacement=None`) removed.
 
     This does not depend on the spec being strict: a to_version spec without
     `additionalProperties: false`, or one that still lists the field as deprecated,
@@ -267,15 +276,72 @@ def find_stale_fields(
         else:
             found = _body_has(request, segments)
         if found:
+            outcome = "removes" if replacement is None else f"renames to {replacement}"
             stale.append(
                 ContractViolation(
                     method=method,
                     path=path,
                     operation=operation,
-                    message=f"still sends {pointer}, which this migration renames to {replacement}",
+                    message=f"still sends {pointer}, which this migration {outcome}",
                 )
             )
     return stale
+
+
+def find_stale_values(
+    recordings: Sequence[RecordedRequest],
+    spec: Mapping[str, Any],
+    *,
+    operation: OperationRef,
+    location: str,
+    pointer: str,
+    mapping: Mapping[str, str],
+) -> list[ContractViolation]:
+    """Requests to `operation` that still send an enum value a `change_enum` renames."""
+    segments = _segments(pointer)
+    stale: list[ContractViolation] = []
+    for request, path in _requests_to(recordings, spec, operation):
+        value: object = _ABSENT
+        if location == "request.query":
+            query = dict(parse_qsl(urlsplit(request.url).query, keep_blank_values=True))
+            if len(segments) == 1 and segments[0] in query:
+                value = query[segments[0]]
+        else:
+            value = _body_value(request, segments)
+        if isinstance(value, str) and value in mapping:
+            stale.append(
+                ContractViolation(
+                    method=request.method.upper(),
+                    path=path,
+                    operation=operation,
+                    message=(
+                        f"still sends {pointer}={value!r}, "
+                        f"which this migration renames to {mapping[value]!r}"
+                    ),
+                )
+            )
+    return stale
+
+
+def find_missing_header(
+    recordings: Sequence[RecordedRequest],
+    spec: Mapping[str, Any],
+    *,
+    operation: OperationRef,
+    header: str,
+) -> list[ContractViolation]:
+    """Requests to `operation` that don't send the header an `add_optional_header` adds."""
+    wanted = header.lower()
+    return [
+        ContractViolation(
+            method=request.method.upper(),
+            path=path,
+            operation=operation,
+            message=f"does not send the {header} header, which this change adds",
+        )
+        for request, path in _requests_to(recordings, spec, operation)
+        if not any(name.lower() == wanted for name in request.headers)
+    ]
 
 
 def _requests_to(

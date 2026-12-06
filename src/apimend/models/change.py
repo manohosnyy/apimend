@@ -125,6 +125,90 @@ class PayloadShapeChangeSpec(BaseModel):
         return self.pointer + self.to_pointer
 
 
+ScalarValue = bool | int | float | str | None
+SchemaTypeName = Literal["string", "integer", "number", "boolean", "array", "object"]
+RequestLocationName = Literal["request.body", "request.query", "request.header", "request.path"]
+
+
+class ChangeDefaultSpec(BaseModel):
+    """`change_default`: the server default at JSON-pointer `pointer` moves; callers that
+    relied on the old default keep it by sending `from_value` explicitly."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    transform: Literal["change_default"] = "change_default"
+    pointer: str
+    from_value: ScalarValue
+    to_value: ScalarValue
+    preserve: Literal["explicit_old_value"] = "explicit_old_value"
+
+
+class ChangeEnumSpec(BaseModel):
+    """`change_enum`: values of the enum at `pointer` are renamed per `mapping`."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    transform: Literal["change_enum"] = "change_enum"
+    pointer: str
+    mapping: dict[str, str]
+
+
+class RemoveFieldSpec(BaseModel):
+    """`remove_field`: `pointer` is no longer accepted; `replacement_note` says what to use."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    transform: Literal["remove_field"] = "remove_field"
+    pointer: str
+    replacement_note: str | None = None
+
+
+class MoveFieldSpec(BaseModel):
+    """`move_field`: a parameter moves between request locations (and/or pointers)."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    transform: Literal["move_field"] = "move_field"
+    from_location: RequestLocationName
+    from_pointer: str
+    to_location: RequestLocationName
+    to_pointer: str
+
+
+class ChangeTypeSpec(BaseModel):
+    """`change_type`: the field at `pointer` changes JSON type; `convert` hints how."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    transform: Literal["change_type"] = "change_type"
+    pointer: str
+    from_type: SchemaTypeName
+    to_type: SchemaTypeName
+    convert: str | None = None
+
+
+class AddOptionalHeaderSpec(BaseModel):
+    """`add_optional_header`: requests may now send header `name`; `value_hint` says what."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    transform: Literal["add_optional_header"] = "add_optional_header"
+    name: str
+    value_hint: str
+
+
+class ErrorContractChangeSpec(BaseModel):
+    """`error_contract_change`: error responses with `status` gain/lose error codes."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    transform: Literal["error_contract_change"] = "error_contract_change"
+    status: int
+    added_codes: list[str] = Field(default_factory=list[str])
+    removed_codes: list[str] = Field(default_factory=list[str])
+    related: list[str] = Field(default_factory=list[str])
+
+
 class ManualSpec(BaseModel):
     """`manual`: no transform expresses the change; `guidance` says what to do."""
 
@@ -140,12 +224,27 @@ TransformSpec = Annotated[
     | ReplaceOperationSpec
     | BumpVersionSpec
     | PayloadShapeChangeSpec
+    | ChangeDefaultSpec
+    | ChangeEnumSpec
+    | RemoveFieldSpec
+    | MoveFieldSpec
+    | ChangeTypeSpec
+    | AddOptionalHeaderSpec
+    | ErrorContractChangeSpec
     | ManualSpec,
     Field(discriminator="transform"),
 ]
 # Transforms a codemod can apply without a model (manifest spec §6).
 DETERMINISTIC_TRANSFORMS: frozenset[str] = frozenset(
-    {"rename_field", "replace_operation", "bump_version"}
+    {
+        "rename_field",
+        "replace_operation",
+        "bump_version",
+        "change_default",
+        "change_enum",
+        "remove_field",
+        "move_field",
+    }
 )
 # Transforms a codemod can apply to a webhook handler without a model.
 WEBHOOK_CODEMODS: frozenset[str] = frozenset({"payload_shape_change"})

@@ -1,8 +1,10 @@
 """Migration-manifest schema (docs/manifest-spec.md), the source of truth for the format.
 
 Supported so far: `operation` and `webhook` targets; the transforms `rename_field`,
-`add_required_field`, `replace_operation`, `bump_version`, `payload_shape_change` and
-`manual`; spec pins (`release.from_spec` / `to_spec`) and `adoption` on feature changes.
+`add_required_field`, `replace_operation`, `bump_version`, `payload_shape_change`,
+`change_default`, `change_enum`, `remove_field`, `move_field`, `change_type`,
+`add_optional_header`, `error_contract_change` and `manual`;
+spec pins (`release.from_spec` / `to_spec`) and `adoption` on feature changes.
 Later slices widen `Transform`. Unknown keys are rejected, so a
 manifest using a feature this version doesn't support fails loudly instead of being
 half-understood.
@@ -16,7 +18,17 @@ import json
 from datetime import date
 from typing import Annotated, Any, Literal, Self
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    StrictBool,
+    StrictFloat,
+    StrictInt,
+    StrictStr,
+    field_validator,
+    model_validator,
+)
 
 from apimend.models import (
     Category,
@@ -30,6 +42,7 @@ from apimend.models import (
 )
 
 _JSON_POINTER = r"^(/[^/]+)+$"
+_FIELD_POINTER = r"^/?[^/\s]+(/[^/\s]+)*$"
 _CHANGE_ID = r"^[a-z0-9][a-z0-9-]*/[A-Za-z0-9._-]+/[a-z0-9][a-z0-9-]*$"
 _OPERATION = r"^(GET|PUT|POST|DELETE|OPTIONS|HEAD|PATCH|TRACE) /\S*$"
 
@@ -208,6 +221,117 @@ class PayloadShapeChangeTransform(_Strict):
     payload_shape_change: PayloadShapeChange
 
 
+FieldPointer = Annotated[str, Field(pattern=_FIELD_POINTER)]
+JsonScalar = StrictBool | StrictInt | StrictFloat | StrictStr | None
+SchemaType = Literal["string", "integer", "number", "boolean", "array", "object"]
+RequestLocation = Literal["request.body", "request.query", "request.header", "request.path"]
+
+
+class ChangeDefault(_Strict):
+    model_config = ConfigDict(frozen=True, extra="forbid", populate_by_name=True)
+
+    pointer: FieldPointer
+    from_: JsonScalar = Field(alias="from")
+    to: JsonScalar
+    preserve: Literal["explicit_old_value"] = "explicit_old_value"
+
+
+class ChangeDefaultTransform(_Strict):
+    change_default: ChangeDefault
+
+
+class ChangeEnum(_Strict):
+    pointer: FieldPointer
+    mapping: dict[str, str] = Field(min_length=1)
+
+    @model_validator(mode="after")
+    def _no_identity_entries(self) -> Self:
+        same = sorted(k for k, v in self.mapping.items() if k == v)
+        if same:
+            raise ValueError(f"change_enum maps {same} to themselves")
+        return self
+
+
+class ChangeEnumTransform(_Strict):
+    change_enum: ChangeEnum
+
+
+class RemoveField(_Strict):
+    pointer: FieldPointer
+    replacement_note: str | None = None
+
+
+class RemoveFieldTransform(_Strict):
+    remove_field: RemoveField
+
+
+class FieldRef(_Strict):
+    location: RequestLocation
+    pointer: FieldPointer
+
+
+class MoveField(_Strict):
+    model_config = ConfigDict(frozen=True, extra="forbid", populate_by_name=True)
+
+    from_: FieldRef = Field(alias="from")
+    to: FieldRef
+
+    @model_validator(mode="after")
+    def _moves_somewhere(self) -> Self:
+        if self.from_ == self.to:
+            raise ValueError("move_field `from` and `to` are the same")
+        return self
+
+
+class MoveFieldTransform(_Strict):
+    move_field: MoveField
+
+
+class ChangeType(_Strict):
+    model_config = ConfigDict(frozen=True, extra="forbid", populate_by_name=True)
+
+    pointer: FieldPointer
+    from_: SchemaType = Field(alias="from")
+    to: SchemaType
+    convert: str | None = None
+
+    @model_validator(mode="after")
+    def _changes_the_type(self) -> Self:
+        if self.from_ == self.to:
+            raise ValueError("change_type `from` and `to` are the same")
+        return self
+
+
+class ChangeTypeTransform(_Strict):
+    change_type: ChangeType
+
+
+class AddOptionalHeader(_Strict):
+    name: str = Field(pattern=r"^[A-Za-z0-9-]+$")
+    value_hint: str = Field(min_length=1)
+
+
+class AddOptionalHeaderTransform(_Strict):
+    add_optional_header: AddOptionalHeader
+
+
+class ErrorContractChange(_Strict):
+    status: int = Field(ge=100, le=599)
+    added_codes: list[str] = Field(default_factory=list[str])
+    removed_codes: list[str] = Field(default_factory=list[str])
+    related: list[str] = Field(default_factory=list[str])
+
+    @model_validator(mode="after")
+    def _changes_some_code(self) -> Self:
+        if not (self.added_codes or self.removed_codes):
+            raise ValueError("error_contract_change needs added_codes or removed_codes")
+        return self
+
+
+class ErrorContractChangeTransform(_Strict):
+    error_contract_change: ErrorContractChange
+
+
 class Manual(_Strict):
     guidance: str = Field(min_length=1)
 
@@ -222,7 +346,23 @@ Transform = (
     | ReplaceOperationTransform
     | BumpVersionTransform
     | PayloadShapeChangeTransform
+    | ChangeDefaultTransform
+    | ChangeEnumTransform
+    | RemoveFieldTransform
+    | MoveFieldTransform
+    | ChangeTypeTransform
+    | AddOptionalHeaderTransform
+    | ErrorContractChangeTransform
     | ManualTransform
+)
+
+_REQUEST_TRANSFORMS = (
+    ChangeDefaultTransform
+    | ChangeEnumTransform
+    | RemoveFieldTransform
+    | MoveFieldTransform
+    | ChangeTypeTransform
+    | AddOptionalHeaderTransform
 )
 
 
@@ -281,6 +421,18 @@ class Change(_Strict):
             raise ValueError(
                 "payload_shape_change applies only to webhook payloads and response bodies"
             )
+        if isinstance(target, OperationTarget):
+            response = target.location.startswith("response.")
+            if response and any(isinstance(t, _REQUEST_TRANSFORMS) for t in transforms):
+                raise ValueError(
+                    f"request-side transforms need a request.* location, not {target.location}"
+                )
+            if not response and any(
+                isinstance(t, ErrorContractChangeTransform) for t in transforms
+            ):
+                raise ValueError(
+                    f"error_contract_change needs a response.* location, not {target.location}"
+                )
         return self
 
     @model_validator(mode="after")

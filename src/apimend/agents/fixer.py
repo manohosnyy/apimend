@@ -1,7 +1,8 @@
 """Fixer: edits the workspace to apply a plan.
 
 `StaticFixer` applies `codemod` plans with the deterministic transforms
-(`rename_field`, `replace_operation`, header `bump_version`); other strategies are
+(`rename_field`, `replace_operation`, header `bump_version`, `change_default`,
+`change_enum`, `remove_field`, `move_field`); other strategies are
 left to the LLM Fixer. A site no transform can prove safe is reported `unresolved`
 and left untouched.
 
@@ -30,12 +31,16 @@ from apimend.log import get_logger
 from apimend.models import (
     BumpVersionSpec,
     CallSite,
+    ChangeDefaultSpec,
+    ChangeEnumSpec,
     ChangeEvent,
     ChangeRequest,
     LearnedRule,
     MigrationPlan,
+    MoveFieldSpec,
     Patch,
     PayloadShapeChangeSpec,
+    RemoveFieldSpec,
     RenameFieldSpec,
     RepairFeedback,
     ReplaceOperationSpec,
@@ -51,6 +56,12 @@ from apimend.tools.operation_transforms import apply_bump_version, apply_replace
 from apimend.tools.payload_transforms import apply_payload_shape_change
 from apimend.tools.repo_files import RepoFiles
 from apimend.tools.transforms import SiteEdit, apply_rename_field
+from apimend.tools.value_transforms import (
+    apply_change_default,
+    apply_change_enum,
+    apply_move_field,
+    apply_remove_field,
+)
 from apimend.tools.workspace import Workspace, relocate_call
 
 _log = get_logger("apimend.agents.fixer")
@@ -58,6 +69,22 @@ _log = get_logger("apimend.agents.fixer")
 # When several transforms touch one site, the least certain result wins.
 _PRECEDENCE: dict[SiteStatus, int] = {"unresolved": 2, "applied": 1, "not_present": 0}
 Key = tuple[str, int, int]
+_FILE_TRANSFORMS = (
+    RenameFieldSpec,
+    ReplaceOperationSpec,
+    ChangeDefaultSpec,
+    ChangeEnumSpec,
+    RemoveFieldSpec,
+    MoveFieldSpec,
+)
+FileTransform = (
+    RenameFieldSpec
+    | ReplaceOperationSpec
+    | ChangeDefaultSpec
+    | ChangeEnumSpec
+    | RemoveFieldSpec
+    | MoveFieldSpec
+)
 
 
 class StaticFixer:
@@ -98,7 +125,7 @@ class StaticFixer:
                 )
         http_sites = [s for sites in by_file.values() for s in sites]
         for transform in plan.transforms:
-            if isinstance(transform, RenameFieldSpec | ReplaceOperationSpec):
+            if isinstance(transform, _FILE_TRANSFORMS):
                 for file, sites in sorted(by_file.items()):
                     for key, status, detail in self._per_file(plan, state, file, sites, transform):
                         record(key, status, detail)
@@ -181,37 +208,83 @@ class StaticFixer:
         state: RunState,
         file: str,
         sites: list[CallSite],
-        transform: RenameFieldSpec | ReplaceOperationSpec,
+        transform: FileTransform,
     ) -> list[tuple[Key, SiteStatus, str]]:
         positions = [(s.line, s.column) for s in sites]
         apply: Callable[[], list[SiteEdit]]
-        if isinstance(transform, RenameFieldSpec):
-            location = plan.location
-            if location == "payload" or location == "header":
-                # A webhook location is not an operation location; webhooks use codemods only.
-                reason = f"`rename_field` does not apply to webhook location {location}"
-                return [((file, s.line, s.column), "unresolved", reason) for s in sites]
-
-            def apply() -> list[SiteEdit]:
-                return apply_rename_field(
-                    state.source_dir,
-                    file,
-                    sites=positions,
-                    location=location,
-                    from_pointer=transform.from_pointer,
-                    to_pointer=transform.to_pointer,
-                )
-
-        else:
+        root = state.source_dir
+        if isinstance(transform, ReplaceOperationSpec):
 
             def apply() -> list[SiteEdit]:
                 return apply_replace_operation(
-                    state.source_dir,
+                    root,
                     file,
                     sites=positions,
                     from_operation=transform.from_operation,
                     to_operation=transform.to_operation,
                 )
+
+        elif isinstance(transform, MoveFieldSpec):
+
+            def apply() -> list[SiteEdit]:
+                return apply_move_field(
+                    root,
+                    file,
+                    sites=positions,
+                    from_location=transform.from_location,
+                    from_pointer=transform.from_pointer,
+                    to_location=transform.to_location,
+                    to_pointer=transform.to_pointer,
+                )
+
+        else:
+            location = plan.location
+            if location == "payload" or location == "header":
+                # A webhook location is not an operation location; webhooks use codemods only.
+                reason = f"`{transform.transform}` does not apply to webhook location {location}"
+                return [((file, s.line, s.column), "unresolved", reason) for s in sites]
+            if isinstance(transform, RenameFieldSpec):
+
+                def apply() -> list[SiteEdit]:
+                    return apply_rename_field(
+                        root,
+                        file,
+                        sites=positions,
+                        location=location,
+                        from_pointer=transform.from_pointer,
+                        to_pointer=transform.to_pointer,
+                    )
+
+            elif isinstance(transform, ChangeDefaultSpec):
+
+                def apply() -> list[SiteEdit]:
+                    return apply_change_default(
+                        root,
+                        file,
+                        sites=positions,
+                        location=location,
+                        pointer=transform.pointer,
+                        value=transform.from_value,
+                    )
+
+            elif isinstance(transform, ChangeEnumSpec):
+
+                def apply() -> list[SiteEdit]:
+                    return apply_change_enum(
+                        root,
+                        file,
+                        sites=positions,
+                        location=location,
+                        pointer=transform.pointer,
+                        mapping=transform.mapping,
+                    )
+
+            else:
+
+                def apply() -> list[SiteEdit]:
+                    return apply_remove_field(
+                        root, file, sites=positions, location=location, pointer=transform.pointer
+                    )
 
         try:
             edits = apply()

@@ -10,14 +10,26 @@ import pytest
 from apimend.registry.kinds import load_kinds
 from apimend.registry.loader import load_manifest
 from apimend.registry.schema import (
+    AddOptionalHeader,
+    AddOptionalHeaderTransform,
     AddRequiredField,
     AddRequiredFieldTransform,
     Adoption,
     Change,
+    ChangeDefault,
+    ChangeDefaultTransform,
+    ChangeEnum,
+    ChangeEnumTransform,
+    ChangeType,
+    ChangeTypeTransform,
     Manifest,
     Manual,
     ManualTransform,
     Migration,
+    MoveField,
+    MoveFieldTransform,
+    RemoveField,
+    RemoveFieldTransform,
     RenameField,
     RenameFieldTransform,
 )
@@ -317,3 +329,124 @@ def test_webhook_without_webhooks_object_needs_evidence_and_assisted(
         f"{WEBHOOK_ID}: the spec has no webhooks object: fixability is capped at assisted",
     ]
     assert _problems(_webhook_change(manifest, fixability="assisted"), bare) == []
+
+
+def _target(manifest: Manifest, operation: str, location: str) -> Any:
+    return manifest.changes[0].target.model_copy(
+        update={"operation": operation, "location": location}
+    )
+
+
+def test_change_default_pointer_checked_in_both_specs(manifest: Manifest, specs: SpecPair) -> None:
+    def run(pointer: str) -> list[str]:
+        migration = Migration(
+            transforms=[
+                ChangeDefaultTransform(
+                    change_default=ChangeDefault.model_validate(
+                        {"pointer": pointer, "from": 10, "to": 20}
+                    )
+                )
+            ]
+        )
+        target = _target(manifest, "GET /v1/charges", "request.query")
+        return _problems(
+            _with_change(manifest, target=target, fixability="assisted", migration=migration),
+            specs,
+        )
+
+    assert run("limit") == []
+    assert run("/limit") == []
+    assert run("/page_size") == [
+        f"{CHANGE_ID}: change_default.pointer /page_size is not a request.query field of "
+        f"GET /v1/charges in the {which} spec"
+        for which in ("from_version", "to_version")
+    ]
+
+
+def _query_change(manifest: Manifest, transform: Any) -> Manifest:
+    target = _target(manifest, "GET /v1/charges", "request.query")
+    migration = Migration(transforms=[transform])
+    return _with_change(manifest, target=target, fixability="assisted", migration=migration)
+
+
+def test_change_enum_pointer_checked_in_both_specs(manifest: Manifest, specs: SpecPair) -> None:
+    def run(pointer: str) -> list[str]:
+        enum = ChangeEnum(pointer=pointer, mapping={"old": "new"})
+        return _problems(_query_change(manifest, ChangeEnumTransform(change_enum=enum)), specs)
+
+    assert run("/customer") == []
+    assert run("/status") == [
+        f"{CHANGE_ID}: change_enum.pointer /status is not a request.query field of "
+        f"GET /v1/charges in the {which} spec"
+        for which in ("from_version", "to_version")
+    ]
+
+
+def test_change_type_pointer_checked_in_both_specs(manifest: Manifest, specs: SpecPair) -> None:
+    def run(pointer: str) -> list[str]:
+        change = ChangeType.model_validate({"pointer": pointer, "from": "integer", "to": "string"})
+        return _problems(_query_change(manifest, ChangeTypeTransform(change_type=change)), specs)
+
+    assert run("/limit") == []
+    assert run("/page_size") == [
+        f"{CHANGE_ID}: change_type.pointer /page_size is not a request.query field of "
+        f"GET /v1/charges in the {which} spec"
+        for which in ("from_version", "to_version")
+    ]
+
+
+def test_remove_field_pointer_checked_in_from_spec(manifest: Manifest, specs: SpecPair) -> None:
+    def run(pointer: str) -> list[str]:
+        migration = Migration(
+            transforms=[RemoveFieldTransform(remove_field=RemoveField(pointer=pointer))]
+        )
+        return _problems(_with_change(manifest, fixability="assisted", migration=migration), specs)
+
+    assert run("/source") == []
+    assert run("/nope") == [
+        f"{CHANGE_ID}: remove_field.pointer /nope is not a request.body field of "
+        "POST /v1/charges in the from_version spec"
+    ]
+
+
+def test_move_field_checks_each_side_in_its_own_spec_and_location(
+    manifest: Manifest, specs: SpecPair
+) -> None:
+    def run(src: str, dst: str) -> list[str]:
+        move = MoveField.model_validate(
+            {
+                "from": {"location": "request.body", "pointer": src},
+                "to": {"location": "request.header", "pointer": dst},
+            }
+        )
+        migration = Migration(transforms=[MoveFieldTransform(move_field=move)])
+        return _problems(_with_change(manifest, fixability="assisted", migration=migration), specs)
+
+    assert run("/source", "Idempotency-Key") == []
+    assert run("/nope", "X-Nope") == [
+        f"{CHANGE_ID}: move_field.from /nope is not a request.body field of "
+        "POST /v1/charges in the from_version spec",
+        f"{CHANGE_ID}: move_field.to X-Nope is not a request.header field of "
+        "POST /v1/charges in the to_version spec",
+    ]
+
+
+def test_add_optional_header_must_be_a_to_version_header(
+    manifest: Manifest, specs: SpecPair
+) -> None:
+    def run(name: str) -> list[str]:
+        migration = Migration(
+            transforms=[
+                AddOptionalHeaderTransform(
+                    add_optional_header=AddOptionalHeader(name=name, value_hint="a uuid")
+                )
+            ]
+        )
+        return _problems(_with_change(manifest, fixability="assisted", migration=migration), specs)
+
+    assert run("Idempotency-Key") == []
+    assert run("idempotency-key") == []
+    assert run("X-Nope") == [
+        f"{CHANGE_ID}: add_optional_header.name X-Nope is not a request.header field of "
+        "POST /v1/charges in the to_version spec"
+    ]

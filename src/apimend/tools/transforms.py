@@ -4,6 +4,9 @@
 found. It changes only what it can prove: a dict literal or `dict(...)` call passed as
 `json=` / `data=` / `params=`, or a local name bound exactly once to one. Anything else
 is reported `unresolved` and left untouched for a human or the LLM Fixer (S5).
+
+`PayloadAnalysis` is the walk the payload codemods share (call lookup, local-name
+binding rules, use checks); each codemod is a subclass supplying the edit as hooks.
 """
 
 from __future__ import annotations
@@ -73,31 +76,103 @@ def _string_key(node: cst.BaseExpression) -> str | None:
     return None
 
 
-def renamed_string(node: cst.SimpleString, new: str) -> cst.SimpleString:
+def renamed_string(node: cst.SimpleString, new: str, *, what: str = "key") -> cst.SimpleString:
+    """`node` holding `new`, in its own quotes; `what` names it in the detail."""
     quote = node.quote
     if "\\" in new or "\n" in new or quote[0] in new:
-        raise SiteDecision("unresolved", f"cannot write key {new!r} as a {quote} string literal")
+        raise SiteDecision("unresolved", f"cannot write {what} {new!r} as a {quote} string literal")
     return node.with_changes(value=f"{node.prefix}{quote}{new}{quote}")
 
 
-class _RenameAnalysis:
+_STATUS_RANK: dict[SiteStatus, int] = {"not_present": 0, "applied": 1, "unresolved": 2}
+
+
+def _worst(*statuses: SiteStatus) -> SiteStatus:
+    """The worst of `statuses`: `unresolved` > `applied` > `not_present`."""
+    return max(statuses, key=_STATUS_RANK.__getitem__)
+
+
+def _settled(status: SiteStatus) -> SiteStatus:
+    """`status`, unless a hook returned `unresolved` instead of raising: then raise, so
+    the site's pending edits (another branch's, say) are discarded."""
+    if status == "unresolved":
+        raise SiteDecision("unresolved", "the codemod cannot prove the edit is safe")
+    return status
+
+
+class PayloadAnalysis:
+    """Finds the payload a call sends and walks it to the pointer's last segment.
+
+    The walk is shared by the payload codemods: it looks up the call at a site, follows
+    the `json=` / `data=` / `params=` argument (a dict literal, a `dict(...)` call, or a
+    local name bound exactly once to one, whose other uses are checked), and walks the
+    pointer's parent segments. Subclasses supply the edit through the hooks below;
+    anything the walk cannot prove raises `SiteDecision("unresolved", ...)`. Hooks
+    should signal unresolved the same way, by raising (with a detail); a returned
+    `"unresolved"` is also safe: the site's edits are all discarded either way.
+
+    Not to be confused with `payload_transforms._PayloadAnalysis`, which follows a
+    webhook payload a handler *reads* (`payload_shape_change`); this one edits the
+    payload a call *sends*.
+    """
+
+    follow_conditionals: bool = False
+    """When True, `A if c else B` with both branches mappings counts as a mapping: the
+    walk and edit run on both branches, and the worst status wins."""
+
     def __init__(
         self,
         wrapper: MetadataWrapper,
         *,
         kwargs: tuple[str, ...],
-        from_segments: list[str],
-        to_key: str,
+        segments: list[str],
     ) -> None:
         self._module = wrapper.module
         self._positions = wrapper.resolve(PositionProvider)
         self._parents = wrapper.resolve(ParentNodeProvider)
         self._contexts = wrapper.resolve(ExpressionContextProvider)
         self._kwargs = kwargs
-        self._parent_path = from_segments[:-1]
-        self._from_key = from_segments[-1]
-        self._to_key = to_key
+        self.parent_path = segments[:-1]
+        self.key = segments[-1]
         self._calls = self._index_calls()
+
+    # Hooks -----------------------------------------------------------------------
+
+    def keys(self) -> frozenset[str]:
+        """Last-level keys whose reads elsewhere make a local name unsafe."""
+        return frozenset({self.key})
+
+    def edit_in(
+        self, node: cst.BaseExpression, edits: NodeEdits, *, extra_keys: bool
+    ) -> SiteStatus:
+        """The edit inside the mapping `node` that holds the pointer's last segment.
+        `extra_keys` means keys we cannot see may be added to it elsewhere. Signal
+        unresolved by raising `SiteDecision` (a returned "unresolved" is also safe)."""
+        raise NotImplementedError
+
+    def on_store(
+        self, name: str, key: cst.SimpleString | None, store: cst.Subscript, edits: NodeEdits
+    ) -> str:
+        """`name[key] = v` / `del name[key]` (`key` is None when not a string literal):
+        'applied' (edited), 'unknown' (adds keys we cannot see) or ''. Signal
+        unresolved by raising `SiteDecision`."""
+        raise NotImplementedError
+
+    def on_missing_parent(self, segment: str, *, unknown: bool) -> SiteStatus:
+        """The parent `segment` is absent; `unknown` means it may still be sent. Signal
+        unresolved by raising `SiteDecision` (a returned "unresolved" is also safe)."""
+        if unknown:
+            raise SiteDecision("unresolved", f"cannot tell whether {segment!r} is sent")
+        return "not_present"
+
+    def on_no_argument(self, call: cst.Call, edits: NodeEdits) -> SiteStatus:
+        """`call` passes none of the payload keywords. Signal unresolved by raising
+        `SiteDecision` (a returned "unresolved" is also safe)."""
+        if any(a.star == "**" for a in call.args):
+            raise SiteDecision("unresolved", "the payload may be passed through **kwargs")
+        return "not_present"
+
+    # Walk ------------------------------------------------------------------------
 
     def _index_calls(self) -> dict[tuple[int, int], cst.Call]:
         """Innermost call starting at each 1-based (line, column)."""
@@ -128,14 +203,14 @@ class _RenameAnalysis:
             for a in call.args
             if a.keyword is not None and a.keyword.value in self._kwargs
         ]
-        if not args:
-            if any(a.star == "**" for a in call.args):
-                raise SiteDecision("unresolved", "the payload may be passed through **kwargs")
-            return "not_present", ""
         pending = NodeEdits()
+        if not args:
+            status = _settled(self.on_no_argument(call, pending))
+            edits.nodes.update(pending.nodes)
+            return status, ""
         statuses: list[SiteStatus] = []
         for kwarg, value in args:
-            statuses.append(self._argument(kwarg, value, call, pending))
+            statuses.append(_settled(self._argument(kwarg, value, call, pending)))
         edits.nodes.update(pending.nodes)
         return ("applied", "") if "applied" in statuses else ("not_present", "")
 
@@ -151,8 +226,14 @@ class _RenameAnalysis:
             )
         return self._mapping(value, edits, extra_keys=False)
 
-    @staticmethod
-    def _is_mapping(node: cst.BaseExpression) -> bool:
+    def _is_mapping(self, node: cst.BaseExpression) -> bool:
+        if (
+            self.follow_conditionals
+            and isinstance(node, cst.IfExp)
+            and self._is_mapping(node.body)
+            and self._is_mapping(node.orelse)
+        ):
+            return True
         return isinstance(node, cst.Dict) or (
             isinstance(node, cst.Call)
             and isinstance(node.func, cst.Name)
@@ -160,19 +241,32 @@ class _RenameAnalysis:
         )
 
     def _mapping(
-        self, node: cst.BaseExpression, edits: NodeEdits, *, extra_keys: bool
+        self,
+        node: cst.BaseExpression,
+        edits: NodeEdits,
+        *,
+        extra_keys: bool,
+        path: Sequence[str] | None = None,
     ) -> SiteStatus:
-        """Walk `node` down the pointer's parent path, then rename the last key in it."""
-        for segment in self._parent_path:
+        """Walk `node` down the pointer's parent path (or the rest of it, `path`), then
+        edit the mapping holding the last segment. A conditional (only a mapping when
+        `follow_conditionals`) is walked down both branches."""
+        path = self.parent_path if path is None else path
+        if isinstance(node, cst.IfExp):  # callers gate on _is_mapping (follow_conditionals)
+            return _worst(
+                self._mapping(node.body, edits, extra_keys=extra_keys, path=path),
+                self._mapping(node.orelse, edits, extra_keys=extra_keys, path=path),
+            )
+        for depth, segment in enumerate(path):
             child, unknown = self._entry(node, segment)
             if child is None:
-                if unknown or extra_keys:
-                    raise SiteDecision("unresolved", f"cannot tell whether {segment!r} is sent")
-                return "not_present"
+                return self.on_missing_parent(segment, unknown=unknown or extra_keys)
             if not self._is_mapping(child):
                 raise SiteDecision("unresolved", f"{segment!r} is not a dict literal")
+            if isinstance(child, cst.IfExp):
+                return self._mapping(child, edits, extra_keys=False, path=path[depth + 1 :])
             node, extra_keys = child, False
-        return self._rename_in(node, edits, extra_keys=extra_keys)
+        return self.edit_in(node, edits, extra_keys=extra_keys)
 
     def _entry(self, node: cst.BaseExpression, key: str) -> tuple[cst.BaseExpression | None, bool]:
         """(value under `key`, whether unknown keys may exist)."""
@@ -193,44 +287,6 @@ class _RenameAnalysis:
                     unknown = True
         return None, unknown
 
-    def _rename_in(
-        self, node: cst.BaseExpression, edits: NodeEdits, *, extra_keys: bool
-    ) -> SiteStatus:
-        found: list[tuple[cst.CSTNode, cst.CSTNode]] = []
-        unknown = extra_keys
-        has_target = False
-        if isinstance(node, cst.Dict):
-            for element in node.elements:
-                key = element.key if isinstance(element, cst.DictElement) else None
-                name = _string_key(key) if key is not None else None
-                if name is None or not isinstance(key, cst.SimpleString):
-                    unknown = True
-                elif name == self._to_key:
-                    has_target = True
-                elif name == self._from_key:
-                    found.append((key, renamed_string(key, self._to_key)))
-        elif isinstance(node, cst.Call):
-            for arg in node.args:
-                if arg.keyword is None or arg.star:
-                    unknown = True
-                elif arg.keyword.value == self._to_key:
-                    has_target = True
-                elif arg.keyword.value == self._from_key:
-                    if not self._to_key.isidentifier():
-                        raise SiteDecision("unresolved", f"{self._to_key!r} is not a keyword name")
-                    found.append((arg.keyword, cst.Name(self._to_key)))
-        if has_target:
-            raise SiteDecision("unresolved", f"the payload already has {self._to_key!r}")
-        if not found:
-            if unknown:
-                raise SiteDecision(
-                    "unresolved", f"{self._from_key!r} may come from **spread or a computed key"
-                )
-            return "not_present"
-        for old, new in found:
-            edits.nodes[id(old)] = new
-        return "applied"
-
     # Local names -----------------------------------------------------------------
 
     def _scope_of(self, node: cst.CSTNode) -> cst.CSTNode:
@@ -250,11 +306,11 @@ class _RenameAnalysis:
 
     def _check_uses(self, name: str, call: cst.Call, nodes: list[cst.CSTNode]) -> None:
         """The dict may only be read where we can see it: passed to this call, or
-        indexed by keys other than the renamed ones. Any other use (passed to a
-        helper, aliased, a method call, used from a nested scope) could read or
-        re-add the old key, so the site is left for a human."""
+        indexed by keys other than `keys()`. Any other use (passed to a helper,
+        aliased, a method call, used from a nested scope) could read or re-add the
+        key, so the site is left for a human."""
         passed = {id(arg.value) for arg in call.args}
-        keys = {self._from_key, self._to_key}
+        keys = self.keys()
         for node in nodes:
             if isinstance(node, _SCOPE_NODES) and any(
                 isinstance(inner, cst.Name) and inner.value == name and self._is_reference(inner)
@@ -272,7 +328,7 @@ class _RenameAnalysis:
             parent = self._parents[node]
             if isinstance(parent, cst.Subscript) and parent.value is node:
                 if self._contexts.get(parent) in (ExpressionContext.STORE, ExpressionContext.DEL):
-                    continue  # renamed or flagged by _subscript_stores
+                    continue  # handled by on_store
                 key = subscript_key(parent)
                 if key is not None and key.evaluated_value not in keys:
                     continue
@@ -328,7 +384,7 @@ class _RenameAnalysis:
         self._check_uses(name, call, nodes)
         extra = self._subscript_stores(name, nodes, edits)
         status = self._mapping(value, edits, extra_keys=extra == "unknown")
-        return "applied" if extra == "applied" else status
+        return _worst("applied" if extra == "applied" else "not_present", status)
 
     def _bound_value(self, target: cst.Name) -> cst.BaseExpression | None:
         """The value of `target = <value>` or `target: T = <value>`, else None."""
@@ -342,7 +398,8 @@ class _RenameAnalysis:
         return None
 
     def _subscript_stores(self, name: str, nodes: list[cst.CSTNode], edits: NodeEdits) -> str:
-        """Rename `name["<from>"] = ...`; 'applied', 'unknown' (keys we can't see) or ''."""
+        """Pass each `name[...] = ...` / `del name[...]` to `on_store`; 'applied',
+        'unknown' (keys we can't see, including mutating method calls) or ''."""
         result = ""
         for node in nodes:
             if (
@@ -360,15 +417,80 @@ class _RenameAnalysis:
                 and self._contexts.get(node) in (ExpressionContext.STORE, ExpressionContext.DEL)
             ):
                 continue
-            key = subscript_key(node)
-            if self._parent_path or key is None:
-                result = result or "unknown"
-            elif key.evaluated_value == self._to_key:
-                raise SiteDecision("unresolved", f"`{name}` already gets {self._to_key!r}")
-            elif key.evaluated_value == self._from_key:
-                edits.nodes[id(key)] = renamed_string(key, self._to_key)
+            outcome = self.on_store(name, subscript_key(node), node, edits)
+            if outcome == "applied":
                 result = "applied"
+            elif outcome == "unknown":
+                result = result or "unknown"
         return result
+
+
+class _RenameAnalysis(PayloadAnalysis):
+    def __init__(
+        self,
+        wrapper: MetadataWrapper,
+        *,
+        kwargs: tuple[str, ...],
+        from_segments: list[str],
+        to_key: str,
+    ) -> None:
+        super().__init__(wrapper, kwargs=kwargs, segments=from_segments)
+        self._from_key = from_segments[-1]
+        self._to_key = to_key
+
+    def keys(self) -> frozenset[str]:
+        return frozenset({self._from_key, self._to_key})
+
+    def edit_in(
+        self, node: cst.BaseExpression, edits: NodeEdits, *, extra_keys: bool
+    ) -> SiteStatus:
+        found: list[tuple[cst.CSTNode, cst.CSTNode]] = []
+        unknown = extra_keys
+        has_target = False
+        if isinstance(node, cst.Dict):
+            for element in node.elements:
+                key = element.key if isinstance(element, cst.DictElement) else None
+                name = _string_key(key) if key is not None else None
+                if name is None or not isinstance(key, cst.SimpleString):
+                    unknown = True
+                elif name == self._to_key:
+                    has_target = True
+                elif name == self._from_key:
+                    found.append((key, renamed_string(key, self._to_key)))
+        elif isinstance(node, cst.Call):
+            for arg in node.args:
+                if arg.keyword is None or arg.star:
+                    unknown = True
+                elif arg.keyword.value == self._to_key:
+                    has_target = True
+                elif arg.keyword.value == self._from_key:
+                    if not self._to_key.isidentifier():
+                        raise SiteDecision("unresolved", f"{self._to_key!r} is not a keyword name")
+                    found.append((arg.keyword, cst.Name(self._to_key)))
+        if has_target:
+            raise SiteDecision("unresolved", f"the payload already has {self._to_key!r}")
+        if not found:
+            if unknown:
+                raise SiteDecision(
+                    "unresolved", f"{self._from_key!r} may come from **spread or a computed key"
+                )
+            return "not_present"
+        for old, new in found:
+            edits.nodes[id(old)] = new
+        return "applied"
+
+    def on_store(
+        self, name: str, key: cst.SimpleString | None, store: cst.Subscript, edits: NodeEdits
+    ) -> str:
+        """Rename `name["<from>"] = ...`."""
+        if self.parent_path or key is None:
+            return "unknown"
+        if key.evaluated_value == self._to_key:
+            raise SiteDecision("unresolved", f"`{name}` already gets {self._to_key!r}")
+        if key.evaluated_value == self._from_key:
+            edits.nodes[id(key)] = renamed_string(key, self._to_key)
+            return "applied"
+        return ""
 
 
 def _descendants(node: cst.CSTNode) -> list[cst.CSTNode]:

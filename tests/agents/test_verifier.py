@@ -3,9 +3,12 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import sys
 from pathlib import Path
 from typing import Any
+
+import pytest
 
 from apimend.agents.analyst import StaticAnalyst
 from apimend.agents.fixer import StaticFixer
@@ -13,10 +16,17 @@ from apimend.agents.planner import StaticPlanner
 from apimend.agents.verifier import StaticVerifier, required_operations, transform_violations
 from apimend.agents.watcher import StaticWatcher
 from apimend.models import (
+    AddOptionalHeaderSpec,
     AddRequiredFieldSpec,
+    ChangeDefaultSpec,
+    ChangeEnumSpec,
+    ChangeTypeSpec,
+    ErrorContractChangeSpec,
     MigrationPlan,
+    MoveFieldSpec,
     OperationRef,
     Patch,
+    RemoveFieldSpec,
     RenameFieldSpec,
     ReplaceOperationSpec,
     RunState,
@@ -635,3 +645,88 @@ def test_webhook_outcomes_are_not_unreached(tmp_path: Path) -> None:
     unreached = StaticVerifier._unreached([], patch, tmp_path, plans=[plan])  # pyright: ignore[reportPrivateUsage]
 
     assert unreached == []
+
+
+_CHARGES = OperationRef(method="POST", path="/v1/charges")
+
+
+def _charge(
+    body: dict[str, Any], *, query: str = "", headers: dict[str, str] | None = None
+) -> RecordedRequest:
+    return RecordedRequest(
+        client="requests",
+        method="POST",
+        url=f"https://api.acmepay.example/v1/charges{query}",
+        headers={"Content-Type": "application/json", **(headers or {})},
+        body=json.dumps(body).encode(),
+        body_captured=True,
+    )
+
+
+@pytest.mark.parametrize(
+    ("transform", "location", "before", "after"),
+    [
+        (
+            ChangeDefaultSpec(pointer="/capture", from_value=True, to_value=False),
+            "request.body",
+            _charge({"amount": 1}),
+            _charge({"amount": 1, "capture": True}),
+        ),
+        (
+            ChangeEnumSpec(pointer="/mode", mapping={"old": "new"}),
+            "request.body",
+            _charge({"mode": "old"}),
+            _charge({"mode": "new"}),
+        ),
+        (
+            RemoveFieldSpec(pointer="/legacy"),
+            "request.body",
+            _charge({"legacy": 1}),
+            _charge({"amount": 1}),
+        ),
+        (
+            MoveFieldSpec(
+                from_location="request.body",
+                from_pointer="/note",
+                to_location="request.query",
+                to_pointer="/note",
+            ),
+            "request.body",
+            _charge({"note": "x"}),
+            _charge({"amount": 1}, query="?note=x"),
+        ),
+        (
+            AddOptionalHeaderSpec(name="X-Trace-Id", value_hint="uuid"),
+            "request.header",
+            _charge({"amount": 1}),
+            _charge({"amount": 1}, headers={"x-trace-id": "t"}),
+        ),
+    ],
+    ids=["change_default", "change_enum", "remove_field", "move_field", "add_optional_header"],
+)
+def test_transform_violations_covers_each_new_transform(
+    transform: TransformSpec, location: str, before: RecordedRequest, after: RecordedRequest
+) -> None:
+    plan = _plan("c/1/x", _CHARGES, transform).model_copy(update={"location": location})
+    spec = _new_spec()
+
+    assert transform_violations([before], [plan], to_spec=spec, from_spec=None)
+    assert transform_violations([after], [plan], to_spec=spec, from_spec=None) == []
+
+
+@pytest.mark.parametrize(
+    "transform",
+    [
+        ChangeTypeSpec(pointer="/amount", from_type="integer", to_type="string"),
+        ErrorContractChangeSpec(status=402, added_codes=["x"]),
+    ],
+)
+def test_transform_violations_adds_no_check_for_llm_only_transforms(
+    transform: TransformSpec,
+) -> None:
+    plan = _plan("c/1/x", _CHARGES, transform)
+
+    assert (
+        transform_violations([_charge({"amount": 1})], [plan], to_spec=_new_spec(), from_spec=None)
+        == []
+    )

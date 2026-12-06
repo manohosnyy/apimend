@@ -12,6 +12,7 @@ from apimend.errors import GitHubError
 from apimend.models import (
     Action,
     CallSite,
+    ChangeDefaultSpec,
     ChangeEvent,
     ChangeRequest,
     CheckResult,
@@ -19,6 +20,7 @@ from apimend.models import (
     CriticObjection,
     Decision,
     Delivery,
+    ErrorContractChangeSpec,
     ImpactReport,
     LearnedRule,
     OperationRef,
@@ -29,6 +31,7 @@ from apimend.models import (
     RunState,
     SiteOutcome,
     Stage,
+    TransformSpec,
     VerificationReport,
 )
 from apimend.tools.github import META_PREFIX, parse_meta
@@ -479,3 +482,31 @@ def test_reply_with_no_change_is_neutral() -> None:
     assert "apimend made no change for this request. Nothing was pushed." in reply
     assert "needed" not in reply  # makes no claim about why
     assert "## Verification" not in reply
+
+
+def _with_transforms(*specs: TransformSpec) -> RunState:
+    state = _state({A: "draft_pr"})
+    event = state.events[0].model_copy(update={"transforms": list(specs)})
+    return state.model_copy(update={"events": [event]})
+
+
+def test_pr_body_explains_a_pinned_default() -> None:
+    state = _with_transforms(ChangeDefaultSpec(pointer="limit", from_value=10, to_value=100))
+
+    (pr,) = _compose(state)
+
+    assert "**New default:**" in pr.body
+    assert "from `10` to `100`" in pr.body
+
+
+def test_pr_body_lists_error_contract_codes() -> None:
+    state = _with_transforms(
+        ErrorContractChangeSpec(
+            status=402, added_codes=["card_declined"], removed_codes=["declined"]
+        )
+    )
+
+    (pr,) = _compose(state)
+
+    assert "**Errors:** HTTP 402: added card_declined; removed declined" in pr.body
+    assert "related" not in pr.body.split("**Errors:**")[1].splitlines()[0]

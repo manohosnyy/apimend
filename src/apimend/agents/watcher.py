@@ -25,15 +25,22 @@ from apimend.agents.repo_tools import sanitize
 from apimend.errors import AgentError, BudgetExceededError, ManifestError
 from apimend.log import get_logger
 from apimend.models import (
+    AddOptionalHeaderSpec,
     AddRequiredFieldSpec,
     BumpVersionSpec,
     Category,
+    ChangeDefaultSpec,
+    ChangeEnumSpec,
     ChangeEvent,
+    ChangeTypeSpec,
+    ErrorContractChangeSpec,
     Fixability,
     Location,
     ManualSpec,
+    MoveFieldSpec,
     OperationRef,
     PayloadShapeChangeSpec,
+    RemoveFieldSpec,
     RenameFieldSpec,
     ReplaceOperationSpec,
     RunState,
@@ -43,17 +50,24 @@ from apimend.models import (
 from apimend.registry.digest import change_digest
 from apimend.registry.kinds import KindRegistry
 from apimend.registry.schema import (
+    AddOptionalHeaderTransform,
     AddRequiredFieldTransform,
     BumpVersionTransform,
     Change,
+    ChangeDefaultTransform,
+    ChangeEnumTransform,
+    ChangeTypeTransform,
+    ErrorContractChangeTransform,
     Manifest,
     Manual,
     ManualTransform,
     Migration,
+    MoveFieldTransform,
     OperationTarget,
     PayloadShapeChangeTransform,
     Provider,
     Release,
+    RemoveFieldTransform,
     RenameFieldTransform,
     ReplaceOperationTransform,
     SpecPin,
@@ -127,7 +141,55 @@ def _spec(transform: Transform) -> TransformSpec:
             from_pointer=p.from_,
             to_pointer=p.to,
         )
+    if isinstance(transform, ChangeDefaultTransform):
+        d = transform.change_default
+        return ChangeDefaultSpec(
+            pointer=_json_pointer(d.pointer),
+            from_value=d.from_,
+            to_value=d.to,
+            preserve=d.preserve,
+        )
+    if isinstance(transform, ChangeEnumTransform):
+        e = transform.change_enum
+        return ChangeEnumSpec(pointer=_json_pointer(e.pointer), mapping=dict(e.mapping))
+    if isinstance(transform, RemoveFieldTransform):
+        rf = transform.remove_field
+        return RemoveFieldSpec(
+            pointer=_json_pointer(rf.pointer), replacement_note=rf.replacement_note
+        )
+    if isinstance(transform, MoveFieldTransform):
+        m = transform.move_field
+        return MoveFieldSpec(
+            from_location=m.from_.location,
+            from_pointer=_json_pointer(m.from_.pointer),
+            to_location=m.to.location,
+            to_pointer=_json_pointer(m.to.pointer),
+        )
+    if isinstance(transform, ChangeTypeTransform):
+        c = transform.change_type
+        return ChangeTypeSpec(
+            pointer=_json_pointer(c.pointer),
+            from_type=c.from_,
+            to_type=c.to,
+            convert=c.convert,
+        )
+    if isinstance(transform, AddOptionalHeaderTransform):
+        h = transform.add_optional_header
+        return AddOptionalHeaderSpec(name=h.name, value_hint=h.value_hint)
+    if isinstance(transform, ErrorContractChangeTransform):
+        x = transform.error_contract_change
+        return ErrorContractChangeSpec(
+            status=x.status,
+            added_codes=list(x.added_codes),
+            removed_codes=list(x.removed_codes),
+            related=list(x.related),
+        )
     return ManualSpec(guidance=transform.manual.guidance)
+
+
+def _json_pointer(pointer: str) -> str:
+    """Manifests may omit the leading `/` (spec §5); specs always carry it."""
+    return pointer if pointer.startswith("/") else "/" + pointer
 
 
 # --- drafting: the deterministic skeleton ------------------------------------------
@@ -352,7 +414,16 @@ def operation_schema(
 def _deterministic(transform: Transform) -> bool:
     if isinstance(transform, RenameFieldTransform | ReplaceOperationTransform):
         return True
+    if isinstance(
+        transform,
+        ChangeDefaultTransform | ChangeEnumTransform | RemoveFieldTransform | MoveFieldTransform,
+    ):
+        return True
     return isinstance(transform, BumpVersionTransform) and transform.bump_version.header is not None
+
+
+def _clean_scalar(value: bool | int | float | str | None) -> bool | int | float | str | None:
+    return sanitize(value, SUMMARY_CHARS) if isinstance(value, str) else value
 
 
 def _clean_transform(transform: Transform) -> dict[str, Any]:
@@ -363,6 +434,31 @@ def _clean_transform(transform: Transform) -> dict[str, Any]:
         data["add_required_field"]["type"] = sanitize(transform.add_required_field.type, 40)
         data["add_required_field"]["value_hint"] = sanitize(
             transform.add_required_field.value_hint, SUMMARY_CHARS
+        )
+    elif isinstance(transform, ChangeDefaultTransform):
+        # exclude_none must not drop an explicit null `from` / `to`
+        d = transform.change_default
+        data["change_default"]["from"] = _clean_scalar(d.from_)
+        data["change_default"]["to"] = _clean_scalar(d.to)
+    elif isinstance(transform, ChangeEnumTransform):
+        data["change_enum"]["mapping"] = {
+            sanitize(k, SUMMARY_CHARS): sanitize(v, SUMMARY_CHARS)
+            for k, v in transform.change_enum.mapping.items()
+        }
+    elif isinstance(transform, ErrorContractChangeTransform):
+        for name in ("added_codes", "removed_codes", "related"):
+            data["error_contract_change"][name] = [
+                sanitize(c, SUMMARY_CHARS) for c in getattr(transform.error_contract_change, name)
+            ]
+    elif isinstance(transform, AddOptionalHeaderTransform):
+        data["add_optional_header"]["value_hint"] = sanitize(
+            transform.add_optional_header.value_hint, SUMMARY_CHARS
+        )
+    elif isinstance(transform, ChangeTypeTransform) and transform.change_type.convert:
+        data["change_type"]["convert"] = sanitize(transform.change_type.convert, SUMMARY_CHARS)
+    elif isinstance(transform, RemoveFieldTransform) and transform.remove_field.replacement_note:
+        data["remove_field"]["replacement_note"] = sanitize(
+            transform.remove_field.replacement_note, SUMMARY_CHARS
         )
     return data
 

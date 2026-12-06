@@ -11,7 +11,12 @@ from jsonschema import Draft202012Validator
 from pydantic import ValidationError
 
 from apimend.models import OperationRef
-from apimend.registry.schema import Manifest, RenameFieldTransform, manifest_json_schema
+from apimend.registry.schema import (
+    ChangeDefaultTransform,
+    Manifest,
+    RenameFieldTransform,
+    manifest_json_schema,
+)
 
 ACMEPAY_MANIFEST = (
     Path(__file__).resolve().parents[2]
@@ -372,3 +377,119 @@ def test_payload_shape_change_allowed_on_response_body() -> None:
     manifest = Manifest.model_validate(_with_change(change))
 
     assert manifest.changes[-1].target.type == "operation"
+
+
+# --- S9 payload and behavioral transforms ------------------------------------------
+
+_NEW_TRANSFORMS: list[dict[str, Any]] = [
+    {
+        "change_default": {
+            "pointer": "limit",
+            "from": 10,
+            "to": 100,
+            "preserve": "explicit_old_value",
+        }
+    },
+    {"change_enum": {"pointer": "/status", "mapping": {"pending": "processing"}}},
+    {"remove_field": {"pointer": "/legacy", "replacement_note": "use `modern`"}},
+    {
+        "move_field": {
+            "from": {"location": "request.body", "pointer": "/limit"},
+            "to": {"location": "request.query", "pointer": "limit"},
+        }
+    },
+    {"change_type": {"pointer": "/amount", "from": "integer", "to": "string", "convert": "str"}},
+    {"add_optional_header": {"name": "Idempotency-Key", "value_hint": "a uuid"}},
+]
+_ERROR_CONTRACT: dict[str, Any] = {
+    "error_contract_change": {
+        "status": 402,
+        "added_codes": ["card_velocity_exceeded"],
+        "related": ["card_declined"],
+    }
+}
+
+
+def _with_transform(
+    transform: dict[str, Any], location: str = "request.body", pointer: str = "/source"
+) -> dict[str, Any]:
+    data = _valid()
+    change = _change(data)
+    change["target"]["location"] = location
+    change["target"]["pointer"] = pointer
+    change["migration"]["transforms"] = [transform]
+    return data
+
+
+@pytest.mark.parametrize("transform", _NEW_TRANSFORMS, ids=lambda t: next(iter(t)))
+def test_new_transforms_parse_from_yaml(transform: dict[str, Any]) -> None:
+    text = yaml.safe_dump(_with_transform(transform))
+
+    manifest = Manifest.model_validate(yaml.safe_load(text))
+
+    assert next(iter(manifest.changes[0].migration.transforms[0].model_fields_set)) in transform
+
+
+def test_error_contract_change_parses_from_yaml() -> None:
+    text = yaml.safe_dump(_with_transform(_ERROR_CONTRACT, location="response.body"))
+
+    manifest = Manifest.model_validate(yaml.safe_load(text))
+
+    assert manifest.changes[0].migration.transforms[0].model_fields_set == {"error_contract_change"}
+
+
+def test_change_default_values_keep_their_json_type() -> None:
+    def parsed(value: object) -> object:
+        transform = {"change_default": {"pointer": "limit", "from": value, "to": 100}}
+        manifest = Manifest.model_validate(_with_transform(transform))
+        t = manifest.changes[0].migration.transforms[0]
+        assert isinstance(t, ChangeDefaultTransform)
+        return t.change_default.from_
+
+    assert type(parsed(10)) is int
+    assert parsed("10") == "10"
+    assert parsed(True) is True
+
+
+@pytest.mark.parametrize(
+    "transform",
+    [
+        {"change_enum": {"pointer": "/status", "mapping": {}}},
+        {"change_enum": {"pointer": "/status", "mapping": {"a": "a"}}},
+        {
+            "move_field": {
+                "from": {"location": "request.body", "pointer": "/x"},
+                "to": {"location": "request.body", "pointer": "/x"},
+            }
+        },
+        {"change_type": {"pointer": "/amount", "from": "integer", "to": "integer"}},
+        {"error_contract_change": {"status": 402}},
+        {"error_contract_change": {"status": 99, "added_codes": ["x"]}},
+    ],
+    ids=["empty-enum", "identity-enum", "same-move", "same-type", "no-codes", "bad-status"],
+)
+def test_transform_field_rules(transform: dict[str, Any]) -> None:
+    location = "response.body" if "error_contract_change" in transform else "request.body"
+
+    with pytest.raises(ValidationError):
+        Manifest.model_validate(_with_transform(transform, location=location))
+
+
+def test_new_request_transforms_reject_response_targets() -> None:
+    with pytest.raises(ValidationError, match="request"):
+        Manifest.model_validate(_with_transform(_NEW_TRANSFORMS[0], location="response.body"))
+
+
+def test_error_contract_change_needs_a_response_target() -> None:
+    with pytest.raises(ValidationError, match="response"):
+        Manifest.model_validate(_with_transform(_ERROR_CONTRACT, location="request.body"))
+
+    Manifest.model_validate(_with_transform(_ERROR_CONTRACT, location="response.body"))
+
+
+def test_webhook_targets_still_take_only_payload_shape_change_and_manual() -> None:
+    change = copy.deepcopy(_WEBHOOK_CHANGE)
+    change["migration"]["transforms"] = [{"remove_field": {"pointer": "/data/object/source"}}]
+
+    with pytest.raises(ValidationError, match="webhook targets take only payload_shape_change"):
+        Manifest.model_validate(_with_change(change))

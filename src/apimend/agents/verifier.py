@@ -22,17 +22,22 @@ from apimend.agents.repo_tools import READ_TOOLS, repo_data, sanitize
 from apimend.errors import AgentError, ToolError
 from apimend.log import get_logger
 from apimend.models import (
+    AddOptionalHeaderSpec,
     AddRequiredFieldSpec,
     BumpVersionSpec,
+    ChangeDefaultSpec,
+    ChangeEnumSpec,
     ChangeEvent,
     CheckName,
     CheckResult,
     ContractViolation,
     CriticObjection,
     MigrationPlan,
+    MoveFieldSpec,
     OperationRef,
     Patch,
     PayloadShapeChangeSpec,
+    RemoveFieldSpec,
     RenameFieldSpec,
     ReplaceOperationSpec,
     RunState,
@@ -43,9 +48,11 @@ from apimend.tools.checks import TEST_TIMEOUT, run_lint, run_typecheck
 from apimend.tools.contract_check import (
     RecordedRequest,
     find_missing_fields,
+    find_missing_header,
     find_stale_fields,
     find_stale_header,
     find_stale_operations,
+    find_stale_values,
     record_test_run,
     site_reached,
     validate_requests,
@@ -129,9 +136,10 @@ def transform_violations(
     to_spec: Mapping[str, Any],
     from_spec: Mapping[str, Any] | None,
 ) -> list[ContractViolation]:
-    """What the spec alone can't catch, per transform of every edited plan: a renamed
-    field still sent, a required field missing, the replaced operation still called,
-    the old version header still sent."""
+    """What the spec alone can't catch, per transform of every edited plan: a renamed,
+    removed or moved field still sent; a required field, pinned default or moved field
+    missing; an old enum value still sent; an added optional header missing; the
+    replaced operation still called; the old version header still sent."""
     found: list[ContractViolation] = []
     for plan in plans:
         operation = plan.operation
@@ -150,13 +158,52 @@ def transform_violations(
                     pointer=t.from_pointer,
                     replacement=t.to_pointer,
                 )
-            elif isinstance(t, AddRequiredFieldSpec):
+            elif isinstance(t, (AddRequiredFieldSpec, ChangeDefaultSpec)):
                 found += find_missing_fields(
                     recordings,
                     to_spec,
                     operation=operation,
                     location=location,
                     pointer=t.pointer,
+                )
+            elif isinstance(t, ChangeEnumSpec):
+                found += find_stale_values(
+                    recordings,
+                    to_spec,
+                    operation=operation,
+                    location=location,
+                    pointer=t.pointer,
+                    mapping=t.mapping,
+                )
+            elif isinstance(t, RemoveFieldSpec):
+                found += find_stale_fields(
+                    recordings,
+                    to_spec,
+                    operation=operation,
+                    location=location,
+                    pointer=t.pointer,
+                    replacement=None,
+                )
+            elif isinstance(t, MoveFieldSpec):
+                found += find_stale_fields(
+                    recordings,
+                    to_spec,
+                    operation=operation,
+                    location=t.from_location,
+                    pointer=t.from_pointer,
+                    replacement=t.to_pointer,
+                )
+                if t.to_location in ("request.body", "request.query"):
+                    found += find_missing_fields(
+                        recordings,
+                        to_spec,
+                        operation=operation,
+                        location=t.to_location,
+                        pointer=t.to_pointer,
+                    )
+            elif isinstance(t, AddOptionalHeaderSpec):
+                found += find_missing_header(
+                    recordings, to_spec, operation=operation, header=t.name
                 )
             elif isinstance(t, ReplaceOperationSpec) and from_spec is not None:
                 found += find_stale_operations(

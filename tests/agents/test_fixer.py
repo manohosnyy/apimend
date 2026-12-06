@@ -25,10 +25,15 @@ from apimend.config import Conventions
 from apimend.models import (
     AddRequiredFieldSpec,
     CallSite,
+    ChangeDefaultSpec,
+    ChangeEnumSpec,
+    ChangeTypeSpec,
     LearnedRule,
     MigrationPlan,
+    MoveFieldSpec,
     OperationRef,
     Patch,
+    RemoveFieldSpec,
     RenameFieldSpec,
     RepairFeedback,
     ReplaceOperationSpec,
@@ -155,6 +160,101 @@ def test_static_fixer_marks_add_required_field_sites_unresolved(tmp_path: Path) 
     [outcome] = patch.outcomes
     assert outcome.status == "unresolved"
     assert "LLM" in outcome.detail
+
+
+def _static_fix(tmp_path: Path, source: str, transform: TransformSpec, **update: object) -> Patch:
+    (tmp_path / "app.py").write_text(source, "utf-8")
+    asyncio.run(run_git(["init", "-q"], cwd=tmp_path))
+    asyncio.run(_commit_all(tmp_path))
+    site = CallSite(
+        file="app.py",
+        line=2,
+        column=1,
+        client="requests",
+        operation=OperationRef(method="GET", path="/v1/items"),
+    )
+    plan = _plan_for(site, transform, **update)
+    return asyncio.run(StaticFixer().fix([plan], RunState(repo=tmp_path, workspace=tmp_path)))
+
+
+def test_static_fixer_applies_change_default(tmp_path: Path) -> None:
+    patch = _static_fix(
+        tmp_path,
+        'import requests\nrequests.get("u", params={"a": 1})\n',
+        ChangeDefaultSpec(pointer="/limit", from_value=10, to_value=20),
+        location="request.query",
+    )
+
+    [outcome] = patch.outcomes
+    assert outcome.status == "applied"
+    assert '"limit": 10' in (tmp_path / "app.py").read_text("utf-8")
+
+
+@pytest.mark.parametrize(
+    ("transform", "location", "source", "expected"),
+    [
+        (
+            ChangeEnumSpec(pointer="/mode", mapping={"old": "new"}),
+            "request.body",
+            'import requests\nrequests.post("u", json={"mode": "old"})\n',
+            '"mode": "new"',
+        ),
+        (
+            RemoveFieldSpec(pointer="/legacy"),
+            "request.body",
+            'import requests\nrequests.post("u", json={"legacy": 1, "keep": 2})\n',
+            '"keep": 2',
+        ),
+        (
+            MoveFieldSpec(
+                from_location="request.query",
+                from_pointer="/q",
+                to_location="request.body",
+                to_pointer="/q",
+            ),
+            "request.query",
+            'import requests\nrequests.post("u", params={"q": 1}, json={"a": 2})\n',
+            '"q": 1',
+        ),
+    ],
+)
+def test_static_fixer_applies_enum_remove_and_move(
+    tmp_path: Path, transform: TransformSpec, location: str, source: str, expected: str
+) -> None:
+    patch = _static_fix(tmp_path, source, transform, location=location)
+
+    [outcome] = patch.outcomes
+    assert outcome.status == "applied", outcome.detail
+    text = (tmp_path / "app.py").read_text("utf-8")
+    assert expected in text
+    assert text != source
+    if isinstance(transform, RemoveFieldSpec):
+        assert "legacy" not in text
+
+
+def test_static_fixer_webhook_location_is_unresolved_for_value_codemods(tmp_path: Path) -> None:
+    patch = _static_fix(
+        tmp_path,
+        'import requests\nrequests.get("u")\n',
+        RemoveFieldSpec(pointer="/legacy"),
+        location="payload",
+    )
+
+    [outcome] = patch.outcomes
+    assert outcome.status == "unresolved"
+    assert "payload" in outcome.detail
+
+
+def test_static_fixer_change_type_still_needs_an_llm(tmp_path: Path) -> None:
+    patch = _static_fix(
+        tmp_path,
+        'import requests\nrequests.get("u")\n',
+        ChangeTypeSpec(pointer="/n", from_type="string", to_type="integer"),
+    )
+
+    [outcome] = patch.outcomes
+    assert outcome.status == "unresolved"
+    assert "needs an LLM edit" in outcome.detail
 
 
 def test_static_fixer_applies_replace_operation(sample_git_repo: Path) -> None:

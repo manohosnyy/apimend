@@ -37,7 +37,7 @@ Webhook handler sites (S7) are found by static analysis only: webhook events nev
 
 Each case in `fix_cases/*.yaml` names a consumer repo, a manifest, both specs (`spec` is the `from_version` one, `to_spec` the new one), an optional `python` for the repo's tests (default: the sample repo's `.venv`) and the outcome each change should get: `verified` or `issue`. The runner fixes each case on a temporary git copy of its repo with every LLM role on the model (Analyst, Planner, Fixer, Critic, plus the repair loop), routes the result with autonomy `pr`, and scores it:
 
-- **verified**: routed to a (draft) PR, every check passed, and the Critic accepted.
+- **verified**: routed to a (draft) PR, every check passed, and the Critic accepted (a plain `pr` is a deterministic fix, which runs no Critic).
 - **issue**: routed to an issue.
 - **bad PR**: any change routed to a PR whose verification did not pass. This must stay 0.
 
@@ -50,6 +50,15 @@ Target: **≥ 80% of the expected fixes verified, no bad PRs**, and every expect
 | `charge-lookup` | `charges-retrieve-moved` | The URL is built by a helper in another module, which the Fixer may not edit. Only the LLM Analyst finds the site |
 | `charge-lookup-async` | `charges-retrieve-moved` | `httpx.AsyncClient(base_url=...)` with a relative f-string path. Only the LLM Analyst finds the site |
 | `charge-export` | `list-charges-paginated` | `limit=100` is over the new cap of 50; the fix pages with `starting_after`. The URL uses a module constant, so only the LLM Analyst finds the site |
+| `ledger-default-limit` | `ledger-default-limit` | `change_default` codemod: the call sends no `limit`, so the fix pins `params={"limit": 10}` |
+| `ledger-refund-reason` | `ledger-refund-reason` | `change_enum` codemod on an inline `json=` literal |
+| `ledger-statement-descriptor` | `ledger-statement-descriptor` | `remove_field` codemod on an inline `json=` literal |
+| `ledger-customer-moved` | `ledger-customer-moved` | `move_field` codemod: query `customer` moves into the inline `json=` body |
+| `ledger-refund-amount-string` | `ledger-refund-amount-string` | `change_type` through the LLM Fixer: `str(amount)`; the test accepts either shape |
+| `ledger-idempotency-key` | `ledger-idempotency-key` | `add_optional_header` through the LLM Fixer: a `uuid4` per logical request |
+| `ledger-card-velocity` | `ledger-card-velocity` | `error_contract_change` through the LLM Fixer: handle a 402 `card_velocity_exceeded` like `card_declined`, without an immediate retry |
+
+The seven `ledger-*` cases (S9) share one repo, `repos/charge-ledger`, and one `from` spec (`specs/acmepay-ledger-from.json`); each has its own manifest with a single change (`manifests/acmepay-ledger-<case>.yaml`) and its own `to_spec` (`specs/acmepay-ledger-to-<case>.json`) holding only that change, so the call sites of the other six don't fail the contract. `specs/acmepay-ledger-to.json` is the union of all of them. The default, header and error cases can't make an unfixed request violate the spec, so they set `contract_fails_unfixed: false` and `uv run pytest tests/evals` checks that their contract passes instead. What proves each fix: for `ledger-default-limit` and `ledger-idempotency-key`, the Verifier's transform check (`find_missing_fields`, `find_missing_header`), which `tests/evals` shows fails on the unfixed repo; for `ledger-card-velocity`, only the Critic, because the repo's tests must also pass on the old shape, where the unfixed code and the old shape are the same code, so no repo test can reject it. Treat that case as Critic-only evidence: report the `ledger-*` score as verified cases with deterministic evidence plus Critic-only ones (for example 7/7 verified, of which 6 with behavioral or contract evidence and 1 Critic-only), never as seven equal results. A hidden behavior test the scorer runs after the fix is a planned follow-up.
 
 ```bash
 uv run python -m evals.run --suite fix --model groq:openai/gpt-oss-120b --out evals/RESULTS.md

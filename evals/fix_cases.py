@@ -26,6 +26,10 @@ class FixCase(BaseModel):
     spec: Path
     to_spec: Path
     python: Path = SAMPLE_PYTHON  # interpreter for the repo's tests
+    # False when the change can't make an unfixed request violate the new spec (a changed
+    # default, an optional header, a new error code). The Verifier's transform check catches
+    # the first two; the error case has none, so the Critic alone judges it
+    contract_fails_unfixed: bool = True
     # change id -> `verified` (a verified, Critic-accepted PR) or `issue`
     expect: dict[str, Expected] = Field(default_factory=dict[str, Expected])
 

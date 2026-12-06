@@ -9,6 +9,7 @@ It returns `Delivery` models only: opening them is the orchestrator's job.
 
 from __future__ import annotations
 
+import json
 import re
 from collections.abc import Sequence
 from typing import Literal
@@ -18,14 +19,18 @@ from pydantic import BaseModel, ConfigDict, Field
 from apimend.agents.base import ModelSpec, RunBudget, load_prompt, make_agent, run_structured
 from apimend.agents.repo_tools import repo_data
 from apimend.models import (
+    ChangeDefaultSpec,
     ChangeEvent,
     ChangeRequest,
+    ChangeTypeSpec,
     Decision,
     Delivery,
     DigestEntry,
     DigestState,
+    ErrorContractChangeSpec,
     Outcome,
     PRMeta,
+    RemoveFieldSpec,
     ReviewComment,
     RevisionResult,
     RunState,
@@ -228,6 +233,48 @@ def _notes_section(state: RunState) -> list[str]:
     return ["## Notes", "", *(f"- {_cell(n)}" for n in state.notes), ""]
 
 
+def _scalar(value: object) -> str:
+    return _code(json.dumps(value) if not isinstance(value, str) else value)
+
+
+def _transform_notes(event: ChangeEvent) -> list[str]:
+    """Reviewer notes for transforms whose effect a diff alone does not explain."""
+    notes: list[str] = []
+    for spec in event.transforms:
+        if isinstance(spec, ChangeDefaultSpec):
+            old, new = _scalar(spec.from_value), _scalar(spec.to_value)
+            notes.append(
+                f"**New default:** `{_code(spec.pointer)}` changes from `{old}` to `{new}`; "
+                f"this PR sends `{old}` explicitly so behavior stays the same. "
+                "Drop it to adopt the new default."
+            )
+        elif isinstance(spec, RemoveFieldSpec):
+            if spec.replacement_note:
+                notes.append(
+                    f"**Removed:** `{_code(spec.pointer)}`: {_cell(spec.replacement_note)}"
+                )
+        elif isinstance(spec, ChangeTypeSpec):
+            note = (
+                f"**Type change:** `{_code(spec.pointer)}` "
+                f"{_cell(spec.from_type)} → {_cell(spec.to_type)}"
+            )
+            if spec.convert:
+                note += f" ({_cell(spec.convert)})"
+            notes.append(note)
+        elif isinstance(spec, ErrorContractChangeSpec):
+            parts = [
+                f"{label} {_cell(', '.join(codes))}"
+                for label, codes in (
+                    ("added", spec.added_codes),
+                    ("removed", spec.removed_codes),
+                    ("related", spec.related),
+                )
+                if codes
+            ]
+            notes.append(f"**Errors:** HTTP {spec.status}: " + "; ".join(parts))
+    return notes
+
+
 def _change_section(state: RunState, event: ChangeEvent, decision: Decision) -> list[str]:
     impact = next((r for r in state.impacts if r.change_id == event.change_id), None)
     outcomes: dict[tuple[str, int, int], SiteOutcome] = {}
@@ -245,6 +292,12 @@ def _change_section(state: RunState, event: ChangeEvent, decision: Decision) -> 
     lines += [f"**Edited by:** {edited_by(list(outcomes.values()))}", ""]
     if event.guidance:
         lines += [f"> {_cell(event.guidance.strip())}", ""]
+    notes = _transform_notes(event)
+    if notes:
+        lines += [
+            *(f"{note}  " if i < len(notes) - 1 else note for i, note in enumerate(notes)),
+            "",
+        ]
     links = [url for url in event.evidence if _is_http(url)]
     if links:
         lines += ["**Evidence**", "", *(f"- {_text(url)}" for url in links), ""]

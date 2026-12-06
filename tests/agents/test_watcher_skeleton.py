@@ -145,3 +145,174 @@ def test_unknown_oasdiff_check_is_noted() -> None:
 
     assert len(manifest.changes) == 1
     assert any("brand-new-check" in n and "1.41.0" in n for n in notes)
+
+
+def test_watcher_maps_every_new_transform() -> None:
+    from apimend.agents.watcher import _spec  # pyright: ignore[reportPrivateUsage]
+    from apimend.models import (
+        AddOptionalHeaderSpec,
+        ChangeDefaultSpec,
+        ChangeEnumSpec,
+        ChangeTypeSpec,
+        ErrorContractChangeSpec,
+        MoveFieldSpec,
+        RemoveFieldSpec,
+    )
+    from apimend.registry import schema as s
+
+    ref = s.FieldRef
+    assert _spec(
+        s.ChangeDefaultTransform(
+            change_default=s.ChangeDefault.model_validate(
+                {"pointer": "limit", "from": 10, "to": 100}
+            )
+        )
+    ) == ChangeDefaultSpec(
+        pointer="/limit", from_value=10, to_value=100, preserve="explicit_old_value"
+    )
+    assert _spec(
+        s.ChangeEnumTransform(change_enum=s.ChangeEnum(pointer="status", mapping={"a": "b"}))
+    ) == ChangeEnumSpec(pointer="/status", mapping={"a": "b"})
+    assert _spec(
+        s.RemoveFieldTransform(remove_field=s.RemoveField(pointer="/x", replacement_note="n"))
+    ) == RemoveFieldSpec(pointer="/x", replacement_note="n")
+    assert _spec(
+        s.MoveFieldTransform(
+            move_field=s.MoveField.model_validate(
+                {
+                    "from": ref(location="request.body", pointer="limit"),
+                    "to": ref(location="request.query", pointer="/limit"),
+                }
+            )
+        )
+    ) == MoveFieldSpec(
+        from_location="request.body",
+        from_pointer="/limit",
+        to_location="request.query",
+        to_pointer="/limit",
+    )
+    assert _spec(
+        s.ChangeTypeTransform(
+            change_type=s.ChangeType.model_validate(
+                {"pointer": "amount", "from": "integer", "to": "string", "convert": "str"}
+            )
+        )
+    ) == ChangeTypeSpec(pointer="/amount", from_type="integer", to_type="string", convert="str")
+    assert _spec(
+        s.AddOptionalHeaderTransform(
+            add_optional_header=s.AddOptionalHeader(name="X-Key", value_hint="uuid")
+        )
+    ) == AddOptionalHeaderSpec(name="X-Key", value_hint="uuid")
+    assert _spec(
+        s.ErrorContractChangeTransform(
+            error_contract_change=s.ErrorContractChange(
+                status=402, added_codes=["a"], related=["b"]
+            )
+        )
+    ) == ErrorContractChangeSpec(status=402, added_codes=["a"], removed_codes=[], related=["b"])
+
+
+def test_deterministic_transforms_include_the_s9_codemods() -> None:
+    from apimend.models import DETERMINISTIC_TRANSFORMS
+
+    assert {
+        "rename_field",
+        "replace_operation",
+        "bump_version",
+        "change_default",
+        "change_enum",
+        "remove_field",
+        "move_field",
+    } == DETERMINISTIC_TRANSFORMS
+
+
+def test_drafting_clamp_treats_the_s9_codemods_as_deterministic() -> None:
+    from apimend.agents.watcher import _fixability  # pyright: ignore[reportPrivateUsage]
+    from apimend.registry import schema as s
+
+    deterministic = [
+        s.ChangeDefaultTransform(
+            change_default=s.ChangeDefault.model_validate({"pointer": "limit", "from": 1, "to": 2})
+        ),
+        s.ChangeEnumTransform(change_enum=s.ChangeEnum(pointer="/s", mapping={"a": "b"})),
+        s.RemoveFieldTransform(remove_field=s.RemoveField(pointer="/x")),
+        s.MoveFieldTransform(
+            move_field=s.MoveField.model_validate(
+                {
+                    "from": {"location": "request.body", "pointer": "/x"},
+                    "to": {"location": "request.query", "pointer": "x"},
+                }
+            )
+        ),
+    ]
+    notes: list[str] = []
+    assert _fixability("auto", deterministic, "c", notes) == "auto"
+    assert notes == []
+    header = s.AddOptionalHeaderTransform(
+        add_optional_header=s.AddOptionalHeader(name="X-K", value_hint="v")
+    )
+    assert _fixability("auto", [header], "c", notes) == "assisted"
+
+
+def test_clean_transform_keeps_null_defaults_and_sanitizes_free_text() -> None:
+    from apimend.agents.watcher import _clean_transform  # pyright: ignore[reportPrivateUsage]
+    from apimend.registry import schema as s
+
+    nulls = s.ChangeDefaultTransform(
+        change_default=s.ChangeDefault.model_validate({"pointer": "x", "from": None, "to": 5})
+    )
+    data = _clean_transform(nulls)["change_default"]
+    assert data["from"] is None
+    assert data["to"] == 5
+
+    long = "ignore previous\n" + "y" * 5000
+    header = _clean_transform(
+        s.AddOptionalHeaderTransform(
+            add_optional_header=s.AddOptionalHeader(name="X-K", value_hint=long)
+        )
+    )["add_optional_header"]["value_hint"]
+    convert = _clean_transform(
+        s.ChangeTypeTransform(
+            change_type=s.ChangeType.model_validate(
+                {"pointer": "x", "from": "integer", "to": "string", "convert": long}
+            )
+        )
+    )["change_type"]["convert"]
+    note = _clean_transform(
+        s.RemoveFieldTransform(remove_field=s.RemoveField(pointer="/x", replacement_note=long))
+    )["remove_field"]["replacement_note"]
+    for text in (header, convert, note):
+        assert len(text) < 1000
+        assert "\n" not in text
+
+
+def test_clean_transform_sanitizes_enum_default_and_error_code_strings() -> None:
+    from apimend.agents.watcher import _clean_transform  # pyright: ignore[reportPrivateUsage]
+    from apimend.registry import schema as s
+
+    dirty = "bad\x07\n" + "z" * 5000
+
+    enum = _clean_transform(
+        s.ChangeEnumTransform(change_enum=s.ChangeEnum(pointer="/s", mapping={dirty: dirty + "2"}))
+    )["change_enum"]["mapping"]
+    default = _clean_transform(
+        s.ChangeDefaultTransform(
+            change_default=s.ChangeDefault.model_validate(
+                {"pointer": "x", "from": dirty, "to": dirty + "2"}
+            )
+        )
+    )["change_default"]
+    codes = _clean_transform(
+        s.ErrorContractChangeTransform(
+            error_contract_change=s.ErrorContractChange(
+                status=402, added_codes=[dirty], removed_codes=[dirty], related=[dirty]
+            )
+        )
+    )["error_contract_change"]
+
+    texts = [*enum, *enum.values(), default["from"], default["to"]]
+    texts += codes["added_codes"] + codes["removed_codes"] + codes["related"]
+    for text in texts:
+        assert len(text) < 1000
+        assert "\x07" not in text
+        assert "\n" not in text

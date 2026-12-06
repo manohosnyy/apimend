@@ -100,21 +100,22 @@ def score_fix_case(
     case: FixCase, decisions: Sequence[Decision], verification: VerificationReport | None
 ) -> FixScore:
     """`verified`: routed to a PR with every check and the Critic passed. `issue`: routed
-    to an issue. A bad PR is any change routed to a PR whose verification did not pass."""
+    to an issue. A bad PR is any change routed to a PR whose verification did not pass.
+
+    A change routed to a plain `pr` involved no LLM edit (policy routes LLM work to a
+    draft PR), so no Critic ran: its checks passing is enough."""
     actions = {d.change_id: d.action for d in decisions}
     critic = verification.check("critic") if verification is not None else None
-    good = (
-        verification is not None
-        and verification.passed
-        and critic is not None
-        and critic.status == "passed"
-    )
+    passed = verification is not None and verification.passed
+    critic_passed = critic is not None and critic.status == "passed"
     wanted = [c for c, e in case.expect.items() if e == "verified"]
     issues = [c for c, e in case.expect.items() if e == "issue"]
-    passed = verification is not None and verification.passed
     return FixScore(
         expected_verified=len(wanted),
-        verified=sum(actions.get(c) in _PR and good for c in wanted),
+        verified=sum(
+            passed and (actions.get(c) == "pr" or (actions.get(c) in _PR and critic_passed))
+            for c in wanted
+        ),
         expected_issue=len(issues),
         issues=sum(actions.get(c) == "issue" for c in issues),
         bad_prs=sum(a in _PR for a in actions.values()) if not passed else 0,

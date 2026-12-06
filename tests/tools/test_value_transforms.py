@@ -1,4 +1,5 @@
-"""Before/after tests for `change_default`, `change_enum` and `remove_field` (spec §6)."""
+"""Before/after tests for `change_default`, `change_enum`, `remove_field` and
+`move_field` (spec §6)."""
 
 from __future__ import annotations
 
@@ -15,9 +16,11 @@ from apimend.tools.transforms import SiteEdit
 from apimend.tools.value_transforms import (
     apply_change_default,
     apply_change_enum,
+    apply_move_field,
     apply_remove_field,
     change_default_in_source,
     change_enum_in_source,
+    move_field_in_source,
     python_literal,
     remove_field_in_source,
 )
@@ -401,6 +404,348 @@ def test_remove_field_leaves_later_stores_unresolved() -> None:
         """
     out, edit = _remove(deleted, (3, 1))
     assert (out, edit.status) == (dedent(deleted), "unresolved")
+
+
+# move_field -------------------------------------------------------------------------
+
+
+def _move(
+    source: str,
+    site: tuple[int, int] = (1, 1),
+    *,
+    from_location: Location = "request.query",
+    from_pointer: str = "/customer",
+    to_location: Location = "request.body",
+    to_pointer: str = "/customer",
+) -> tuple[str, SiteEdit]:
+    out, [edit] = move_field_in_source(
+        dedent(source),
+        sites=[site],
+        from_location=from_location,
+        from_pointer=from_pointer,
+        to_location=to_location,
+        to_pointer=to_pointer,
+    )
+    return out, edit
+
+
+def test_move_field_query_to_body() -> None:
+    out, edit = _move('requests.post(URL, params={"customer": c}, json={"amount": 1})\n')
+
+    assert out == 'requests.post(URL, params={}, json={"amount": 1, "customer": c})\n'
+    assert edit.status == "applied"
+
+    # The destination comes first in the call; the value keeps its quote style.
+    out, edit = _move("requests.post(URL, json={'amount': 1}, params={'customer': c, 'x': 2})\n")
+    assert out == "requests.post(URL, json={'amount': 1, 'customer': c}, params={'x': 2})\n"
+
+    # dict() calls on either side.
+    out, edit = _move("requests.post(URL, params=dict(customer=c), json=dict(amount=1))\n")
+    assert out == "requests.post(URL, params=dict(), json=dict(amount=1, customer=c))\n"
+    out, edit = _move('requests.post(URL, params=dict(customer=c), json={"amount": 1})\n')
+    assert out == 'requests.post(URL, params=dict(), json={"amount": 1, "customer": c})\n'
+
+    # Body to query, under a new name.
+    out, edit = _move(
+        'requests.get(URL, params={"limit": 1}, json={"cust": c})\n',
+        from_location="request.body",
+        from_pointer="/cust",
+        to_location="request.query",
+        to_pointer="/customer",
+    )
+    assert out == 'requests.get(URL, params={"limit": 1, "customer": c}, json={})\n'
+    assert edit.status == "applied"
+
+
+def test_move_field_creates_the_destination() -> None:
+    out, edit = _move('requests.post(URL, params={"customer": c})\n')
+
+    assert out == 'requests.post(URL, params={}, json={"customer": c})\n'
+    assert edit.status == "applied"
+
+    # A form body stays a form body.
+    out, edit = _move('requests.post(URL, params={"customer": c}, data={"a": 1})\n')
+    assert out == 'requests.post(URL, params={}, data={"a": 1, "customer": c})\n'
+
+    out, edit = _move(
+        'requests.post(URL, json={"customer": c})\n',
+        from_location="request.body",
+        to_location="request.query",
+    )
+    assert out == 'requests.post(URL, json={}, params={"customer": c})\n'
+    assert edit.status == "applied"
+
+
+@pytest.mark.parametrize(
+    ("source", "to_location"),
+    [
+        # The destination may already arrive another way.
+        ('requests.post(URL, params={"customer": c}, **options)\n', "request.body"),
+        ('requests.post(URL, body, params={"customer": c})\n', "request.body"),
+        ('session.request("POST", URL, body, params={"customer": c})\n', "request.body"),
+        ('requests.post(URL, *args, params={"customer": c})\n', "request.body"),
+        ('requests.post(URL + "?customer=d", json={"customer": c})\n', "request.query"),
+        ('requests.post(f"{BASE}/x?a=1", json={"customer": c})\n', "request.query"),
+        ('requests.post(url="/x?a=1", json={"customer": c}, params={})\n', "request.query"),
+        # The body may be sent by files= / content=, which win over json=.
+        ('requests.post(URL, params={"customer": c}, files=f)\n', "request.body"),
+        ('httpx.post(URL, params={"customer": c}, content=raw)\n', "request.body"),
+        # Two bodies: which one is sent is not ours to guess.
+        ('requests.post(URL, params={"customer": c}, json={}, data={})\n', "request.body"),
+    ],
+)
+def test_move_field_leaves_another_way_in_unresolved(source: str, to_location: Location) -> None:
+    from_location: Location = "request.body" if to_location == "request.query" else "request.query"
+    out, edit = _move(source, from_location=from_location, to_location=to_location)
+
+    assert (out, edit.status) == (source, "unresolved")
+
+
+def test_move_field_into_a_nested_body_key() -> None:
+    out, edit = _move(
+        'requests.post(URL, params={"customer": c}, json={"billing": {"name": n}})\n',
+        to_pointer="/billing/customer",
+    )
+    assert out == 'requests.post(URL, params={}, json={"billing": {"name": n, "customer": c}})\n'
+    assert edit.status == "applied"
+
+    # Within one body, into a nested key and back out.
+    out, edit = _move(
+        'requests.post(URL, json={"customer": c, "billing": dict(name=n)})\n',
+        from_location="request.body",
+        to_pointer="/billing/customer",
+    )
+    assert out == 'requests.post(URL, json={"billing": dict(name=n, customer=c)})\n'
+    out, edit = _move(
+        'requests.post(URL, json={"billing": {"customer": c}, "amount": 1})\n',
+        from_location="request.body",
+        from_pointer="/billing/customer",
+    )
+    assert out == 'requests.post(URL, json={"billing": {}, "amount": 1, "customer": c})\n'
+    assert edit.status == "applied"
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        # The parent must already be there, inline.
+        'requests.post(URL, params={"customer": c}, json={"amount": 1})\n',
+        'requests.post(URL, params={"customer": c})\n',
+        'requests.post(URL, params={"customer": c}, json={"billing": billing})\n',
+        'requests.post(URL, params={"customer": c}, json={"billing": None})\n',
+    ],
+)
+def test_move_field_into_a_missing_parent_is_unresolved(source: str) -> None:
+    out, edit = _move(source, to_pointer="/billing/customer")
+
+    assert (out, edit.status) == (source, "unresolved")
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        'requests.post(URL, params={**base, "customer": c})\n',
+        'requests.post(URL, params={"customer": c, **base})\n',
+        'requests.post(URL, params={"customer": c, key: 1})\n',
+        "requests.post(URL, params=dict(base, customer=c))\n",
+        "requests.post(URL, params=dict(customer=c, **base))\n",
+        'requests.post(URL, params={"customer": c}, json={**base})\n',
+        'requests.post(URL, params={"customer": c}, json=dict(**base))\n',
+        'requests.post(URL, params={"customer": c}, json={"billing": {}, **base})\n',
+        "requests.post(URL, params={**base})\n",
+    ],
+)
+def test_move_field_leaves_spread_unresolved(source: str) -> None:
+    out, edit = _move(source)
+
+    assert (out, edit.status) == (source, "unresolved")
+
+
+def test_move_field_leaves_a_spread_beside_a_parent_unresolved() -> None:
+    # `**base` may hold another "billing" that wins over the inline one.
+    source = 'requests.post(URL, params={"customer": c}, json={"billing": {}, **base})\n'
+    out, edit = _move(source, to_pointer="/billing/customer")
+    assert (out, edit.status) == (source, "unresolved")
+
+    nested = 'requests.post(URL, json={"billing": {"customer": c}, **base})\n'
+    out, edit = _move(nested, from_location="request.body", from_pointer="/billing/customer")
+    assert (out, edit.status) == (nested, "unresolved")
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        """\
+        params = {"customer": c}
+        requests.post(URL, params=params)
+        """,
+        """\
+        requests.post(URL, params=build_params())
+        """,
+        """\
+        requests.post(URL, params={"customer": c} if c else {})
+        """,
+    ],
+)
+def test_move_field_from_a_local_name_is_unresolved(source: str) -> None:
+    site = (2, 1) if dedent(source).startswith("params") else (1, 1)
+    out, edit = _move(source, site)
+
+    assert (out, edit.status) == (dedent(source), "unresolved")
+    assert "inline" in edit.detail
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        'requests.post(URL, params={"customer": c}, json={"customer": d})\n',
+        'requests.post(URL, params={"customer": c}, json=dict(customer=d))\n',
+        'requests.post(URL, params={"customer": c}, json=body)\n',
+        'requests.post(URL, params={"customer": c}, json=make_body())\n',
+        'requests.post(URL, params={"customer": c}, data="raw")\n',
+    ],
+)
+def test_move_field_destination_already_set_is_unresolved(source: str) -> None:
+    out, edit = _move(source)
+
+    assert (out, edit.status) == (source, "unresolved")
+
+
+def test_move_field_missing_source_is_not_present() -> None:
+    for source in (
+        'requests.post(URL, params={"limit": 1}, json={"customer": c})\n',
+        'requests.post(URL, json={"amount": 1})\n',
+        "requests.post(URL)\n",
+    ):
+        out, edit = _move(source)
+        assert (out, edit.status) == (source, "not_present"), source
+
+    # A missing source parent is not sent either.
+    source = 'requests.post(URL, json={"amount": 1})\n'
+    out, edit = _move(source, from_location="request.body", from_pointer="/billing/customer")
+    assert (out, edit.status) == (source, "not_present")
+
+    # ... unless the call could send it some other way.
+    for source in ("requests.post(URL, **options)\n", 'requests.post(URL + "?customer=c")\n'):
+        out, edit = _move(source)
+        assert (out, edit.status) == (source, "unresolved"), source
+
+
+def test_move_field_keeps_a_multiline_layout() -> None:
+    out, edit = _move(
+        """\
+        requests.post(
+            URL,
+            params={
+                "customer": c,  # who
+                "expand": e,
+            },
+            json={
+                "amount": 1,  # cents
+            },
+        )
+        """
+    )
+
+    assert edit.status == "applied"
+    assert out == dedent(
+        """\
+        requests.post(
+            URL,
+            params={
+                "expand": e,
+            },
+            json={
+                "amount": 1,  # cents
+                "customer": c,
+            },
+        )
+        """
+    )
+
+
+def test_move_field_nested_sites_keep_both_edits() -> None:
+    source = (
+        'requests.post(A, params={"customer": requests.post(B, params={"customer": c})'
+        '.json()["id"]})\n'
+    )
+    inner = source.index("requests.post(B") + 1
+    out, edits = move_field_in_source(
+        source,
+        sites=[(1, 1), (1, inner)],
+        from_location="request.query",
+        from_pointer="/customer",
+        to_location="request.body",
+        to_pointer="/customer",
+    )
+
+    assert [e.status for e in edits] == ["applied", "applied"]
+    assert out == (
+        'requests.post(A, params={}, json={"customer": requests.post(B, params={},'
+        ' json={"customer": c}).json()["id"]})\n'
+    )
+
+
+def test_move_field_header_location_raises() -> None:
+    pairs: list[tuple[Location, Location]] = [
+        ("request.header", "request.body"),
+        ("request.query", "request.header"),
+        ("request.path", "request.query"),
+        ("request.query", "response.body"),
+    ]
+    for from_location, to_location in pairs:
+        with pytest.raises(ToolError, match=r"not supported"):
+            move_field_in_source(
+                'requests.post(URL, params={"customer": c})\n',
+                sites=[(1, 1)],
+                from_location=from_location,
+                from_pointer="/customer",
+                to_location=to_location,
+                to_pointer="/customer",
+            )
+
+
+def test_move_field_into_itself_raises() -> None:
+    for to_pointer in ("/customer", "/customer/id"):
+        with pytest.raises(ToolError, match="into itself"):
+            move_field_in_source(
+                'requests.post(URL, json={"customer": c})\n',
+                sites=[(1, 1)],
+                from_location="request.body",
+                from_pointer="/customer",
+                to_location="request.body",
+                to_pointer=to_pointer,
+            )
+
+
+def test_apply_move_field_writes_only_on_change(tmp_path: Path) -> None:
+    path = tmp_path / "app.py"
+    path.write_text('requests.post(URL, params={"customer": c})\n', encoding="utf-8")
+
+    [edit] = apply_move_field(
+        tmp_path,
+        "app.py",
+        sites=[(1, 1)],
+        from_location="request.query",
+        from_pointer="/customer",
+        to_location="request.body",
+        to_pointer="/customer",
+    )
+    assert edit.status == "applied"
+    assert path.read_text() == 'requests.post(URL, params={}, json={"customer": c})\n'
+
+    os.utime(path, (1_000_000, 1_000_000))
+    [edit] = apply_move_field(
+        tmp_path,
+        "app.py",
+        sites=[(1, 1)],
+        from_location="request.query",
+        from_pointer="/customer",
+        to_location="request.body",
+        to_pointer="/customer",
+    )
+    assert edit.status == "not_present"
+    assert path.stat().st_mtime == 1_000_000
 
 
 # Shared -----------------------------------------------------------------------------

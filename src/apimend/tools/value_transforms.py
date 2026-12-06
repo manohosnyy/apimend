@@ -1,4 +1,5 @@
-"""`change_default`, `change_enum` and `remove_field` (manifest spec §6), with libcst.
+"""`change_default`, `change_enum`, `remove_field` and `move_field` (manifest spec §6),
+with libcst.
 
 Each rewrites the payload a `requests` / `httpx` call sends, at the call sites the
 Analyst found, on top of the walk `PayloadAnalysis` shares with `rename_field`: a dict
@@ -9,6 +10,8 @@ Anything the walk or the edit cannot prove is `unresolved` and left untouched.
 - `change_default` pins the old default by sending it explicitly (`"limit": 10`).
 - `change_enum` rewrites a string-literal enum value per `mapping`.
 - `remove_field` drops the key from the payload.
+- `move_field` moves a key between request locations (`params=` to `json=`, say), and
+  only between mappings written inline at the call: no local names, no helpers.
 """
 
 from __future__ import annotations
@@ -229,6 +232,32 @@ def _item_value(node: cst.BaseExpression, index: int) -> cst.BaseExpression:
     raise TypeError(f"{type(node).__name__} is not a mapping")
 
 
+def _at(node: cst.BaseExpression, path: Sequence[int]) -> cst.BaseExpression:
+    """The item value `path` leads to: each index picks a call's argument or a dict's
+    element, and the walk goes on in its value."""
+    for index in path:
+        node = _item_value(node, index)
+    return node
+
+
+def _updated(node: cst.CSTNode, path: Sequence[int], change: Rebuild) -> cst.CSTNode:
+    """`node` with `change` applied to the item value `path` leads to (see `_at`)."""
+    if not path:
+        return change(node)
+    index, rest = path[0], path[1:]
+    if isinstance(node, cst.Dict):
+        elements = list(node.elements)
+        elements[index] = elements[index].with_changes(
+            value=_updated(elements[index].value, rest, change)
+        )
+        return node.with_changes(elements=elements)
+    if isinstance(node, cst.Call):
+        args = list(node.args)
+        args[index] = args[index].with_changes(value=_updated(args[index].value, rest, change))
+        return node.with_changes(args=args)
+    raise TypeError(f"{type(node).__name__} is not a mapping")
+
+
 def _shows_query(node: cst.CSTNode) -> bool:
     """Whether a string literal in `node` visibly holds a `?` (a URL with a query)."""
     stack = [node]
@@ -242,6 +271,15 @@ def _shows_query(node: cst.CSTNode) -> bool:
             return True
         stack.extend(current.children)
     return False
+
+
+def _url_shows_query(call: cst.Call) -> bool:
+    """Whether the call's URL (a positional argument or `url=`) visibly holds a `?`."""
+    return any(
+        _shows_query(arg.value)
+        for arg in call.args
+        if arg.keyword is None or arg.keyword.value == "url"
+    )
 
 
 class _ValueAnalysis(PayloadAnalysis):
@@ -278,16 +316,18 @@ class _ValueAnalysis(PayloadAnalysis):
         edits.nodes[id(node)] = rebuild(node)
         self.rebuilds[id(node)] = rebuild
 
-    def _find(self, node: cst.BaseExpression) -> tuple[list[int], bool]:
-        """(indices of the items under the key in the mapping `node`, whether keys we
-        cannot see — **spread, computed keys, positional `dict()` args — exist)."""
+    def _find(self, node: cst.BaseExpression, key: str | None = None) -> tuple[list[int], bool]:
+        """(indices of the items under `key` (default: the pointer's) in the mapping
+        `node`, whether keys we cannot see — **spread, computed keys, positional
+        `dict()` args — exist)."""
+        key = self.key if key is None else key
         found: list[int] = []
         unknown = False
         if isinstance(node, cst.Dict):
             for index, element in enumerate(node.elements):
-                key = element.key if isinstance(element, cst.DictElement) else None
-                if isinstance(key, cst.SimpleString) and isinstance(key.evaluated_value, str):
-                    if key.evaluated_value == self.key:
+                name = element.key if isinstance(element, cst.DictElement) else None
+                if isinstance(name, cst.SimpleString) and isinstance(name.evaluated_value, str):
+                    if name.evaluated_value == key:
                         found.append(index)
                 else:
                     unknown = True
@@ -295,7 +335,7 @@ class _ValueAnalysis(PayloadAnalysis):
             for index, arg in enumerate(node.args):
                 if arg.keyword is None or arg.star:
                     unknown = True
-                elif arg.keyword.value == self.key:
+                elif arg.keyword.value == key:
                     found.append(index)
         else:
             raise SiteDecision("unresolved", "the payload is not a dict literal")
@@ -417,11 +457,7 @@ class _ChangeDefaultAnalysis(_ValueAnalysis):
             raise SiteDecision(
                 "unresolved", f"the call sends no {self.parent_path[0]!r} to pin `{self.key}` in"
             )
-        if any(
-            _shows_query(arg.value)
-            for arg in call.args
-            if arg.keyword is None or arg.keyword.value == "url"
-        ):
+        if _url_shows_query(call):
             raise SiteDecision("unresolved", "the URL already carries a query string")
         arg = cst.Arg(
             keyword=cst.Name(self._kwargs[0]),
@@ -494,6 +530,178 @@ class _RemoveFieldAnalysis(_ValueAnalysis):
 
     def on_key_store(self, name: str, store: cst.Subscript, edits: NodeEdits) -> str:
         raise SiteDecision("unresolved", f"`{name}` sets or deletes `{self.key}` elsewhere")
+
+
+_BODY_OVERRIDES = frozenset({"files", "content"})
+"""Keywords that send a body in place of `json=` (requests and httpx ignore it then)."""
+
+
+class _MoveFieldAnalysis(_ValueAnalysis):
+    """Moves the key between two mappings written inline at the call. The whole move is
+    one rebuild of the call, run on its updated node, so the value keeps any edit
+    another site made inside it, and a site is all-or-nothing."""
+
+    def __init__(
+        self,
+        wrapper: MetadataWrapper,
+        *,
+        kwargs: tuple[str, ...],
+        segments: list[str],
+        from_location: Location,
+        to_location: Location,
+        to_kwargs: tuple[str, ...],
+        to_segments: list[str],
+    ) -> None:
+        super().__init__(wrapper, kwargs=kwargs, segments=segments)
+        self._locations = (from_location, to_location)
+        self._to_kwargs = to_kwargs
+        self._to_parents = to_segments[:-1]
+        self._to_key = to_segments[-1]
+        self._to_key_literal = python_literal(self._to_key)
+
+    def _call(self, call: cst.Call, edits: NodeEdits) -> tuple[SiteStatus, str]:
+        self._check_call(call)
+        if "request.query" in self._locations and _url_shows_query(call):
+            raise SiteDecision("unresolved", "the URL already carries a query string")
+        if "request.body" in self._locations and any(
+            arg.keyword is not None and arg.keyword.value in _BODY_OVERRIDES for arg in call.args
+        ):
+            raise SiteDecision("unresolved", "the body may be sent by files= or content=")
+
+        source = self._inline_argument(call, self._kwargs)
+        if source is None:
+            return "not_present", ""
+        holder = self._walk(call, [source], self.parent_path)
+        if holder is None:
+            return "not_present", ""
+        found = self._present(_at(call, holder), self.key)
+        if found is None:
+            return "not_present", ""
+
+        destination = self._inline_argument(call, self._to_kwargs)
+        target: list[int] | None = None
+        if destination is None:
+            if self._to_parents:
+                raise SiteDecision(
+                    "unresolved", f"the call sends no {self._to_parents[0]!r} to move into"
+                )
+        else:
+            target = self._walk(call, [destination], self._to_parents)
+            if target is None:
+                raise SiteDecision(
+                    "unresolved", f"the payload has no {self._to_parents[-1]!r} to move into"
+                )
+            mapping = _at(call, target)
+            if self._present(mapping, self._to_key) is not None:
+                raise SiteDecision("unresolved", f"the destination already has {self._to_key!r}")
+            if isinstance(mapping, cst.Call) and not _is_keyword_name(self._to_key):
+                raise SiteDecision(
+                    "unresolved", f"{self._to_key!r} is not a keyword name for dict()"
+                )
+
+        def rebuild(node: cst.CSTNode) -> cst.CSTNode:
+            if not isinstance(node, cst.Call):
+                raise TypeError(f"{type(node).__name__} is not a call")
+            value = _at(node, [*holder, found])
+            if target is None:
+                added = cst.Arg(
+                    keyword=cst.Name(self._to_kwargs[0]),
+                    value=cst.Dict([self._element(node, holder, found, value)]),
+                    equal=cst.AssignEqual(whitespace_before=_NONE, whitespace_after=_NONE),
+                )
+                moved = _appended(node, added)
+            else:
+                item = self._item(node, holder, found, value, into=_at(node, target))
+                moved = _updated(node, target, lambda mapping: _appended(mapping, item))
+            # Appending never shifts an index, so `holder` still leads to the source.
+            return _updated(moved, holder, lambda mapping: _without(mapping, [found]))
+
+        self._replace(call, rebuild, edits)
+        return "applied", ""
+
+    def _inline_argument(self, call: cst.Call, kwargs: tuple[str, ...]) -> int | None:
+        """The index of the call's one `kwargs` argument, None when it has none. It must
+        be a dict literal or `dict(...)` call written at the call."""
+        found = [
+            (index, arg.keyword.value)
+            for index, arg in enumerate(call.args)
+            if arg.keyword is not None and arg.keyword.value in kwargs
+        ]
+        if not found:
+            return None
+        if len(found) > 1:
+            names = " and ".join(f"`{name}=`" for _, name in found)
+            raise SiteDecision("unresolved", f"the call sends both {names}")
+        index, name = found[0]
+        if not self._is_inline(call.args[index].value):
+            raise SiteDecision(
+                "unresolved", f"`{name}=` is not an inline dict literal or dict() call"
+            )
+        return index
+
+    @staticmethod
+    def _is_inline(node: cst.BaseExpression) -> bool:
+        return isinstance(node, cst.Dict) or (
+            isinstance(node, cst.Call)
+            and isinstance(node.func, cst.Name)
+            and node.func.value == "dict"
+        )
+
+    def _present(self, mapping: cst.BaseExpression, key: str) -> int | None:
+        """The index of `key` in `mapping`, None when absent. Keys we cannot see
+        (**spread, computed keys) could hold it too, and a repeated key is ambiguous."""
+        found, unknown = self._find(mapping, key)
+        if unknown:
+            raise SiteDecision(
+                "unresolved", f"{key!r} may also come from **spread or a computed key"
+            )
+        if len(found) > 1:
+            raise SiteDecision("unresolved", f"{key!r} is set more than once")
+        return found[0] if found else None
+
+    def _walk(self, call: cst.Call, path: list[int], segments: Sequence[str]) -> list[int] | None:
+        """The path from `call` to the mapping under `segments`, each an inline mapping;
+        None when a segment is absent."""
+        for segment in segments:
+            index = self._present(_at(call, path), segment)
+            if index is None:
+                return None
+            path = [*path, index]
+            if not self._is_inline(_at(call, path)):
+                raise SiteDecision("unresolved", f"{segment!r} is not an inline dict literal")
+        return path
+
+    def _element(
+        self, call: cst.Call, holder: Sequence[int], index: int, value: cst.BaseExpression
+    ) -> cst.DictElement:
+        """`"<to key>": value`, keeping the source key's quotes when it is the same key."""
+        source = _at(call, holder)
+        if isinstance(source, cst.Dict):
+            old = source.elements[index]
+            if (
+                isinstance(old, cst.DictElement)
+                and isinstance(old.key, cst.SimpleString)
+                and old.key.evaluated_value == self._to_key
+            ):
+                return cst.DictElement(old.key, value)
+        return cst.DictElement(cst.SimpleString(self._to_key_literal), value)
+
+    def _item(
+        self,
+        call: cst.Call,
+        holder: Sequence[int],
+        index: int,
+        value: cst.BaseExpression,
+        *,
+        into: cst.BaseExpression,
+    ) -> cst.BaseDictElement | cst.Arg:
+        if isinstance(into, cst.Call):
+            return cst.Arg(
+                keyword=cst.Name(self._to_key),
+                value=value,
+                equal=cst.AssignEqual(whitespace_before=_NONE, whitespace_after=_NONE),
+            )
+        return self._element(call, holder, index, value)
 
 
 # Public functions -------------------------------------------------------------------
@@ -591,6 +799,43 @@ def remove_field_in_source(
     )
 
 
+def move_field_in_source(
+    source: str,
+    *,
+    sites: Sequence[tuple[int, int]],
+    from_location: Location,
+    from_pointer: str,
+    to_location: Location,
+    to_pointer: str,
+) -> tuple[str, list[SiteEdit]]:
+    """Move `from_pointer` at `from_location` to `to_pointer` at `to_location` at each
+    call site. Both sides must be mappings written inline at the call; a missing
+    destination keyword is created (`params=`, or `json=` for a body)."""
+    to_kwargs = KWARGS_BY_LOCATION.get(to_location)
+    if to_kwargs is None:
+        supported = ", ".join(KWARGS_BY_LOCATION)
+        raise ToolError(f"move_field to {to_location} is not supported (only {supported})")
+    from_segments, to_segments = pointer_segments(from_pointer), pointer_segments(to_pointer)
+    if from_location == to_location and to_segments[: len(from_segments)] == from_segments:
+        raise ToolError(f"move_field cannot move {from_pointer} into itself ({to_pointer})")
+    return _run(
+        source,
+        transform="move_field",
+        sites=sites,
+        location=from_location,
+        pointer=from_pointer,
+        make=lambda wrapper, kwargs, segments: _MoveFieldAnalysis(
+            wrapper,
+            kwargs=kwargs,
+            segments=segments,
+            from_location=from_location,
+            to_location=to_location,
+            to_kwargs=to_kwargs,
+            to_segments=to_segments,
+        ),
+    )
+
+
 def _apply(
     repo_dir: Path, file: str, run: Callable[[str], tuple[str, list[SiteEdit]]]
 ) -> list[SiteEdit]:
@@ -658,5 +903,30 @@ def apply_remove_field(
         file,
         lambda source: remove_field_in_source(
             source, sites=sites, location=location, pointer=pointer
+        ),
+    )
+
+
+def apply_move_field(
+    repo_dir: Path,
+    file: str,
+    *,
+    sites: Sequence[tuple[int, int]],
+    from_location: Location,
+    from_pointer: str,
+    to_location: Location,
+    to_pointer: str,
+) -> list[SiteEdit]:
+    """`move_field_in_source` on `repo_dir / file`."""
+    return _apply(
+        repo_dir,
+        file,
+        lambda source: move_field_in_source(
+            source,
+            sites=sites,
+            from_location=from_location,
+            from_pointer=from_pointer,
+            to_location=to_location,
+            to_pointer=to_pointer,
         ),
     )

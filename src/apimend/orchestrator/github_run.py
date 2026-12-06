@@ -206,6 +206,8 @@ async def run_github(
             # can carry their piggyback notes.
             if wt is not None and pending is not None:
                 feature_state = await analyze_features(pending, stages, wt.repo_dir, repo)
+                # An analysis that stopped early explains a feature missing from the digest.
+                notes += feature_state.notes
             if features is not None:
                 routed = route_features(
                     features,

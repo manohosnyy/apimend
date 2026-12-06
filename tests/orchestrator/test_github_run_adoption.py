@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import re
+from dataclasses import replace
 from pathlib import Path
 from typing import Any, Literal
 
@@ -20,8 +21,10 @@ from pydantic_ai.models.function import AgentInfo, FunctionModel
 from apimend.agents.base import ModelSpec
 from apimend.config import ApimendConfig, ModelRole
 from apimend.memory.store import parse_memory
-from apimend.models import Autonomy, PRMeta, RepoMemory
+from apimend.models import Autonomy, ChangeEvent, ImpactReport, PRMeta, RepoMemory, RunState
 from apimend.orchestrator.github_run import GitHubTarget, RunResult, run_github
+from apimend.orchestrator.interface import Analyst
+from apimend.orchestrator.stages import Stages, build_stages
 from apimend.registry.loader import load_manifest
 from apimend.registry.schema import Manifest
 from apimend.report import render_summary
@@ -67,6 +70,7 @@ def _run(
     adoption: Literal["off", "digest", "pr"] = "digest",
     manifest: Manifest | None = None,
     models: dict[ModelRole, ModelSpec] | None = None,
+    stages: Stages | None = None,
 ) -> RunResult:
     target = GitHubTarget(
         repo=fake.repo,
@@ -88,6 +92,7 @@ def _run(
             python=python,
             models=models,
             use_llm=models is not None,
+            stages=stages,
         )
 
     return asyncio.run(go())
@@ -335,20 +340,98 @@ def test_garbage_digest_block_is_rebuilt_with_note(
 
 
 def test_report_autonomy_writes_no_digest(
-    sample_git_repo: Path, sample_python: Path, remote: Path
+    sample_git_repo: Path, sample_python: Path, remote: Path, tmp_path: Path
 ) -> None:
+    """Review Focus 4. A digest issue and memory already exist and the manifest changed,
+    so a write would happen here if `autonomy: report` did not gate it."""
     fake = FakeGitHub()
+    _run(sample_git_repo, sample_python, fake, remote)  # PR #1, digest issue #2, memory
+    [issue] = _digest_issues(fake)
+    body = issue["body"]
+    memory_head = fake.refs["apimend/state"]
+    writes = len(fake.writes)
+    edited = _edited(tmp_path, BENEFIT, "Charges get clearer errors.")
 
-    result = _run(sample_git_repo, sample_python, fake, remote, autonomy="report")
+    result = _run(sample_git_repo, sample_python, fake, remote, autonomy="report", manifest=edited)
 
-    assert fake.writes == []
-    assert fake.memory_json() is None
+    assert len(fake.writes) == writes  # no PATCH, no POST, no memory commit
+    assert issue["body"] == body
+    assert fake.refs["apimend/state"] == memory_head
     assert result.digest is None
     assert [(d.change_id, d.action) for d in result.feature_decisions] == [
         (FEATURE, "report"),
         (UNUSED, "skip"),
     ]
     assert f"`{FEATURE}` | report" in render_summary(result)
+
+
+def test_failed_digest_open_or_patch_keeps_the_run(
+    sample_git_repo: Path, sample_python: Path, remote: Path, tmp_path: Path
+) -> None:
+    """A digest write that fails becomes a note: the run's PR stays recorded in memory,
+    and `memory.digest` is left as it was (none, or the last state that reached GitHub)."""
+    fake = FakeGitHub()
+    fake.fail_next(502, "Bad gateway", on=f"POST /repos/{fake.repo}/issues")
+
+    first = _run(sample_git_repo, sample_python, fake, remote)
+
+    assert any(n.startswith("digest issue not updated (") for n in first.notes)
+    assert [(d.kind, item.number) for d, item in first.opened] == [("pull_request", 1)]
+    assert _digest_issues(fake) == []
+    stored = _stored(fake)
+    assert stored.items["1"].change_ids == [CHANGE]
+    assert stored.digest is None
+
+    _run(sample_git_repo, sample_python, fake, remote)  # opens the digest issue now
+    [issue] = _digest_issues(fake)
+    number = int(issue["number"])
+    before = _stored(fake).digest
+    assert before is not None
+    fake.fail_next(502, "Bad gateway", on=f"PATCH /repos/{fake.repo}/issues/{number}")
+    edited = _edited(tmp_path, BENEFIT, "Charges get clearer errors.")
+
+    failed = _run(sample_git_repo, sample_python, fake, remote, manifest=edited)
+
+    assert any(n.startswith("digest issue not updated (") for n in failed.notes)
+    assert _stored(fake).digest == before
+    assert len(_digest_issues(fake)) == 1
+    assert len(_digest_posts(fake)) == 2  # the failed one, then the one that opened
+
+
+class _StoppedAnalyst:
+    """The run's analyst, except that the analysis of FEATURE stops early with a note."""
+
+    def __init__(self, inner: Analyst) -> None:
+        self._inner = inner
+
+    async def analyze(self, event: ChangeEvent, state: RunState) -> ImpactReport:
+        if event.change_id == FEATURE:
+            return ImpactReport(change_id=FEATURE, notes=["LLM pass stopped: budget used up"])
+        return await self._inner.analyze(event, state)
+
+
+def test_feature_analysis_notes_reach_the_run_notes(
+    sample_git_repo: Path, sample_python: Path, remote: Path
+) -> None:
+    fake = FakeGitHub()
+    config = ApimendConfig()
+    stages = build_stages(
+        config,
+        from_spec=load_spec(OLD_SPEC),
+        to_spec=load_spec_document(NEW_SPEC),
+        python=sample_python,
+        test_env=None,
+        use_llm=False,
+    )
+    stopped = replace(stages, analyst=_StoppedAnalyst(stages.analyst))
+
+    result = _run(sample_git_repo, sample_python, fake, remote, stages=stopped)
+
+    note = f"{FEATURE}: LLM pass stopped: budget used up"
+    assert note in result.notes
+    assert note in result.state.notes
+    feature = next(d for d in result.feature_decisions if d.change_id == FEATURE)
+    assert feature.reasons == ["feature not used here"]
 
 
 def test_adoption_off_skips_features_and_adds_no_note(

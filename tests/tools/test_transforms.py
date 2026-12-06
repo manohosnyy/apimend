@@ -6,11 +6,21 @@ import os
 from pathlib import Path
 from textwrap import dedent
 
+import libcst as cst
 import pytest
+from libcst.metadata import MetadataWrapper
 
 from apimend.errors import ToolError
-from apimend.models import Location
-from apimend.tools.transforms import SiteEdit, apply_rename_field, rename_field_in_source
+from apimend.models import Location, SiteStatus
+from apimend.tools.transforms import (
+    ApplyEdits,
+    NodeEdits,
+    PayloadAnalysis,
+    SiteDecision,
+    SiteEdit,
+    apply_rename_field,
+    rename_field_in_source,
+)
 
 
 def _rename(
@@ -427,3 +437,79 @@ def test_call_in_a_class_body_uses_the_class_binding() -> None:
             r = requests.post(URL, json=body)
         """
     )
+
+
+class _ZeroKey(PayloadAnalysis):
+    """A minimal payload codemod: sets the pointer's key to 0 in a dict literal."""
+
+    follow_conditionals = True
+
+    def edit_in(
+        self, node: cst.BaseExpression, edits: NodeEdits, *, extra_keys: bool
+    ) -> SiteStatus:
+        if not isinstance(node, cst.Dict):
+            raise SiteDecision("unresolved", "not a dict literal")
+        found = False
+        for element in node.elements:
+            if not isinstance(element, cst.DictElement):
+                raise SiteDecision("unresolved", "spread")
+            if (
+                isinstance(element.key, cst.SimpleString)
+                and element.key.evaluated_value == self.key
+            ):
+                edits.nodes[id(element.value)] = cst.Integer("0")
+                found = True
+        return "applied" if found else "not_present"
+
+    def on_store(
+        self, name: str, key: cst.SimpleString | None, store: cst.Subscript, edits: NodeEdits
+    ) -> str:
+        return "unknown"
+
+
+def _zero_key(source: str, *, follow: bool = True) -> tuple[str, SiteStatus]:
+    wrapper = MetadataWrapper(cst.parse_module(dedent(source)))
+    analysis = _ZeroKey(wrapper, kwargs=("params",), segments=["limit"])
+    analysis.follow_conditionals = follow
+    edits = NodeEdits()
+    result = analysis.site(2, 1, edits)
+    return wrapper.module.visit(ApplyEdits(edits)).code, result.status
+
+
+def test_follow_conditionals_edits_both_branches() -> None:
+    both = """\
+        params = {"limit": 5} if c else {"limit": 7}
+        requests.get(URL, params=params)
+        """
+    out, status = _zero_key(both)
+    assert status == "applied"
+    assert out == dedent(
+        """\
+        params = {"limit": 0} if c else {"limit": 0}
+        requests.get(URL, params=params)
+        """
+    )
+
+    one = """\
+        params = {"limit": 5} if c else {}
+        requests.get(URL, params=params)
+        """
+    out, status = _zero_key(one)
+    assert status == "applied"
+    assert out.startswith('params = {"limit": 0} if c else {}')
+
+    neither = """\
+        params = {"a": 1} if c else {}
+        requests.get(URL, params=params)
+        """
+    assert _zero_key(neither) == (dedent(neither), "not_present")
+
+    # The worst status wins: an unresolved branch leaves the other branch unedited.
+    spread = """\
+        params = {"limit": 5} if c else {**base}
+        requests.get(URL, params=params)
+        """
+    assert _zero_key(spread) == (dedent(spread), "unresolved")
+
+    # Off by default (as for rename_field): a conditional is not a mapping.
+    assert _zero_key(both, follow=False) == (dedent(both), "unresolved")

@@ -10,7 +10,22 @@ from typing import TypeVar
 import pytest
 from github_fake import API_URL, FakeGitHub
 
-from apimend.orchestrator.features import feature_branch, split_manifest
+from apimend.models import (
+    CallSite,
+    Decision,
+    ImpactReport,
+    OperationRef,
+    Patch,
+    RunState,
+    SiteOutcome,
+)
+from apimend.orchestrator.features import (
+    digest_entries,
+    feature_branch,
+    opportunities_for,
+    split_manifest,
+    to_digest,
+)
 from apimend.registry.loader import load_manifest
 from apimend.registry.schema import Adoption, Change, Manifest
 from apimend.tools.github import GitHubClient
@@ -128,3 +143,83 @@ def test_feature_branch_skips_a_name_taken_only_on_github(git_repo: Path) -> Non
     branch = _with_gh(fake, lambda gh: feature_branch(gh, git_repo, RELEASE))
 
     assert branch == f"apimend/{RELEASE}-features-r2"
+
+
+# --- routing, digest entries and piggyback notes ------------------------------------
+
+CHARGES = OperationRef(method="POST", path="/v1/charges")
+
+
+def _impact(change_id: str, *lines: int) -> ImpactReport:
+    sites = [
+        CallSite(file="app.py", line=n, column=1, client="requests", operation=CHARGES)
+        for n in lines
+    ]
+    return ImpactReport(change_id=change_id, call_sites=sites)
+
+
+def test_to_digest_lists_issue_and_pr_candidates_in_the_digest() -> None:
+    decisions = [
+        Decision(change_id="a", action="pr", reasons=["adoption `pr`: feature pass"]),
+        Decision(change_id="b", action="issue", reasons=["autonomy `issue`"]),
+        Decision(change_id="c", action="skip", reasons=["feature not used here"]),
+        Decision(change_id="d", action="report", reasons=["autonomy `report`"]),
+    ]
+
+    routed = to_digest(decisions)
+
+    assert [(d.change_id, d.action) for d in routed] == [
+        ("a", "digest"),
+        ("b", "digest"),
+        ("c", "skip"),
+        ("d", "report"),
+    ]
+    assert routed[0].reasons == [
+        "adoption `pr`: feature pass",
+        "no feature PR: listed in the digest",
+    ]
+
+
+def test_digest_entries_fit_the_digest_caps(base: Change) -> None:
+    long = "word " * 100 + "\nsecond line"
+    plain = _change(base, "no-adoption").model_copy(update={"summary": long})
+    manifest = _manifest(plain)
+    state = RunState(repo=Path("."), impacts=[_impact(plain.id, *range(1, 15), 3)])
+
+    [entry] = digest_entries(
+        state, manifest, [Decision(change_id=plain.id, action="digest")], "run-1"
+    )
+
+    assert len(entry.summary) == 240
+    assert "\n" not in entry.summary
+    assert entry.benefit == entry.summary  # no adoption block: the summary
+    assert entry.suggest_when == ""
+    assert entry.sites == [f"app.py:{n}" for n in range(1, 11)]
+    assert (entry.published, entry.first_seen_run) == ("2026-10-15", "run-1")
+
+
+def test_opportunities_match_applied_sites_only_and_skip_skipped(base: Change) -> None:
+    near = _change(base, "near", Adoption(suggest_when="w", benefit="faster"))
+    far = _change(base, "far", Adoption(suggest_when="w", benefit="b"))
+    off = _change(base, "off", Adoption(suggest_when="w", benefit="b"))
+    manifest = _manifest(near, far, off)
+    state = RunState(
+        repo=Path("."),
+        impacts=[_impact(near.id, 3), _impact(far.id, 9), _impact(off.id, 3)],
+    )
+    patch = Patch(
+        diff="d",
+        outcomes=[
+            SiteOutcome(change_id="m", file="app.py", line=3, column=1, status="applied"),
+            SiteOutcome(change_id="m", file="app.py", line=9, column=1, status="unresolved"),
+        ],
+    )
+    decisions = [
+        Decision(change_id=near.id, action="digest"),
+        Decision(change_id=far.id, action="digest"),
+        Decision(change_id=off.id, action="skip"),
+    ]
+
+    [note] = opportunities_for(patch, state, manifest, decisions)
+
+    assert (note.change_id, note.benefit) == (near.id, "faster")

@@ -184,6 +184,27 @@ def render_summary(result: RunResult) -> str:
         lines += ["### Verification", "", "| Check | Status | Summary |", "|---|---|---|"]
         lines += [f"| {c.name} | {c.status} | {_cell(c.summary)} |" for c in report.checks]
         lines.append("")
+    lines += _opportunities_section(result, links)
     if result.notes:
         lines += ["### Memory", "", *(f"- {memory_line(note)}" for note in result.notes), ""]
     return "\n".join(lines)
+
+
+def _opportunities_section(result: RunResult, links: dict[str, str]) -> list[str]:
+    """Each feature change's decision, then the digest issue's link, or why it was not
+    updated (a closed digest is left alone)."""
+    if not result.feature_decisions:
+        return []
+    lines = ["### API opportunities", "", "| Feature | Action | Why | Link |", "|---|---|---|---|"]
+    lines += [
+        f"| `{d.change_id}` | {d.action} | {memory_line('; '.join(d.reasons))} "
+        f"| {links.get(d.change_id, '')} |"
+        for d in result.feature_decisions
+    ]
+    lines.append("")
+    digest = result.digest
+    if digest is not None and digest.state == "closed":
+        lines += [memory_line(f"digest issue #{digest.number} is closed; not updated"), ""]
+    elif digest is not None:
+        lines += [f"Digest issue: {digest.url}", ""]
+    return lines

@@ -1,0 +1,485 @@
+"""S8 PR 3, offline: feature changes in GitHub mode (spec §7). Features go to the digest
+issue, never into the migration PR; a migration PR that edits a feature's call site
+gets a related-opportunity note.
+
+GitHub is `FakeGitHub` (in-memory REST API) and pushes go to a local bare repo.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import re
+from pathlib import Path
+from typing import Any, Literal
+
+import pytest
+from github_fake import API_URL, FakeGitHub
+from pydantic_ai.messages import ModelMessage, ModelResponse, ToolCallPart
+from pydantic_ai.models.function import AgentInfo, FunctionModel
+
+from apimend.agents.base import ModelSpec
+from apimend.config import ApimendConfig, ModelRole
+from apimend.memory.store import parse_memory
+from apimend.models import Autonomy, PRMeta, RepoMemory
+from apimend.orchestrator.github_run import GitHubTarget, RunResult, run_github
+from apimend.registry.loader import load_manifest
+from apimend.registry.schema import Manifest
+from apimend.report import render_summary
+from apimend.tools.github import (
+    DIGEST_TITLE,
+    parse_digest_meta,
+    parse_meta,
+    render_meta,
+)
+from apimend.tools.openapi_spec import load_spec, load_spec_document
+from apimend.tools.sandbox import run_git
+
+ROOT = Path(__file__).resolve().parents[2]
+FEATURES = ROOT / "tests/fixtures/manifests/acmepay-features.yaml"
+OLD_SPEC = ROOT / "tests/fixtures/acmepay/openapi-2026-05-01.json"
+NEW_SPEC = ROOT / "tests/fixtures/acmepay/openapi-2026-11-01.json"
+CHANGE = "acmepay/2026-11-01/charges-source-renamed"
+FEATURE = "acmepay/2026-11-01/version-header"
+UNUSED = "acmepay/2026-11-01/payment-methods-version-header"
+BENEFIT = "Charges get the newest validation and error codes."
+TOKEN = "ghs_FAKEtoken0123456789"
+
+
+def _git(repo: Path, *args: str) -> str:
+    return asyncio.run(run_git(list(args), cwd=repo))
+
+
+@pytest.fixture
+def remote(tmp_path: Path) -> Path:
+    root = tmp_path / "remote"
+    (root / "acme").mkdir(parents=True)
+    _git(root / "acme", "init", "-q", "--bare", "shop.git")
+    return root
+
+
+def _run(
+    repo: Path,
+    python: Path,
+    fake: FakeGitHub,
+    remote: Path,
+    *,
+    autonomy: Autonomy = "draft_pr",
+    adoption: Literal["off", "digest", "pr"] = "digest",
+    manifest: Manifest | None = None,
+    models: dict[ModelRole, ModelSpec] | None = None,
+) -> RunResult:
+    target = GitHubTarget(
+        repo=fake.repo,
+        token=TOKEN,
+        api_url=API_URL,
+        server_url=remote.as_uri(),
+        transport=fake.transport,
+    )
+    config = ApimendConfig(autonomy=autonomy, adoption=adoption)
+
+    async def go() -> RunResult:
+        return await run_github(
+            repo,
+            manifest or load_manifest(FEATURES),
+            load_spec(OLD_SPEC),
+            load_spec_document(NEW_SPEC),
+            config=config,
+            target=target,
+            python=python,
+            models=models,
+            use_llm=models is not None,
+        )
+
+    return asyncio.run(go())
+
+
+def _digest_posts(fake: FakeGitHub) -> list[Any]:
+    return [
+        c
+        for c in fake.writes
+        if c.method == "POST" and c.path == f"/repos/{fake.repo}/issues" and c.json
+        if c.json["title"] == DIGEST_TITLE
+    ]
+
+
+def _digest_issues(fake: FakeGitHub) -> list[dict[str, Any]]:
+    return [i for i in fake.items if i.get("title") == DIGEST_TITLE]
+
+
+def _patches(fake: FakeGitHub, number: int) -> list[Any]:
+    return [c for c in fake.writes if c.method == "PATCH" and c.path.endswith(f"/issues/{number}")]
+
+
+def _stored(fake: FakeGitHub) -> RepoMemory:
+    text = fake.memory_json()
+    assert text is not None
+    return parse_memory(text)
+
+
+def _pr_body(fake: FakeGitHub) -> str:
+    [pull] = [c for c in fake.writes if c.path.endswith("/pulls")]
+    return str(pull.json["body"])
+
+
+def _edited(tmp_path: Path, old: str, new: str) -> Manifest:
+    path = tmp_path / "edited.yaml"
+    path.write_text(FEATURES.read_text().replace(old, new))
+    return load_manifest(path)
+
+
+def _open_pr(fake: FakeGitHub, change_ids: tuple[str, ...]) -> int:
+    meta = PRMeta(release="acmepay-2026-11-01", run_id="old", action="pr", change_ids=[*change_ids])
+    return int(fake.add_item(body=f"Human text.\n\n{render_meta(meta)}\n")["number"])
+
+
+def test_feature_goes_to_digest_not_into_the_migration_pr(
+    sample_git_repo: Path, sample_python: Path, remote: Path
+) -> None:
+    fake = FakeGitHub()
+
+    result = _run(sample_git_repo, sample_python, fake, remote)
+
+    meta = parse_meta(_pr_body(fake))
+    assert meta is not None
+    assert meta.change_ids == [CHANGE]
+    assert result.state.patch is not None
+    assert "Acme-Version" not in result.state.patch.diff
+    branch_diff = _git(sample_git_repo, "diff", "main", "apimend/acmepay-2026-11-01")
+    assert "Acme-Version" not in branch_diff
+    [post] = _digest_posts(fake)
+    assert post.json["labels"] == ["apimend"]
+    [issue] = _digest_issues(fake)
+    state = parse_digest_meta(issue["body"])
+    assert state is not None
+    assert [e.change_id for e in state.entries] == [FEATURE]
+    [entry] = state.entries
+    assert entry.benefit == BENEFIT
+    assert entry.published == "2026-10-15"
+    assert entry.sites == [
+        "acme_shop/billing.py:15",
+        "acme_shop/checkout.py:19",
+        "acme_shop/checkout.py:33",
+    ]
+    assert entry.first_seen_run == result.state.run_id
+    stored = _stored(fake)
+    assert stored.digest is not None
+    assert stored.digest.number == issue["number"]
+    assert stored.digest.entries == state.entries
+    assert [(d.change_id, d.action) for d in result.feature_decisions] == [
+        (FEATURE, "digest"),
+        (UNUSED, "skip"),
+    ]
+    assert [(d.change_id, d.action) for d in result.state.decisions] == [(CHANGE, "draft_pr")]
+    assert result.digest is not None
+    assert result.digest.number == issue["number"]
+    summary = render_summary(result)
+    assert f"`{FEATURE}` | digest" in summary
+    assert issue["html_url"] in summary
+
+
+def test_migration_pr_gets_related_opportunity_note(
+    sample_git_repo: Path, sample_python: Path, remote: Path
+) -> None:
+    fake = FakeGitHub()
+
+    result = _run(sample_git_repo, sample_python, fake, remote)
+
+    body = _pr_body(fake)
+    assert "## Related API opportunities" in body
+    assert BENEFIT in body
+    assert "payment methods" not in body
+    assert body.rstrip("\n").endswith("-->")
+    assert parse_meta(body) is not None
+    [(delivery, _item)] = result.opened
+    assert delivery.body == body
+    assert _stored(fake).items["1"].change_ids == [CHANGE]
+
+
+def test_unused_feature_is_skipped_not_listed(
+    sample_git_repo: Path, sample_python: Path, remote: Path
+) -> None:
+    fake = FakeGitHub()
+
+    result = _run(sample_git_repo, sample_python, fake, remote)
+
+    unused = next(d for d in result.feature_decisions if d.change_id == UNUSED)
+    assert (unused.action, unused.reasons) == ("skip", ["feature not used here"])
+    [issue] = _digest_issues(fake)
+    assert UNUSED not in issue["body"]
+    assert UNUSED not in _pr_body(fake)
+    assert f"`{UNUSED}` | skip | feature not used here" in render_summary(result)
+
+
+def test_second_run_patches_digest_in_place(
+    sample_git_repo: Path, sample_python: Path, remote: Path, tmp_path: Path
+) -> None:
+    fake = FakeGitHub()
+    first = _run(sample_git_repo, sample_python, fake, remote)
+    [issue] = _digest_issues(fake)
+    number = int(issue["number"])
+    writes = len(fake.writes)
+
+    second = _run(sample_git_repo, sample_python, fake, remote)
+
+    assert len(fake.writes) == writes  # nothing changed: no PATCH, no memory save
+    assert second.digest is not None
+    assert second.digest.number == number
+
+    third = _run(
+        sample_git_repo,
+        sample_python,
+        fake,
+        remote,
+        manifest=_edited(tmp_path, BENEFIT, "Charges get clearer errors."),
+    )
+
+    assert len(_digest_issues(fake)) == 1
+    assert len(_digest_posts(fake)) == 1
+    [patch] = _patches(fake, number)
+    assert "Charges get clearer errors." in patch.json["body"]
+    state = parse_digest_meta(fake.items[number - 1]["body"])
+    assert state is not None
+    [entry] = state.entries
+    assert entry.first_seen_run == first.state.run_id
+    assert entry.first_seen_run != third.state.run_id
+    stored = _stored(fake).digest
+    assert stored is not None
+    assert stored.entries == state.entries
+
+
+def test_closed_digest_is_left_closed_and_not_replaced(
+    sample_git_repo: Path, sample_python: Path, remote: Path, tmp_path: Path
+) -> None:
+    fake = FakeGitHub()
+    _run(sample_git_repo, sample_python, fake, remote)
+    [issue] = _digest_issues(fake)
+    number = int(issue["number"])
+    fake.close(number, merged=False)
+    edited = _edited(tmp_path, BENEFIT, "Charges get clearer errors.")
+
+    result = _run(sample_git_repo, sample_python, fake, remote, manifest=edited)
+
+    note = f"digest issue #{number} is closed; not updated"
+    assert note in result.notes
+    assert _patches(fake, number) == []
+    assert len(_digest_posts(fake)) == 1
+    assert fake.items[number - 1]["state"] == "closed"
+    stored = _stored(fake).digest
+    assert stored is not None
+    assert (stored.number, stored.state) == (number, "closed")
+    assert "is closed; not updated" in render_summary(result)
+
+    fake.delete_branch_ref("apimend/state")  # a later run that rebuilds memory
+    later = _run(sample_git_repo, sample_python, fake, remote, manifest=edited)
+
+    assert note in later.notes
+    assert _patches(fake, number) == []
+    assert len(_digest_posts(fake)) == 1
+
+
+def test_missing_digest_issue_is_not_replaced(
+    sample_git_repo: Path, sample_python: Path, remote: Path
+) -> None:
+    fake = FakeGitHub()
+    _run(sample_git_repo, sample_python, fake, remote)
+    [issue] = _digest_issues(fake)
+    number = int(issue["number"])
+    issue["body"] = "A human removed the block."
+
+    result = _run(sample_git_repo, sample_python, fake, remote)
+
+    assert f"digest issue #{number} not found; not updated" in result.notes
+    assert len(_digest_posts(fake)) == 1
+    assert _patches(fake, number) == []
+    assert result.digest is None
+
+
+def test_garbage_digest_block_is_rebuilt_with_note(
+    sample_git_repo: Path, sample_python: Path, remote: Path
+) -> None:
+    fake = FakeGitHub()
+    first = _run(sample_git_repo, sample_python, fake, remote)
+    [issue] = _digest_issues(fake)
+    number = int(issue["number"])
+    issue["body"] = re.sub(
+        r"<!-- apimend:digest .*? -->",
+        '<!-- apimend:digest {"entries": [{"oops": true}]} -->',
+        issue["body"],
+        flags=re.DOTALL,
+    )
+
+    result = _run(sample_git_repo, sample_python, fake, remote)
+
+    note = f"digest issue #{number}: data block unreadable; rewritten from memory and this run"
+    assert note in result.notes
+    [patch] = _patches(fake, number)
+    state = parse_digest_meta(patch.json["body"])
+    assert state is not None
+    assert [(e.change_id, e.first_seen_run) for e in state.entries] == [
+        (FEATURE, first.state.run_id)
+    ]
+    assert len(_digest_posts(fake)) == 1
+
+    # No memory to fall back on: this run's entries alone.
+    issue["body"] = "<!-- apimend:digest {garbage} -->"
+    fake.delete_branch_ref("apimend/state")
+    rebuilt = _run(sample_git_repo, sample_python, fake, remote)
+
+    assert note in rebuilt.notes
+    state = parse_digest_meta(fake.items[number - 1]["body"])
+    assert state is not None
+    assert [(e.change_id, e.first_seen_run) for e in state.entries] == [
+        (FEATURE, rebuilt.state.run_id)
+    ]
+    assert len(_digest_posts(fake)) == 1
+
+
+def test_report_autonomy_writes_no_digest(
+    sample_git_repo: Path, sample_python: Path, remote: Path
+) -> None:
+    fake = FakeGitHub()
+
+    result = _run(sample_git_repo, sample_python, fake, remote, autonomy="report")
+
+    assert fake.writes == []
+    assert fake.memory_json() is None
+    assert result.digest is None
+    assert [(d.change_id, d.action) for d in result.feature_decisions] == [
+        (FEATURE, "report"),
+        (UNUSED, "skip"),
+    ]
+    assert f"`{FEATURE}` | report" in render_summary(result)
+
+
+def test_adoption_off_skips_features_and_adds_no_note(
+    sample_git_repo: Path, sample_python: Path, remote: Path
+) -> None:
+    fake = FakeGitHub()
+
+    result = _run(sample_git_repo, sample_python, fake, remote, adoption="off")
+
+    assert "Related API opportunities" not in _pr_body(fake)
+    assert _digest_posts(fake) == []
+    assert [(d.change_id, d.action, d.reasons) for d in result.feature_decisions] == [
+        (FEATURE, "skip", ["adoption `off`"]),
+        (UNUSED, "skip", ["adoption `off`"]),
+    ]
+    assert _stored(fake).digest is None
+
+
+def test_deleting_state_branch_rebuilds_digest_equal(
+    sample_git_repo: Path, sample_python: Path, remote: Path
+) -> None:
+    fake = FakeGitHub()
+    _run(sample_git_repo, sample_python, fake, remote)
+    before = _stored(fake)
+    assert before.digest is not None
+    [issue] = _digest_issues(fake)
+
+    fake.delete_branch_ref("apimend/state")
+    _run(sample_git_repo, sample_python, fake, remote)
+
+    assert _stored(fake) == before
+    assert _patches(fake, int(issue["number"])) == []
+
+
+def test_features_still_digested_when_all_migrations_are_handled(
+    sample_git_repo: Path, sample_python: Path, remote: Path
+) -> None:
+    fake = FakeGitHub()
+    _open_pr(fake, (CHANGE,))
+
+    result = _run(sample_git_repo, sample_python, fake, remote)
+
+    assert not [c for c in fake.writes if c.path.endswith("/pulls")]
+    assert result.opened == []
+    assert [(d.change_id, d.action) for d in result.state.decisions] == [(CHANGE, "skip")]
+    assert [(d.change_id, d.action) for d in result.feature_decisions] == [
+        (FEATURE, "digest"),
+        (UNUSED, "skip"),
+    ]
+    [issue] = _digest_issues(fake)
+    state = parse_digest_meta(issue["body"])
+    assert state is not None
+    assert [e.change_id for e in state.entries] == [FEATURE]
+    stored = _stored(fake).digest
+    assert stored is not None
+    assert stored.number == issue["number"]
+
+
+def test_feature_only_manifest_opens_no_migration_pr(
+    sample_git_repo: Path, sample_python: Path, remote: Path
+) -> None:
+    fake = FakeGitHub()
+    full = load_manifest(FEATURES)
+    only = full.model_copy(update={"changes": [c for c in full.changes if c.category == "feature"]})
+
+    result = _run(sample_git_repo, sample_python, fake, remote, manifest=only)
+
+    assert not [c for c in fake.writes if c.path.endswith("/pulls")]
+    assert result.branch is None
+    assert result.state.decisions == []
+    assert _git(remote / "acme" / "shop.git", "for-each-ref") == ""
+    [issue] = _digest_issues(fake)
+    assert FEATURE in issue["body"]
+    assert [(d.change_id, d.action) for d in result.feature_decisions] == [
+        (FEATURE, "digest"),
+        (UNUSED, "skip"),
+    ]
+
+
+def test_adopted_feature_keeps_its_entry_marked_adopted(
+    sample_git_repo: Path, sample_python: Path, remote: Path
+) -> None:
+    """Decision 3: a feature an open apimend PR lists is skipped as handled, and its
+    digest entry stays, marked "Adopted in #N"."""
+    fake = FakeGitHub()
+    _run(sample_git_repo, sample_python, fake, remote)
+    [issue] = _digest_issues(fake)
+    adopted = _open_pr(fake, (FEATURE,))
+
+    result = _run(sample_git_repo, sample_python, fake, remote)
+
+    decision = next(d for d in result.feature_decisions if d.change_id == FEATURE)
+    assert decision.action == "skip"
+    assert decision.reasons[0].startswith("already handled in ")
+    state = parse_digest_meta(fake.items[int(issue["number"]) - 1]["body"])
+    assert state is not None
+    assert [(e.change_id, e.adopted_in) for e in state.entries] == [(FEATURE, adopted)]
+    assert f"Adopted in #{adopted}" in fake.items[int(issue["number"]) - 1]["body"]
+
+
+def _learner(args: dict[str, object]) -> FunctionModel:
+    def respond(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        return ModelResponse(parts=[ToolCallPart(info.output_tools[0].name, args)])
+
+    return FunctionModel(respond)
+
+
+def test_memory_scan_still_finds_no_code_or_secrets(
+    sample_git_repo: Path, sample_python: Path, remote: Path
+) -> None:  # done-when 3, extended to the digest block
+    fake = FakeGitHub()
+    _run(sample_git_repo, sample_python, fake, remote)
+    fake.close(1, merged=False)
+    fake.add_comment(
+        1, "Please don't:\n```python\nsession.post('/v1/charges', json={\"amount\": 100})\n```"
+    )
+    fake.add_comment(1, "The live key sk_live_51Habcdefghijklmn is in the vault.")
+    fake.add_comment(1, 'Payload was {"amount": 100, "currency": "usd"}', kind="review")
+    echo: dict[str, object] = {
+        "reason": 'Rejected payload {"amount": 100} sent by session.post',
+        "rules": ["Rotate sk_live_51Habcdefghijklmn yearly", "Prefer keyword arguments"],
+    }
+
+    _run(sample_git_repo, sample_python, fake, remote, models={"liaison": _learner(echo)})
+
+    memory = _stored(fake)
+    assert memory.digest is not None
+    assert memory.digest.entries
+    [issue] = _digest_issues(fake)
+    block = re.findall(r"<!-- apimend:digest .*? -->", issue["body"], re.DOTALL)[-1]
+    # Manifest text is metadata (spec §7.2), so backticks are allowed here.
+    for text in (memory.model_dump_json(), memory.digest.model_dump_json(), block):
+        for needle in ("session.post", "sk_live_", '"amount"', "```"):
+            assert needle not in text

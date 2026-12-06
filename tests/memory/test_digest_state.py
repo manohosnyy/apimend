@@ -4,7 +4,7 @@ from typing import Literal
 
 from apimend.memory.digest import adopted_changes, choose_digest, merge_digest
 from apimend.memory.rebuild import rebuild
-from apimend.memory.sync import apply_tracked
+from apimend.memory.sync import apply_tracked, with_digest_issue
 from apimend.models import MAX_DIGEST_ENTRIES, DigestEntry, DigestIssue, DigestState
 from apimend.models.memory import ItemRecord, PRMeta, RepoMemory, TrackedItem
 
@@ -206,3 +206,17 @@ def test_apply_tracked_digest_cases() -> None:
 
     # No digest issue: unchanged.
     assert apply_tracked(mem, [], None).memory.digest == mem.digest
+
+
+def test_with_digest_issue_applies_the_chosen_issue_to_loaded_memory() -> None:
+    mem = RepoMemory(
+        items={"1": _pr(1, ["x"], "open", False)},
+        digest=DigestState(number=12, state="open", entries=[entry("a")]),
+    )
+
+    closed = with_digest_issue(mem, issue(12, None, "closed"))
+
+    assert closed.items == mem.items
+    assert closed.digest == DigestState(number=12, state="closed", entries=[entry("a")])
+    assert with_digest_issue(mem, None) == mem
+    assert with_digest_issue(mem, issue(12, None)) == apply_tracked(mem, [], issue(12, None)).memory

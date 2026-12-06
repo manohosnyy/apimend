@@ -1,0 +1,75 @@
+# Test-only manifest: the AcmePay 2026-11-01 rename plus two feature changes (spec §7).
+# `version-header` targets the same call sites as the rename, so a migration PR gets a
+# piggyback note for it; `payment-methods-version-header` targets an operation the
+# sample repo never calls, so it is skipped as "feature not used here".
+manifest: 0.3.0
+provider:
+  id: acmepay
+  name: AcmePay
+  spec: https://api.acmepay.example/openapi.json
+  versioning:
+    scheme: header
+    header: Acme-Version
+release:
+  id: acmepay-2026-11-01
+  from_version: "2026-05-01"
+  to_version: "2026-11-01"
+  published: 2026-10-15
+  provenance: community
+  sources: [https://docs.acmepay.example/changelog#2026-11-01]
+changes:
+  - id: acmepay/2026-11-01/charges-source-renamed
+    kind: request-property-removed
+    category: breaking
+    severity: error
+    target:
+      type: operation
+      operation: POST /v1/charges
+      operation_id: CreateCharge
+      location: request.body
+      pointer: /source
+      sdk_symbols: { python: [acmepay.Charge.create] }
+    lifecycle: { deprecated_at: 2026-05-01, sunset_at: 2027-05-01 }
+    fixability: auto
+    summary: "`source` replaced by `payment_method` on charge creation."
+    migration:
+      transforms:
+        - rename_field: { from: /source, to: /payment_method }
+    verification: { contract: true }
+    evidence: [https://docs.acmepay.example/changelog#2026-11-01]
+
+  - id: acmepay/2026-11-01/version-header
+    kind: api-version-released
+    category: feature
+    severity: info
+    target:
+      type: operation
+      operation: POST /v1/charges
+      location: request.header
+      pointer: Acme-Version
+    fixability: auto
+    summary: "API version 2026-11-01 is available; send it in `Acme-Version`."
+    migration:
+      transforms:
+        - bump_version: { header: Acme-Version, from: "2026-05-01", to: "2026-11-01" }
+    adoption:
+      suggest_when: "You create charges and want the 2026-11-01 behaviour."
+      benefit: "Charges get the newest validation and error codes."
+
+  - id: acmepay/2026-11-01/payment-methods-version-header
+    kind: api-version-released
+    category: feature
+    severity: info
+    target:
+      type: operation
+      operation: POST /v1/payment_methods
+      location: request.header
+      pointer: Acme-Version
+    fixability: auto
+    summary: "Send `Acme-Version: 2026-11-01` when creating payment methods."
+    migration:
+      transforms:
+        - bump_version: { header: Acme-Version, from: "2026-05-01", to: "2026-11-01" }
+    adoption:
+      suggest_when: "You create payment methods."
+      benefit: "Payment methods get the 2026-11-01 validation."

@@ -26,7 +26,7 @@ from apimend.memory.rebuild import rebuild
 from apimend.memory.store import MemoryStore, Snapshot
 from apimend.memory.sync import apply_tracked, pending_outcomes, with_outcome
 from apimend.models import Outcome, RepoMemory, ReviewComment
-from apimend.models.memory import DigestIssue, DigestState, ItemRecord, TrackedItem
+from apimend.models.memory import DigestState, ItemRecord, TrackedItem
 from apimend.tools import sandbox
 from apimend.tools.github import GitHubClient
 
@@ -46,22 +46,22 @@ async def load_memory(
     store: MemoryStore,
     tracked: Sequence[TrackedItem],
     notes: list[str],
-    digest: DigestIssue | None = None,
 ) -> Loaded:
     """Memory synced with `tracked`, and the snapshot to save on top of. Missing or
-    unreadable memory is rebuilt from the PR metadata."""
+    unreadable memory is rebuilt from the PR metadata. The digest issue is applied
+    afterwards (`with_digest_issue`): choosing it needs the loaded memory."""
     base: Snapshot | None
     try:
         base = await store.load()
     except MemoryStoreError as err:
         notes.append(f"memory: state unreadable ({err}); rebuilt from PR metadata")
         base = Snapshot(RepoMemory(), err.revision) if err.revision is not None else None
-        return Loaded(rebuild(tracked, digest), base, unreadable=True)
+        return Loaded(rebuild(tracked), base, unreadable=True)
     if base is None:
         if tracked:
             notes.append("memory: no state branch yet; built from PR metadata")
-        return Loaded(rebuild(tracked, digest), None, unreadable=False)
-    return Loaded(apply_tracked(base.memory, tracked, digest).memory, base, unreadable=False)
+        return Loaded(rebuild(tracked), None, unreadable=False)
+    return Loaded(apply_tracked(base.memory, tracked).memory, base, unreadable=False)
 
 
 async def record_outcomes(

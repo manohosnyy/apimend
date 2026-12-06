@@ -38,9 +38,7 @@ def apply_tracked(
     truncated page of results never erases memory. An open item whose meta still carries an
     outcome was reopened: memory drops the outcome and the item is returned for body cleanup.
     Outcomes read back from meta blocks are scrubbed again: anyone who can edit a body can
-    write one. A digest issue sets `memory.digest`: its block's entries, with number and
-    state from GitHub. An unreadable block keeps memory's entries when the number matches,
-    else starts empty. Without a digest issue, `memory.digest` is left alone."""
+    write one. A digest issue sets `memory.digest` (see `with_digest_issue`)."""
     items = dict(memory.items)
     reopened: list[TrackedItem] = []
     for item in tracked:
@@ -51,10 +49,17 @@ def apply_tracked(
         elif record.outcome is not None:
             record = record.model_copy(update={"outcome": _rescrub(record.outcome)})
         items[str(item.number)] = record
-    update: dict[str, object] = {"items": items}
-    if digest is not None:
-        update["digest"] = _digest_state(memory.digest, digest)
-    return SyncResult(memory=memory.model_copy(update=update), reopened=reopened)
+    synced = with_digest_issue(memory.model_copy(update={"items": items}), digest)
+    return SyncResult(memory=synced, reopened=reopened)
+
+
+def with_digest_issue(memory: RepoMemory, issue: DigestIssue | None) -> RepoMemory:
+    """`memory.digest` set from the digest issue: its block's entries, with number and
+    state from GitHub. An unreadable block keeps memory's entries when the number
+    matches, else starts empty. Without an issue, memory is returned as it is."""
+    if issue is None:
+        return memory
+    return memory.model_copy(update={"digest": _digest_state(memory.digest, issue)})
 
 
 def _digest_state(current: DigestState | None, issue: DigestIssue) -> DigestState:

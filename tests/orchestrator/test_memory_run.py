@@ -18,7 +18,7 @@ from apimend.agents.liaison import OutcomeLearner
 from apimend.errors import MemoryConflictError, MemoryStoreError, SandboxError
 from apimend.memory.branch_store import BranchStore
 from apimend.memory.store import Snapshot
-from apimend.models import DigestIssue, DigestState, Outcome, PRMeta, RepoMemory
+from apimend.models import DigestState, Outcome, PRMeta, RepoMemory
 from apimend.models.memory import ItemRecord
 from apimend.orchestrator.memory_run import (
     Loaded,
@@ -441,17 +441,6 @@ def test_cas_retry_reapplies_digest() -> None:
     assert reapply(ours, set(), digest=written)(theirs).digest == written
     assert reapply(ours, set(), digest=written)(RepoMemory()).digest == written
     assert reapply(ours, set())(theirs).digest == theirs.digest
-
-
-def test_load_memory_passes_digest_through() -> None:
-    fake = FakeGitHub()
-    state = DigestState(number=4, state="closed", entries=[])
-    digest = DigestIssue(number=4, state="closed", url="u", body="", digest=state)
-
-    async def go(gh: GitHubClient) -> Loaded:
-        return await load_memory(BranchStore(gh, run_id="r"), [], [], digest=digest)
-
-    assert _with_gh(fake, go).memory.digest == state
 
 
 def test_save_gives_up_after_three_conflicts_with_a_note() -> None:

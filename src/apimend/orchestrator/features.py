@@ -412,4 +412,6 @@ async def publish_digest(
         return None, issue
     stored = shown.model_copy(update={"number": number, "state": "open"})
     _log.info("features.digest", number=number, entries=len(stored.entries))
-    return stored, DigestIssue(number=number, state="open", url=url, body=body, digest=stored)
+    return stored, DigestIssue(
+        number=number, state="open", url=url, body=body, digest=stored, title=DIGEST_TITLE
+    )

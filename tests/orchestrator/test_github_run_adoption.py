@@ -296,11 +296,13 @@ def test_closed_digest_is_left_closed_and_not_replaced(
 def test_missing_digest_issue_is_not_replaced(
     sample_git_repo: Path, sample_python: Path, remote: Path
 ) -> None:
+    """The issue memory knows is truly gone (deleted, transferred or unlabelled: GitHub
+    no longer lists it). No second digest issue is opened while memory knows a number."""
     fake = FakeGitHub()
     _run(sample_git_repo, sample_python, fake, remote)
     [issue] = _digest_issues(fake)
     number = int(issue["number"])
-    issue["body"] = "A human removed the block."
+    issue["labels"] = []  # no longer listed
 
     result = _run(sample_git_repo, sample_python, fake, remote)
 
@@ -308,6 +310,59 @@ def test_missing_digest_issue_is_not_replaced(
     assert len(_digest_posts(fake)) == 1
     assert _patches(fake, number) == []
     assert result.digest is None
+
+
+def test_removed_digest_block_is_rewritten_with_memory(
+    sample_git_repo: Path, sample_python: Path, remote: Path
+) -> None:
+    """F1: a person replaced the body with plain text; memory still knows the number."""
+    fake = FakeGitHub()
+    first = _run(sample_git_repo, sample_python, fake, remote)
+    [issue] = _digest_issues(fake)
+    number = int(issue["number"])
+    issue["body"] = "A human removed the block."
+
+    result = _run(sample_git_repo, sample_python, fake, remote)
+
+    note = f"digest issue #{number}: data block unreadable; rewritten from memory and this run"
+    assert note in result.notes
+    assert not any("not found" in n for n in result.notes)
+    [patch] = _patches(fake, number)
+    state = parse_digest_meta(patch.json["body"])
+    assert state is not None
+    assert [(e.change_id, e.first_seen_run) for e in state.entries] == [
+        (FEATURE, first.state.run_id)
+    ]
+    assert len(_digest_posts(fake)) == 1
+    assert result.digest is not None
+    assert result.digest.number == number
+
+
+def test_removed_digest_block_and_lost_memory_keep_one_digest_issue(
+    sample_git_repo: Path, sample_python: Path, remote: Path
+) -> None:
+    """F1, the reviewer's probe: run, replace the body with plain text, delete the state
+    branch, run again. Still one digest issue, PATCHed with a fresh block."""
+    fake = FakeGitHub()
+    _run(sample_git_repo, sample_python, fake, remote)
+    [issue] = _digest_issues(fake)
+    number = int(issue["number"])
+    issue["body"] = "A human removed the block."
+    fake.delete_branch_ref("apimend/state")
+
+    result = _run(sample_git_repo, sample_python, fake, remote)
+
+    assert len(_digest_issues(fake)) == 1
+    assert len(_digest_posts(fake)) == 1
+    [patch] = _patches(fake, number)
+    state = parse_digest_meta(patch.json["body"])
+    assert state is not None
+    assert [(e.change_id, e.first_seen_run) for e in state.entries] == [
+        (FEATURE, result.state.run_id)
+    ]
+    stored = _stored(fake).digest
+    assert stored is not None
+    assert stored.number == number
 
 
 def test_garbage_digest_block_is_rebuilt_with_note(

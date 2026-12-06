@@ -14,16 +14,22 @@ from apimend.models.memory import (
     DigestState,
     RepoMemory,
 )
+from apimend.tools.github import DIGEST_TITLE
 
 
 def choose_digest(issues: Sequence[DigestIssue], memory: RepoMemory) -> DigestIssue | None:
-    """The issue numbered in `memory.digest` if listed, else the highest-numbered listed
-    issue, else None. An issue with an unreadable block counts: the number identifies it."""
+    """The issue numbered in `memory.digest` if listed (even with an unreadable block:
+    the number identifies it), else the highest-numbered issue with a readable block,
+    else the highest-numbered issue titled `DIGEST_TITLE` (its block removed or broken),
+    else None. An issue that only quotes the digest marker under another title is never
+    chosen unless memory names it."""
     if memory.digest is not None and memory.digest.number is not None:
         for issue in issues:
             if issue.number == memory.digest.number:
                 return issue
-    return max(issues, key=lambda issue: issue.number, default=None)
+    readable = [issue for issue in issues if issue.digest is not None]
+    titled = [issue for issue in issues if issue.title == DIGEST_TITLE]
+    return max(readable or titled, key=lambda issue: issue.number, default=None)
 
 
 def merge_digest(

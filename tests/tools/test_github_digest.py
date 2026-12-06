@@ -129,3 +129,24 @@ def test_unreadable_digest_issue_is_listed_with_no_state() -> None:
         (1, "open", None),
         (2, "closed", None),
     ]
+
+
+def test_titled_digest_issue_without_block_is_listed_unreadable() -> None:
+    """F1: a person deleted the block. The labelled issue with the digest title is still
+    the digest issue (digest None); another title without the prefix is not."""
+    fake = FakeGitHub()
+    fake.add_item(body="A human removed the block.", kind="issue")["title"] = DIGEST_TITLE
+    fake.add_item(body="plain text", kind="issue")["title"] = "Something else"
+    fake.add_item(body="plain text")["title"] = DIGEST_TITLE  # a PR is never one
+    quoting = fake.add_item(body=f"see {DIGEST_PREFIX}{{x}} -->", kind="issue")
+    quoting["title"] = "Docs"
+
+    async def go() -> list[DigestIssue]:
+        async with _client(fake) as gh:
+            return (await gh.tracked_and_digest())[1]
+
+    digests = asyncio.run(go())
+    assert [(d.number, d.title, d.digest) for d in digests] == [
+        (1, DIGEST_TITLE, None),
+        (4, "Docs", None),
+    ]

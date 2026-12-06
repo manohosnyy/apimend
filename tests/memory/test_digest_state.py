@@ -7,6 +7,7 @@ from apimend.memory.rebuild import rebuild
 from apimend.memory.sync import apply_tracked, with_digest_issue
 from apimend.models import MAX_DIGEST_ENTRIES, DigestEntry, DigestIssue, DigestState
 from apimend.models.memory import ItemRecord, PRMeta, RepoMemory, TrackedItem
+from apimend.tools.github import DIGEST_TITLE
 
 
 def entry(
@@ -34,9 +35,15 @@ def entry(
 
 
 def issue(
-    number: int, digest: DigestState | None, state: Literal["open", "closed"] = "open"
+    number: int,
+    digest: DigestState | None,
+    state: Literal["open", "closed"] = "open",
+    *,
+    title: str = DIGEST_TITLE,
 ) -> DigestIssue:
-    return DigestIssue(number=number, state=state, url=f"u/{number}", body="", digest=digest)
+    return DigestIssue(
+        number=number, state=state, url=f"u/{number}", body="", digest=digest, title=title
+    )
 
 
 def merge(
@@ -117,6 +124,30 @@ def test_choose_digest_prefers_memory_number_then_highest() -> None:
     assert chosen.number == 9
 
     assert choose_digest([], memory) is None
+
+
+def test_choose_digest_readable_block_then_digest_title() -> None:
+    """F1: without memory's number, a readable block wins, then the digest title. An issue
+    that only quotes the prefix under another title is never chosen unless memory names it."""
+    empty = RepoMemory()
+    readable = issue(3, DigestState(entries=[]), title="Renamed by a person")
+    titled = issue(7, None)
+    quoting = issue(9, None, title="Docs")
+
+    chosen = choose_digest([readable, titled, quoting], empty)
+    assert chosen is not None
+    assert chosen.number == 3
+
+    chosen = choose_digest([titled, quoting], empty)
+    assert chosen is not None
+    assert chosen.number == 7
+
+    assert choose_digest([quoting], empty) is None
+
+    named = RepoMemory(digest=DigestState(number=9, entries=[]))
+    chosen = choose_digest([readable, titled, quoting], named)
+    assert chosen is not None
+    assert chosen.number == 9
 
 
 def _pr(number: int, ids: list[str], state: Literal["open", "closed"], merged: bool) -> ItemRecord:

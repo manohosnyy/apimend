@@ -20,7 +20,9 @@ from apimend.errors import BudgetExceededError
 from apimend.models import (
     AddRequiredFieldSpec,
     CallSite,
+    ChangeDefaultSpec,
     ChangeEvent,
+    ChangeTypeSpec,
     Fixability,
     ImpactReport,
     LearnedRule,
@@ -82,6 +84,8 @@ def test_planner_routes_by_fixability(fixability: Fixability, strategy: str, rea
 
 
 ADD = AddRequiredFieldSpec(pointer="/reason", type="string", value_hint="why")
+CHANGE_DEFAULT = ChangeDefaultSpec(pointer="/limit", from_value=10, to_value=20)
+CHANGE_TYPE = ChangeTypeSpec(pointer="/n", from_type="string", to_type="integer")
 
 
 @pytest.mark.parametrize(
@@ -89,6 +93,9 @@ ADD = AddRequiredFieldSpec(pointer="/reason", type="string", value_hint="why")
     [
         ("report_only", [ManualSpec(guidance="g")], True, "report_only"),
         ("auto", [RENAME], True, "codemod"),
+        ("auto", [CHANGE_DEFAULT], True, "codemod"),
+        ("auto", [CHANGE_TYPE], True, "llm_edit"),
+        ("auto", [CHANGE_TYPE], False, "escalate"),
         ("auto", [ADD], True, "llm_edit"),
         ("auto", [ADD], False, "escalate"),
         ("assisted", [ADD], True, "llm_edit"),

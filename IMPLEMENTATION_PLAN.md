@@ -238,6 +238,8 @@ Recorded 2026-12-04: `uv run apimend fix <copy of examples/sample-repo> --local 
 
 **Demo:** reject a PR with a comment, run again (no re-proposal), then ask for a change on another PR and watch it update.
 
+Recorded 2026-12-06 on [manohosnyy/apimend-demo](https://github.com/manohosnyy/apimend-demo) (private), from GitHub Actions with the example workflows (action pinned to f737215) and `openai-chat:nvidia/nemotron-3-ultra-550b-a55b`: the first run reported "2 already handled" and rebuilt memory on `apimend/state` from PR #1's metadata; `/apimend fix add a short comment above each assignees line …` on PR #1 pushed verified commit `5281db1` (tests, contract and Critic passed) with a reply; closing PR #1 with "we're moving this bot to the GraphQL API" and running again recorded `outcome: closed` with that reason (`learned: true`) in memory and the PR's meta block, and opened nothing. Same PR for both halves, in the opposite order.
+
 ---
 
 ## S9: Behavioral, auth and SDK changes

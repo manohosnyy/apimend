@@ -443,16 +443,22 @@ class _ZeroKey(PayloadAnalysis):
     """A minimal payload codemod: sets the pointer's key to 0 in a dict literal."""
 
     follow_conditionals = True
+    returns_unresolved = False  # return "unresolved" from hooks instead of raising
+
+    def _unresolved(self, detail: str) -> SiteStatus:
+        if self.returns_unresolved:
+            return "unresolved"
+        raise SiteDecision("unresolved", detail)
 
     def edit_in(
         self, node: cst.BaseExpression, edits: NodeEdits, *, extra_keys: bool
     ) -> SiteStatus:
         if not isinstance(node, cst.Dict):
-            raise SiteDecision("unresolved", "not a dict literal")
+            return self._unresolved("not a dict literal")
         found = False
         for element in node.elements:
             if not isinstance(element, cst.DictElement):
-                raise SiteDecision("unresolved", "spread")
+                return self._unresolved("spread")
             if (
                 isinstance(element.key, cst.SimpleString)
                 and element.key.evaluated_value == self.key
@@ -466,13 +472,31 @@ class _ZeroKey(PayloadAnalysis):
     ) -> str:
         return "unknown"
 
+    def on_missing_parent(self, segment: str, *, unknown: bool) -> SiteStatus:
+        return self._unresolved("missing parent") if self.returns_unresolved else "not_present"
 
-def _zero_key(source: str, *, follow: bool = True) -> tuple[str, SiteStatus]:
+    def on_no_argument(self, call: cst.Call, edits: NodeEdits) -> SiteStatus:
+        edits.nodes[id(call)] = cst.parse_expression("added()")
+        return self._unresolved("no argument")
+
+
+class _ZeroKeyReturns(_ZeroKey):
+    returns_unresolved = True
+
+
+def _zero_key(
+    source: str,
+    *,
+    follow: bool = True,
+    segments: tuple[str, ...] = ("limit",),
+    line: int = 2,
+    analysis_type: type[_ZeroKey] = _ZeroKey,
+) -> tuple[str, SiteStatus]:
     wrapper = MetadataWrapper(cst.parse_module(dedent(source)))
-    analysis = _ZeroKey(wrapper, kwargs=("params",), segments=["limit"])
+    analysis = analysis_type(wrapper, kwargs=("params",), segments=list(segments))
     analysis.follow_conditionals = follow
     edits = NodeEdits()
-    result = analysis.site(2, 1, edits)
+    result = analysis.site(line, 1, edits)
     return wrapper.module.visit(ApplyEdits(edits)).code, result.status
 
 
@@ -513,3 +537,53 @@ def test_follow_conditionals_edits_both_branches() -> None:
 
     # Off by default (as for rename_field): a conditional is not a mapping.
     assert _zero_key(both, follow=False) == (dedent(both), "unresolved")
+
+
+def test_follow_conditionals_under_a_parent_or_passed_directly() -> None:
+    nested = """\
+        params = {"page": {"limit": 5} if c else {"limit": 7}}
+        requests.get(URL, params=params)
+        """
+    out, status = _zero_key(nested, segments=("page", "limit"))
+    assert status == "applied"
+    assert out.startswith('params = {"page": {"limit": 0} if c else {"limit": 0}}')
+
+    direct = """\
+        requests.get(URL, params={"limit": 5} if c else {"limit": 7})
+        """
+    out, status = _zero_key(direct, line=1)
+    assert status == "applied"
+    assert out == 'requests.get(URL, params={"limit": 0} if c else {"limit": 0})\n'
+
+    # A branch that is not a mapping makes the conditional not a mapping.
+    not_mapping = """\
+        params = {"limit": 5} if c else None
+        requests.get(URL, params=params)
+        """
+    assert _zero_key(not_mapping) == (dedent(not_mapping), "unresolved")
+
+
+def test_a_returned_unresolved_discards_the_sites_edits() -> None:
+    spread = """\
+        params = {"limit": 5} if c else {**base}
+        requests.get(URL, params=params)
+        """
+    assert _zero_key(spread, analysis_type=_ZeroKeyReturns) == (dedent(spread), "unresolved")
+
+    missing = """\
+        params = {"page": {"limit": 5}} if c else {}
+        requests.get(URL, params=params)
+        """
+    assert _zero_key(missing, segments=("page", "limit"), analysis_type=_ZeroKeyReturns) == (
+        dedent(missing),
+        "unresolved",
+    )
+
+    no_argument = """\
+        requests.get(URL)
+        """
+    for analysis_type in (_ZeroKey, _ZeroKeyReturns):
+        assert _zero_key(no_argument, line=1, analysis_type=analysis_type) == (
+            dedent(no_argument),
+            "unresolved",
+        )

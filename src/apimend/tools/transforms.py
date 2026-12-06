@@ -91,6 +91,14 @@ def _worst(*statuses: SiteStatus) -> SiteStatus:
     return max(statuses, key=_STATUS_RANK.__getitem__)
 
 
+def _settled(status: SiteStatus) -> SiteStatus:
+    """`status`, unless a hook returned `unresolved` instead of raising: then raise, so
+    the site's pending edits (another branch's, say) are discarded."""
+    if status == "unresolved":
+        raise SiteDecision("unresolved", "the codemod cannot prove the edit is safe")
+    return status
+
+
 class PayloadAnalysis:
     """Finds the payload a call sends and walks it to the pointer's last segment.
 
@@ -98,7 +106,13 @@ class PayloadAnalysis:
     the `json=` / `data=` / `params=` argument (a dict literal, a `dict(...)` call, or a
     local name bound exactly once to one, whose other uses are checked), and walks the
     pointer's parent segments. Subclasses supply the edit through the hooks below;
-    anything the walk cannot prove raises `SiteDecision("unresolved", ...)`.
+    anything the walk cannot prove raises `SiteDecision("unresolved", ...)`. Hooks
+    should signal unresolved the same way, by raising (with a detail); a returned
+    `"unresolved"` is also safe: the site's edits are all discarded either way.
+
+    Not to be confused with `payload_transforms._PayloadAnalysis`, which follows a
+    webhook payload a handler *reads* (`payload_shape_change`); this one edits the
+    payload a call *sends*.
     """
 
     follow_conditionals: bool = False
@@ -131,24 +145,28 @@ class PayloadAnalysis:
         self, node: cst.BaseExpression, edits: NodeEdits, *, extra_keys: bool
     ) -> SiteStatus:
         """The edit inside the mapping `node` that holds the pointer's last segment.
-        `extra_keys` means keys we cannot see may be added to it elsewhere."""
+        `extra_keys` means keys we cannot see may be added to it elsewhere. Signal
+        unresolved by raising `SiteDecision` (a returned "unresolved" is also safe)."""
         raise NotImplementedError
 
     def on_store(
         self, name: str, key: cst.SimpleString | None, store: cst.Subscript, edits: NodeEdits
     ) -> str:
         """`name[key] = v` / `del name[key]` (`key` is None when not a string literal):
-        'applied' (edited), 'unknown' (adds keys we cannot see) or ''."""
+        'applied' (edited), 'unknown' (adds keys we cannot see) or ''. Signal
+        unresolved by raising `SiteDecision`."""
         raise NotImplementedError
 
     def on_missing_parent(self, segment: str, *, unknown: bool) -> SiteStatus:
-        """The parent `segment` is absent; `unknown` means it may still be sent."""
+        """The parent `segment` is absent; `unknown` means it may still be sent. Signal
+        unresolved by raising `SiteDecision` (a returned "unresolved" is also safe)."""
         if unknown:
             raise SiteDecision("unresolved", f"cannot tell whether {segment!r} is sent")
         return "not_present"
 
     def on_no_argument(self, call: cst.Call, edits: NodeEdits) -> SiteStatus:
-        """`call` passes none of the payload keywords."""
+        """`call` passes none of the payload keywords. Signal unresolved by raising
+        `SiteDecision` (a returned "unresolved" is also safe)."""
         if any(a.star == "**" for a in call.args):
             raise SiteDecision("unresolved", "the payload may be passed through **kwargs")
         return "not_present"
@@ -186,12 +204,12 @@ class PayloadAnalysis:
         ]
         pending = NodeEdits()
         if not args:
-            status = self.on_no_argument(call, pending)
+            status = _settled(self.on_no_argument(call, pending))
             edits.nodes.update(pending.nodes)
             return status, ""
         statuses: list[SiteStatus] = []
         for kwarg, value in args:
-            statuses.append(self._argument(kwarg, value, call, pending))
+            statuses.append(_settled(self._argument(kwarg, value, call, pending)))
         edits.nodes.update(pending.nodes)
         return ("applied", "") if "applied" in statuses else ("not_present", "")
 
@@ -233,7 +251,7 @@ class PayloadAnalysis:
         edit the mapping holding the last segment. A conditional (only a mapping when
         `follow_conditionals`) is walked down both branches."""
         path = self.parent_path if path is None else path
-        if isinstance(node, cst.IfExp):
+        if isinstance(node, cst.IfExp):  # callers gate on _is_mapping (follow_conditionals)
             return _worst(
                 self._mapping(node.body, edits, extra_keys=extra_keys, path=path),
                 self._mapping(node.orelse, edits, extra_keys=extra_keys, path=path),
@@ -365,7 +383,7 @@ class PayloadAnalysis:
         self._check_uses(name, call, nodes)
         extra = self._subscript_stores(name, nodes, edits)
         status = self._mapping(value, edits, extra_keys=extra == "unknown")
-        return "applied" if extra == "applied" else status
+        return _worst("applied" if extra == "applied" else "not_present", status)
 
     def _bound_value(self, target: cst.Name) -> cst.BaseExpression | None:
         """The value of `target = <value>` or `target: T = <value>`, else None."""

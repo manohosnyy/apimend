@@ -229,7 +229,7 @@ Recorded 2026-12-04: `uv run apimend fix <copy of examples/sample-repo> --local 
 - [x] Record outcomes: merged, closed-unmerged with a short summary of the reason; never re-propose rejected changes unless the manifest changes.
 - [x] Learned conventions fed to Planner/Fixer; `conventions:` in config always wins.
 - [x] Comment-triggered runs: `/apimend fix <instruction>` and review comments on apimend PRs → Liaison/Fixer update the same PR.
-- [ ] Adoption policy: digest issue updated in place, piggyback notes on migration PRs, `adoption: pr` opt-in.
+- [x] Adoption policy: digest issue updated in place, piggyback notes on migration PRs, `adoption: pr` opt-in.
 
 **Done when**
 - [x] Deleting the state branch and re-running rebuilds equivalent memory from PR metadata (test).

@@ -11,14 +11,20 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from apimend.models import Fixability, OperationRef
+from apimend.models import Fixability, Location, OperationRef
 from apimend.registry.kinds import KindRegistry
 from apimend.registry.schema import (
+    AddOptionalHeaderTransform,
     AddRequiredFieldTransform,
     Change,
+    ChangeDefaultTransform,
+    ChangeEnumTransform,
+    ChangeTypeTransform,
     Manifest,
+    MoveFieldTransform,
     OperationTarget,
     PayloadShapeChangeTransform,
+    RemoveFieldTransform,
     RenameFieldTransform,
     ReplaceOperation,
     ReplaceOperationTransform,
@@ -180,11 +186,16 @@ def _target_problems(change: Change, specs: SpecPair) -> list[str]:
     from_fields = request_fields(specs.from_document, op, location)
     to_fields = request_fields(specs.to_document, op, location)
 
-    def check(label: str, pointer: str, fields: frozenset[str] | None, which: str) -> None:
-        if fields is not None and normalize_pointer(pointer, location) not in fields:
+    def check(
+        label: str,
+        pointer: str,
+        fields: frozenset[str] | None,
+        which: str,
+        at: Location = location,
+    ) -> None:
+        if fields is not None and normalize_pointer(pointer, at) not in fields:
             problems.append(
-                f"{change.id}: {label} {pointer} is not a {location} field of {op} "
-                f"in the {which} spec"
+                f"{change.id}: {label} {pointer} is not a {at} field of {op} in the {which} spec"
             )
 
     for transform in change.migration.transforms:
@@ -194,6 +205,45 @@ def _target_problems(change: Change, specs: SpecPair) -> list[str]:
         elif isinstance(transform, AddRequiredFieldTransform):
             pointer = transform.add_required_field.pointer
             check("add_required_field.pointer", pointer, to_fields, "to_version")
+        elif isinstance(transform, ChangeDefaultTransform):
+            pointer = transform.change_default.pointer
+            check("change_default.pointer", pointer, from_fields, "from_version")
+            check("change_default.pointer", pointer, to_fields, "to_version")
+        elif isinstance(transform, ChangeEnumTransform):
+            pointer = transform.change_enum.pointer
+            check("change_enum.pointer", pointer, from_fields, "from_version")
+            check("change_enum.pointer", pointer, to_fields, "to_version")
+        elif isinstance(transform, ChangeTypeTransform):
+            pointer = transform.change_type.pointer
+            check("change_type.pointer", pointer, from_fields, "from_version")
+            check("change_type.pointer", pointer, to_fields, "to_version")
+        elif isinstance(transform, RemoveFieldTransform):
+            pointer = transform.remove_field.pointer
+            check("remove_field.pointer", pointer, from_fields, "from_version")
+        elif isinstance(transform, MoveFieldTransform):
+            src, dst = transform.move_field.from_, transform.move_field.to
+            check(
+                "move_field.from",
+                src.pointer,
+                request_fields(specs.from_document, op, src.location),
+                "from_version",
+                src.location,
+            )
+            check(
+                "move_field.to",
+                dst.pointer,
+                request_fields(specs.to_document, op, dst.location),
+                "to_version",
+                dst.location,
+            )
+        elif isinstance(transform, AddOptionalHeaderTransform):
+            check(
+                "add_optional_header.name",
+                transform.add_optional_header.name,
+                request_fields(specs.to_document, op, "request.header"),
+                "to_version",
+                "request.header",
+            )
     return problems
 
 

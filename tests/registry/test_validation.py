@@ -18,6 +18,10 @@ from apimend.registry.schema import (
     Change,
     ChangeDefault,
     ChangeDefaultTransform,
+    ChangeEnum,
+    ChangeEnumTransform,
+    ChangeType,
+    ChangeTypeTransform,
     Manifest,
     Manual,
     ManualTransform,
@@ -351,8 +355,41 @@ def test_change_default_pointer_checked_in_both_specs(manifest: Manifest, specs:
         )
 
     assert run("limit") == []
+    assert run("/limit") == []
     assert run("/page_size") == [
         f"{CHANGE_ID}: change_default.pointer /page_size is not a request.query field of "
+        f"GET /v1/charges in the {which} spec"
+        for which in ("from_version", "to_version")
+    ]
+
+
+def _query_change(manifest: Manifest, transform: Any) -> Manifest:
+    target = _target(manifest, "GET /v1/charges", "request.query")
+    migration = Migration(transforms=[transform])
+    return _with_change(manifest, target=target, fixability="assisted", migration=migration)
+
+
+def test_change_enum_pointer_checked_in_both_specs(manifest: Manifest, specs: SpecPair) -> None:
+    def run(pointer: str) -> list[str]:
+        enum = ChangeEnum(pointer=pointer, mapping={"old": "new"})
+        return _problems(_query_change(manifest, ChangeEnumTransform(change_enum=enum)), specs)
+
+    assert run("/customer") == []
+    assert run("/status") == [
+        f"{CHANGE_ID}: change_enum.pointer /status is not a request.query field of "
+        f"GET /v1/charges in the {which} spec"
+        for which in ("from_version", "to_version")
+    ]
+
+
+def test_change_type_pointer_checked_in_both_specs(manifest: Manifest, specs: SpecPair) -> None:
+    def run(pointer: str) -> list[str]:
+        change = ChangeType.model_validate({"pointer": pointer, "from": "integer", "to": "string"})
+        return _problems(_query_change(manifest, ChangeTypeTransform(change_type=change)), specs)
+
+    assert run("/limit") == []
+    assert run("/page_size") == [
+        f"{CHANGE_ID}: change_type.pointer /page_size is not a request.query field of "
         f"GET /v1/charges in the {which} spec"
         for which in ("from_version", "to_version")
     ]

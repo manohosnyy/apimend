@@ -414,7 +414,16 @@ def operation_schema(
 def _deterministic(transform: Transform) -> bool:
     if isinstance(transform, RenameFieldTransform | ReplaceOperationTransform):
         return True
+    if isinstance(
+        transform,
+        ChangeDefaultTransform | ChangeEnumTransform | RemoveFieldTransform | MoveFieldTransform,
+    ):
+        return True
     return isinstance(transform, BumpVersionTransform) and transform.bump_version.header is not None
+
+
+def _clean_scalar(value: bool | int | float | str | None) -> bool | int | float | str | None:
+    return sanitize(value, SUMMARY_CHARS) if isinstance(value, str) else value
 
 
 def _clean_transform(transform: Transform) -> dict[str, Any]:
@@ -425,6 +434,31 @@ def _clean_transform(transform: Transform) -> dict[str, Any]:
         data["add_required_field"]["type"] = sanitize(transform.add_required_field.type, 40)
         data["add_required_field"]["value_hint"] = sanitize(
             transform.add_required_field.value_hint, SUMMARY_CHARS
+        )
+    elif isinstance(transform, ChangeDefaultTransform):
+        # exclude_none must not drop an explicit null `from` / `to`
+        d = transform.change_default
+        data["change_default"]["from"] = _clean_scalar(d.from_)
+        data["change_default"]["to"] = _clean_scalar(d.to)
+    elif isinstance(transform, ChangeEnumTransform):
+        data["change_enum"]["mapping"] = {
+            sanitize(k, SUMMARY_CHARS): sanitize(v, SUMMARY_CHARS)
+            for k, v in transform.change_enum.mapping.items()
+        }
+    elif isinstance(transform, ErrorContractChangeTransform):
+        for name in ("added_codes", "removed_codes", "related"):
+            data["error_contract_change"][name] = [
+                sanitize(c, SUMMARY_CHARS) for c in getattr(transform.error_contract_change, name)
+            ]
+    elif isinstance(transform, AddOptionalHeaderTransform):
+        data["add_optional_header"]["value_hint"] = sanitize(
+            transform.add_optional_header.value_hint, SUMMARY_CHARS
+        )
+    elif isinstance(transform, ChangeTypeTransform) and transform.change_type.convert:
+        data["change_type"]["convert"] = sanitize(transform.change_type.convert, SUMMARY_CHARS)
+    elif isinstance(transform, RemoveFieldTransform) and transform.remove_field.replacement_note:
+        data["remove_field"]["replacement_note"] = sanitize(
+            transform.remove_field.replacement_note, SUMMARY_CHARS
         )
     return data
 

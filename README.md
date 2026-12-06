@@ -99,6 +99,7 @@ adoption: digest   # off | digest | pr
 ```
 
 - `digest` (default): one issue titled "API opportunities (apimend)", updated in place each run, lists the features with the call sites they would touch. Close it to turn suggestions off: apimend leaves a closed digest closed and opens no new one.
+- Every run re-analyses the features still listed: one Analyst pass, which is a model call per feature when the Analyst uses an LLM.
 - Migration PRs get a "Related API opportunities" note when a feature touches a call site the PR already changes.
 - `pr`: also opens a standalone feature PR on `apimend/<release>-features` when a verified fix exists. A feature that can't be verified stays in the digest. While your repo has unmerged migrations a feature fix can't verify, and each run still spends model budget on it.
 - `off`: no suggestions. apimend stops updating an existing digest issue but leaves it open; closing it is up to your team.

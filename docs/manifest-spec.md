@@ -257,6 +257,10 @@ changes:
 - If a change can't be expressed with transforms, use `manual` + `guidance`. The Planner treats `manual` as LLM-edit-or-escalate, never as a deterministic codemod.
 - `change_default` with `preserve: explicit_old_value` is the safe default: behavior stays the same, and the PR body tells the reviewer the new default exists.
 - `report_only` changes may contain only `manual` transforms.
+- Query pointers may be written `limit` or `/limit`; body pointers start with `/`.
+- `change_default`'s `preserve` takes only `explicit_old_value` (v0.3): the fix pins the old default where the call does not send the field.
+- `move_field`'s `from` and `to` are `{location, pointer}` objects with a `request.*` location (`request.body`, `request.query`, `request.header`, `request.path`).
+- `error_contract_change` targets a `response.*` location; request-side transforms need a `request.*` location.
 - `change_auth_header` changes only the scheme/header name around a credential reference; the credential expression itself (env var, secret manager call) is moved unchanged (§11).
 
 ## 7. Trust tiers (`release.provenance`)

@@ -136,9 +136,10 @@ def transform_violations(
     to_spec: Mapping[str, Any],
     from_spec: Mapping[str, Any] | None,
 ) -> list[ContractViolation]:
-    """What the spec alone can't catch, per transform of every edited plan: a renamed
-    field still sent, a required field missing, the replaced operation still called,
-    the old version header still sent."""
+    """What the spec alone can't catch, per transform of every edited plan: a renamed,
+    removed or moved field still sent; a required field, pinned default or moved field
+    missing; an old enum value still sent; an added optional header missing; the
+    replaced operation still called; the old version header still sent."""
     found: list[ContractViolation] = []
     for plan in plans:
         operation = plan.operation

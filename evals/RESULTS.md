@@ -38,7 +38,7 @@ Two pipeline bugs were found on the way and fixed before this run:
 
 In an earlier, pre-fix run of charge-lookup Mistral insisted on editing `urls.py` and the change ended as an issue; in the clean run it fixed the call site instead. Both outcomes are safe; the first is a miss.
 
-## 2026-12-06, S9 payload transforms (`ledger-*`), Mistral Large 4 (NVIDIA free endpoint): 7/7 verified, 0 bad PRs
+## 2026-12-06, S9 payload transforms (`ledger-*`), Mistral Large 4 (NVIDIA free endpoint): 7/7 verified (6 with behavioral or contract evidence, 1 Critic-only), 0 bad PRs
 
 Commit `06c28cf` (cases) on `feat/s9-payload-transforms`, model `openai-chat:mistralai/mistral-large-4-1t-a52b` through NVIDIA's endpoint, one process per case, run in parallel:
 
@@ -57,11 +57,14 @@ uv run python -m evals.run --suite fix --model openai-chat:mistralai/mistral-lar
 | ledger-idempotency-key | `add_optional_header` | `draft_pr` | **verified** | 1 | round 1 left a `NameError` (`uuid` not imported: 3 tests failed); round 2 added the import. Header is `{**_headers(), "Idempotency-Key": str(uuid.uuid4())}` |
 | ledger-card-velocity | `error_contract_change` | `draft_pr` | **verified** | 0 | new `CardVelocityExceeded(CardDeclined)`, raised for a 402 `card_velocity_exceeded`; the repo's velocity test was tightened. tests (8), contract, Critic passed |
 
-**Verified: 7/7 (100%). Bad PRs: 0.** One run per case, a single sample.
+**Verified: 7/7 (100%), of which 6 have behavioral or contract evidence and 1 (`ledger-card-velocity`) is Critic-only. Bad PRs: 0.** One run per case, a single sample.
+
+The evidence is not equal across the seven. Six cases rest on a deterministic check that fails without the fix: the contract (refund-reason, statement-descriptor, customer-moved, refund-amount-string) or the Verifier's transform check (default-limit, idempotency-key). `ledger-card-velocity` has neither: its repo test and the contract both pass on the unfixed code, so only the Critic judged the new behavior. Read its "verified" as the Critic's verdict, not as proof, and the deterministic result as 6/6.
 
 Notes:
 - The scorer counted the four codemod cases as 0/1 on the first run: it required a passing Critic check, but a deterministic fix routes to a plain `pr` and runs no Critic (policy: LLM work is a draft PR). `evals/scoring.py` now asks for the Critic only when the change was routed to a `draft_pr`; the four codemod cases were re-run after that and scored 1/1. The existing "needs a passed Critic" test still holds for `draft_pr`.
 - Evidence per exempt case: default-limit and idempotency-key are checked by the Verifier's transform check; card-velocity (verified: tests, contract, Critic) rests on the Critic alone for the new behavior.
+- Planned follow-up: an eval-only hidden behavior test that the scorer runs after the fix (for card-velocity, one that asserts the new exception and no immediate retry), so a Critic-only case gets a deterministic oracle.
 - Each case has its own `to_spec` with only its change (see `README.md`), so the other cases' unfixed call sites don't fail the contract.
 - `ledger-card-velocity` was slow: the first run was killed after about 40 minutes with no result (the endpoint was slow during the Fixer step; nothing was logged, so the cause is unknown) and re-run once; the second took about 20 minutes.
 - Cost is not priced for this endpoint.

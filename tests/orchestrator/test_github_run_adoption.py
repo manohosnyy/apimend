@@ -516,6 +516,28 @@ def test_adoption_off_skips_features_and_adds_no_note(
     assert _stored(fake).digest is None
 
 
+def test_adoption_off_leaves_an_existing_digest_alone(
+    sample_git_repo: Path, sample_python: Path, remote: Path
+) -> None:
+    """F3: `adoption: off` maintains no digest. A PR now adopts the feature, which would
+    mark its entry "Adopted in #N" and PATCH the issue if the digest were maintained."""
+    fake = FakeGitHub()
+    _run(sample_git_repo, sample_python, fake, remote)
+    [issue] = _digest_issues(fake)
+    number = int(issue["number"])
+    body = issue["body"]
+    before = _stored(fake).digest
+    _open_pr(fake, (FEATURE,))
+
+    result = _run(sample_git_repo, sample_python, fake, remote, adoption="off")
+
+    assert _patches(fake, number) == []
+    assert len(_digest_posts(fake)) == 1
+    assert issue["body"] == body
+    assert result.digest is None
+    assert _stored(fake).digest == before
+
+
 def test_deleting_state_branch_rebuilds_digest_equal(
     sample_git_repo: Path, sample_python: Path, remote: Path
 ) -> None:

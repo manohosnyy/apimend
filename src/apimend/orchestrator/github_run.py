@@ -312,7 +312,8 @@ async def run_github(
             changed.add(created.number)
         stored: DigestState | None = None
         digest: DigestIssue | None = None
-        if write:
+        # `adoption: off` maintains no digest: no open, no PATCH; memory keeps its state.
+        if write and config.adoption != "off":
             entries = (
                 digest_entries(feature_state, features, feature_decisions, initial.run_id)
                 if feature_state is not None and features is not None

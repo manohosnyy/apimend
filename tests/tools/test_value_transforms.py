@@ -1,0 +1,490 @@
+"""Before/after tests for `change_default`, `change_enum` and `remove_field` (spec §6)."""
+
+from __future__ import annotations
+
+import os
+from collections.abc import Callable, Mapping
+from pathlib import Path
+from textwrap import dedent
+
+import pytest
+
+from apimend.errors import ToolError
+from apimend.models import Location
+from apimend.tools.transforms import SiteEdit
+from apimend.tools.value_transforms import (
+    apply_change_default,
+    apply_change_enum,
+    apply_remove_field,
+    change_default_in_source,
+    change_enum_in_source,
+    python_literal,
+    remove_field_in_source,
+)
+
+ENUM: Mapping[str, str] = {"requested_by_customer": "customer_request"}
+
+
+def _default(
+    source: str,
+    site: tuple[int, int] = (1, 1),
+    *,
+    location: Location = "request.query",
+    pointer: str = "/limit",
+    value: str | int | float | bool | None = 10,
+) -> tuple[str, SiteEdit]:
+    out, [edit] = change_default_in_source(
+        dedent(source), sites=[site], location=location, pointer=pointer, value=value
+    )
+    return out, edit
+
+
+def _enum(
+    source: str,
+    site: tuple[int, int] = (1, 1),
+    *,
+    location: Location = "request.body",
+    pointer: str = "/reason",
+) -> tuple[str, SiteEdit]:
+    out, [edit] = change_enum_in_source(
+        dedent(source), sites=[site], location=location, pointer=pointer, mapping=ENUM
+    )
+    return out, edit
+
+
+def _remove(
+    source: str,
+    site: tuple[int, int] = (1, 1),
+    *,
+    location: Location = "request.body",
+    pointer: str = "/legacy",
+) -> tuple[str, SiteEdit]:
+    out, [edit] = remove_field_in_source(
+        dedent(source), sites=[site], location=location, pointer=pointer
+    )
+    return out, edit
+
+
+# change_default ---------------------------------------------------------------------
+
+
+def test_change_default_pins_the_old_value_in_a_literal() -> None:
+    out, edit = _default('requests.get(URL, params={"customer": c})\n')
+
+    assert out == 'requests.get(URL, params={"customer": c, "limit": 10})\n'
+    assert edit.status == "applied"
+
+    out, edit = _default("requests.get(URL, params=dict(customer=c))\n")
+    assert out == "requests.get(URL, params=dict(customer=c, limit=10))\n"
+    assert edit.status == "applied"
+
+    out, edit = _default("requests.get(URL, params={})\n", value="desc", pointer="/order")
+    assert out == 'requests.get(URL, params={"order": "desc"})\n'
+
+
+def test_change_default_adds_params_when_absent() -> None:
+    out, edit = _default("requests.get(URL)\n")
+
+    assert out == 'requests.get(URL, params={"limit": 10})\n'
+    assert edit.status == "applied"
+
+    out, edit = _default("requests.get(URL, timeout=5)\n")
+    assert out == 'requests.get(URL, timeout=5, params={"limit": 10})\n'
+
+    # The payload may already travel through **kwargs: we cannot tell.
+    kwargs = "requests.get(URL, **options)\n"
+    out, edit = _default(kwargs)
+    assert (out, edit.status) == (kwargs, "unresolved")
+
+    # `requests.get(url, params)` passes params positionally.
+    positional = "requests.get(URL, query)\n"
+    out, edit = _default(positional)
+    assert (out, edit.status) == (positional, "unresolved")
+
+
+def test_change_default_keeps_an_explicit_value() -> None:
+    source = 'requests.get(URL, params={"limit": 50})\n'
+    out, edit = _default(source)
+
+    assert out == source
+    assert edit.status == "not_present"
+    assert "already sends `limit`" in edit.detail
+
+    stored = """\
+        def page(n):
+            params = {"customer": c}
+            params["limit"] = n
+            return requests.get(URL, params=params)
+        """
+    out, edit = _default(stored, (4, 12))
+    assert (out, edit.status) == (dedent(stored), "not_present")
+
+
+def test_change_default_pins_both_branches_of_a_conditional() -> None:
+    source = """\
+        def list_charges(customer=None):
+            params = {"customer": customer} if customer else {}
+            with requests.Session() as session:
+                response = session.get(URL, params=params, timeout=TIMEOUT)
+            return response.json()
+        """
+    out, edit = _default(source, (4, 20))
+
+    assert edit.status == "applied"
+    assert out == dedent(
+        """\
+        def list_charges(customer=None):
+            params = {"customer": customer, "limit": 10} if customer else {"limit": 10}
+            with requests.Session() as session:
+                response = session.get(URL, params=params, timeout=TIMEOUT)
+            return response.json()
+        """
+    )
+
+
+def test_change_default_on_body_without_payload_is_unresolved() -> None:
+    source = "requests.post(URL)\n"
+    out, edit = _default(source, location="request.body")
+
+    assert (out, edit.status) == (source, "unresolved")
+    assert "body" in edit.detail
+
+
+def test_change_default_missing_parent_is_unresolved() -> None:
+    source = 'requests.get(URL, params={"customer": c})\n'
+    out, edit = _default(source, pointer="/page/limit")
+
+    assert (out, edit.status) == (source, "unresolved")
+
+
+def test_change_default_keeps_a_multiline_layout() -> None:
+    out, edit = _default(
+        """\
+        requests.get(
+            URL,
+            params={
+                "customer": c,  # who
+            },
+        )
+        """
+    )
+
+    assert edit.status == "applied"
+    assert out == dedent(
+        """\
+        requests.get(
+            URL,
+            params={
+                "customer": c,  # who
+                "limit": 10,
+            },
+        )
+        """
+    )
+
+    out, _ = _default(
+        """\
+        requests.get(
+            URL,
+            timeout=5,  # seconds
+        )
+        """
+    )
+    assert out == dedent(
+        """\
+        requests.get(
+            URL,
+            timeout=5,  # seconds
+            params={"limit": 10},
+        )
+        """
+    )
+
+
+# change_enum ------------------------------------------------------------------------
+
+
+def test_change_enum_rewrites_a_literal() -> None:
+    out, edit = _enum('requests.post(URL, json={"reason": "requested_by_customer"})\n')
+
+    assert out == 'requests.post(URL, json={"reason": "customer_request"})\n'
+    assert edit.status == "applied"
+
+    out, edit = _enum("requests.post(URL, json={'reason': 'requested_by_customer'})\n")
+    assert out == "requests.post(URL, json={'reason': 'customer_request'})\n"
+    assert edit.status == "applied"
+
+    out, edit = _enum("requests.post(URL, json=dict(reason='requested_by_customer'))\n")
+    assert out == "requests.post(URL, json=dict(reason='customer_request'))\n"
+
+
+def test_change_enum_rewrites_a_subscript_store() -> None:
+    out, edit = _enum(
+        """\
+        def refund(c):
+            body = {"charge": c}
+            body["reason"] = "requested_by_customer"
+            return requests.post(URL, json=body)
+        """,
+        (4, 12),
+    )
+
+    assert edit.status == "applied"
+    assert 'body["reason"] = "customer_request"' in out
+
+
+def test_change_enum_leaves_computed_values_unresolved() -> None:
+    source = """\
+        REASON = "requested_by_customer"
+        requests.post(URL, json={"reason": REASON})
+        """
+    out, edit = _enum(source, (2, 1))
+
+    assert (out, edit.status) == (dedent(source), "unresolved")
+    assert "`reason` is computed" in edit.detail
+
+    stored = """\
+        def refund(c, why):
+            body = {"charge": c}
+            body["reason"] = why
+            return requests.post(URL, json=body)
+        """
+    out, edit = _enum(stored, (4, 12))
+    assert (out, edit.status) == (dedent(stored), "unresolved")
+
+
+def test_change_enum_other_literal_is_not_present() -> None:
+    source = 'requests.post(URL, json={"reason": "fraudulent"})\n'
+    out, edit = _enum(source)
+
+    assert (out, edit.status) == (source, "not_present")
+
+    absent = 'requests.post(URL, json={"amount": 1})\n'
+    assert _enum(absent)[1].status == "not_present"
+
+
+# remove_field -----------------------------------------------------------------------
+
+
+def test_remove_field_drops_the_key() -> None:
+    out, edit = _remove(
+        'requests.post(URL, json={"amount": 1, "legacy": True, "currency": "usd"})\n'
+    )
+    assert out == 'requests.post(URL, json={"amount": 1, "currency": "usd"})\n'
+    assert edit.status == "applied"
+
+    out, edit = _remove('requests.post(URL, json={"amount": 1, "legacy": True})\n')
+    assert out == 'requests.post(URL, json={"amount": 1})\n'
+
+    out, edit = _remove('requests.post(URL, json={"legacy": True})\n')
+    assert out == "requests.post(URL, json={})\n"
+    assert edit.status == "applied"
+
+    out, edit = _remove("requests.post(URL, json=dict(a=1, legacy=2))\n")
+    assert out == "requests.post(URL, json=dict(a=1))\n"
+    assert edit.status == "applied"
+
+    absent = 'requests.post(URL, json={"amount": 1})\n'
+    out, edit = _remove(absent)
+    assert (out, edit.status) == (absent, "not_present")
+
+
+def test_remove_field_keeps_a_multiline_layout() -> None:
+    out, _ = _remove(
+        """\
+        requests.post(
+            URL,
+            json={
+                "amount": 1,  # cents
+                "legacy": True,  # old flag
+            },
+        )
+        """
+    )
+    assert out == dedent(
+        """\
+        requests.post(
+            URL,
+            json={
+                "amount": 1,  # cents
+            },
+        )
+        """
+    )
+
+    out, _ = _remove(
+        """\
+        requests.post(
+            URL,
+            json={
+                "amount": 1,
+                "legacy": True,
+                "currency": "usd",
+            },
+        )
+        """
+    )
+    assert '"amount": 1,\n        "currency": "usd",\n    },' in out
+
+
+def test_remove_field_leaves_later_stores_unresolved() -> None:
+    source = """\
+        payload = {"amount": 1, "legacy": True}
+        payload["legacy"] = x
+        requests.post(URL, json=payload)
+        """
+    out, edit = _remove(source, (3, 1))
+    assert (out, edit.status) == (dedent(source), "unresolved")
+
+    deleted = """\
+        payload = {"amount": 1, "legacy": True}
+        del payload["legacy"]
+        requests.post(URL, json=payload)
+        """
+    out, edit = _remove(deleted, (3, 1))
+    assert (out, edit.status) == (dedent(deleted), "unresolved")
+
+
+# Shared -----------------------------------------------------------------------------
+
+Codemod = Callable[[str, tuple[int, int]], tuple[str, SiteEdit]]
+
+
+def _query_default(source: str, site: tuple[int, int]) -> tuple[str, SiteEdit]:
+    return _default(source, site)
+
+
+def _body_default(source: str, site: tuple[int, int]) -> tuple[str, SiteEdit]:
+    return _default(source, site, location="request.body")
+
+
+def _query_enum(source: str, site: tuple[int, int]) -> tuple[str, SiteEdit]:
+    return _enum(source, site, location="request.query")
+
+
+def _query_remove(source: str, site: tuple[int, int]) -> tuple[str, SiteEdit]:
+    return _remove(source, site, location="request.query")
+
+
+@pytest.mark.parametrize(
+    ("codemod", "source"),
+    [
+        (_query_default, "requests.get(URL, params={**base})\n"),
+        (_body_default, "requests.post(URL, json={**base})\n"),
+        (_enum, "requests.post(URL, json={**base})\n"),
+        (_query_enum, "requests.get(URL, params={**base})\n"),
+        (_remove, "requests.post(URL, json={**base})\n"),
+        (_query_remove, "requests.get(URL, params={**base})\n"),
+        (_remove, 'requests.post(URL, json={**base, "legacy": 1})\n'),
+        (_query_default, "requests.get(URL, params=build_params())\n"),
+        (_enum, "requests.post(URL, json=build_payload())\n"),
+        (_remove, "requests.post(URL, json=dict(base))\n"),
+    ],
+)
+def test_value_codemods_leave_spread_payloads_unresolved(codemod: Codemod, source: str) -> None:
+    out, edit = codemod(source, (1, 1))
+
+    assert (out, edit.status) == (source, "unresolved")
+
+
+@pytest.mark.parametrize(
+    ("codemod", "expected"),
+    [
+        (
+            _body_default,
+            'payload = {"reason": "requested_by_customer", "legacy": 1, "limit": 10}',
+        ),
+        (_enum, 'payload = {"reason": "customer_request", "legacy": 1}'),
+        (_remove, 'payload = {"reason": "requested_by_customer"}'),
+    ],
+)
+def test_value_codemods_follow_a_once_bound_local(codemod: Codemod, expected: str) -> None:
+    source = """\
+        async def refund(client):
+            payload = {"reason": "requested_by_customer", "legacy": 1}
+            response = await client.post(URL, json=payload)
+            return response
+        """
+    out, edit = codemod(source, (3, 22))
+
+    assert edit.status == "applied"
+    assert f"    {expected}\n" in out
+
+    rebound = source.replace(
+        "            response =", "            payload = {}\n            response ="
+    )
+    out, edit = codemod(rebound, (4, 22))
+    assert (out, edit.status) == (dedent(rebound), "unresolved")
+
+
+def test_nested_sites_keep_both_edits() -> None:
+    source = 'requests.get(A, params={"q": requests.get(B, params={}).json()["q"]})\n'
+    out, edits = change_default_in_source(
+        source, sites=[(1, 1), (1, 30)], location="request.query", pointer="/limit", value=10
+    )
+
+    assert [e.status for e in edits] == ["applied", "applied"]
+    assert out == (
+        'requests.get(A, params={"q": requests.get(B, params={"limit": 10}).json()["q"],'
+        ' "limit": 10})\n'
+    )
+
+
+def test_python_literal() -> None:
+    assert python_literal(None) == "None"
+    assert python_literal(True) == "True"
+    assert python_literal(False) == "False"
+    assert python_literal(10) == "10"
+    assert python_literal(1.5) == "1.5"
+    assert python_literal("a") == '"a"'
+    assert python_literal('say "hi"') == '"say \\"hi\\""'
+    with pytest.raises(ToolError):
+        python_literal(float("nan"))
+
+
+def test_value_codemods_reject_bad_locations_and_pointers() -> None:
+    with pytest.raises(ToolError, match=r"request\.header"):
+        change_default_in_source(
+            "requests.get(URL)\n", sites=[(1, 1)], location="request.header", pointer="/x", value=1
+        )
+    with pytest.raises(ToolError, match=r"request\.path"):
+        change_enum_in_source(
+            "requests.get(URL)\n", sites=[(1, 1)], location="request.path", pointer="/x", mapping={}
+        )
+    with pytest.raises(ToolError, match=r"response\.body"):
+        remove_field_in_source(
+            "requests.get(URL)\n", sites=[(1, 1)], location="response.body", pointer="/x"
+        )
+    with pytest.raises(ToolError, match="pointer"):
+        remove_field_in_source(
+            "requests.get(URL)\n", sites=[(1, 1)], location="request.body", pointer="legacy"
+        )
+
+
+def test_apply_functions_write_only_on_change(tmp_path: Path) -> None:
+    path = tmp_path / "app.py"
+    path.write_text('requests.post(URL, json={"amount": 1, "legacy": True})\n', encoding="utf-8")
+
+    [edit] = apply_remove_field(
+        tmp_path, "app.py", sites=[(1, 1)], location="request.body", pointer="/legacy"
+    )
+    assert edit.status == "applied"
+    assert path.read_text() == 'requests.post(URL, json={"amount": 1})\n'
+
+    os.utime(path, (1_000_000, 1_000_000))
+    [edit] = apply_change_enum(
+        tmp_path, "app.py", sites=[(1, 1)], location="request.body", pointer="/reason", mapping=ENUM
+    )
+    assert edit.status == "not_present"
+    assert path.stat().st_mtime == 1_000_000
+
+    [edit] = apply_change_default(
+        tmp_path, "app.py", sites=[(1, 1)], location="request.body", pointer="/limit", value=10
+    )
+    assert edit.status == "applied"
+    assert path.read_text() == 'requests.post(URL, json={"amount": 1, "limit": 10})\n'
+
+    with pytest.raises(ToolError, match="outside"):
+        apply_remove_field(
+            tmp_path, "../x.py", sites=[(1, 1)], location="request.body", pointer="/legacy"
+        )

@@ -587,3 +587,153 @@ def test_a_returned_unresolved_discards_the_sites_edits() -> None:
             dedent(no_argument),
             "unresolved",
         )
+
+
+# The parent of a nested pointer ------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "store",
+    [
+        'body["card"]["source"] = t',
+        'body["card"] = {"source": t}',
+        'body["card"].update(source=t)',
+        'del body["card"]',
+    ],
+)
+def test_nested_pointer_store_through_the_parent_is_unresolved(store: str) -> None:
+    # The walk cannot see a key set through `body["card"]`: renaming the literal would
+    # still send the old key.
+    source = f"""\
+        body = {{"card": {{"source": s}}}}
+        {store}
+        requests.post(URL, json=body)
+        """
+    out, statuses = _rename(
+        source, [(3, 1)], from_pointer="/card/source", to_pointer="/card/payment_method"
+    )
+
+    assert (out, statuses) == (dedent(source), ["unresolved"])
+
+
+def test_nested_pointer_ignores_stores_of_other_top_level_keys() -> None:
+    out, statuses = _rename(
+        """\
+        body = {"card": {"source": s}}
+        body["amount"] = 1
+        requests.post(URL, json=body)
+        """,
+        [(3, 1)],
+        from_pointer="/card/source",
+        to_pointer="/card/payment_method",
+    )
+
+    assert 'body = {"card": {"payment_method": s}}' in out
+    assert statuses == ["applied"]
+
+
+@pytest.mark.parametrize("to_key", ["class", "None", "match"])
+def test_dict_call_keyword_must_stay_valid_python(to_key: str) -> None:
+    source = "requests.post(URL, json=dict(source=s))\n"
+    out, edits = rename_field_in_source(
+        source,
+        sites=[(1, 1)],
+        location="request.body",
+        from_pointer="/source",
+        to_pointer=f"/{to_key}",
+    )
+
+    if to_key == "match":  # a soft keyword is a valid keyword argument
+        assert out == "requests.post(URL, json=dict(match=s))\n"
+        assert edits[0].status == "applied"
+    else:
+        assert (out, edits[0].status) == (source, "unresolved")
+        cst.parse_module(out)
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        'requests.get("https://x/v1/charges?source=x", params={"source": s})\n',
+        'u = "https://x/v1/charges?source=x"\nrequests.get(u, params={"source": s})\n',
+    ],
+)
+def test_query_rename_with_a_url_query_string_is_unresolved(source: str) -> None:
+    # The URL may send the old key too; renaming params= alone would leave it.
+    line = source.count("\n")
+    out, statuses = _rename(source, [(line, 1)], location="request.query")
+
+    assert (out, statuses) == (source, ["unresolved"])
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        # Bound in an enclosing function, called from a lambda or a nested function.
+        'def f():\n    u = "https://x?source=old"\n'
+        '    return run(lambda: requests.get(u, params={"source": s}))\n',
+        'def outer():\n    u = "https://x?source=old"\n'
+        '    def inner():\n        return requests.get(u, params={"source": s})\n',
+        # Tuple unpacking, a for target, a global set elsewhere, and a second hop.
+        'u, v = "https://x?source=old", 1\nrequests.get(u, params={"source": s})\n',
+        'for u in ["https://x?source=old"]:\n    requests.get(u, params={"source": s})\n',
+        'def setup():\n    global U\n    U = "https://x?source=old"\n'
+        'requests.get(U, params={"source": s})\n',
+        'Q = "?source=old"\nU = BASE + Q\nrequests.get(U, params={"source": s})\n',
+    ],
+)
+def test_query_rename_sees_a_query_string_through_any_visible_binding(source: str) -> None:
+    lines = source.splitlines()
+    line = next(n for n, text in enumerate(lines, 1) if "requests.get" in text)
+    column = lines[line - 1].index("requests") + 1
+    out, statuses = _rename(source, [(line, column)], location="request.query")
+
+    assert (out, statuses) == (source, ["unresolved"])
+
+
+@pytest.mark.parametrize("to_key", ["__debug__", "ﬁeld"])
+def test_dict_call_keyword_refuses_names_python_rejects_or_rewrites(to_key: str) -> None:
+    # `dict(__debug__=s)` is a SyntaxError; `dict(ﬁeld=s)` sends the NFKC form `field`.
+    source = "requests.post(URL, json=dict(source=s))\n"
+    out, edits = rename_field_in_source(
+        source,
+        sites=[(1, 1)],
+        location="request.body",
+        from_pointer="/source",
+        to_pointer=f"/{to_key}",
+    )
+
+    assert (out, edits[0].status) == (source, "unresolved")
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        'requests.post(URL, {"source": s})\n',
+        "requests.post(URL, *args)\n",
+        'session.request("POST", URL, {"source": s})\n',
+    ],
+)
+def test_rename_with_a_payload_it_cannot_see_is_unresolved(source: str) -> None:
+    out, statuses = _rename(source, [(1, 1)], location="request.query")
+
+    assert (out, statuses) == (source, ["unresolved"])
+
+
+def test_query_guard_scales_with_file_size() -> None:
+    # The URL guard must index bindings once per file, not rescan it for each name:
+    # 200 query sites took over a minute when it did.
+    import time
+
+    body = "".join(
+        f'def f{i}(c):\n    u{i} = f"{{BASE}}/v1/charges/{{c}}"\n'
+        f'    return requests.get(u{i}, params={{"source": c}})\n'
+        for i in range(200)
+    )
+    sites = [(3 * i + 3, 12) for i in range(200)]
+    started = time.perf_counter()
+    _, statuses = _rename(body, sites, location="request.query")
+    elapsed = time.perf_counter() - started
+
+    assert statuses == ["applied"] * 200
+    assert elapsed < 10, f"{elapsed:.1f}s for 200 query sites"

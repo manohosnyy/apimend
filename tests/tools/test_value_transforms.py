@@ -1132,3 +1132,58 @@ def test_apply_functions_write_only_on_change(tmp_path: Path) -> None:
         apply_remove_field(
             tmp_path, "../x.py", sites=[(1, 1)], location="request.body", pointer="/legacy"
         )
+
+
+# A URL that already carries a query string --------------------------------------------
+
+
+def test_change_enum_and_remove_field_leave_a_url_query_string_unresolved() -> None:
+    enum = 'requests.get("https://x/v1/charges?reason=old", params={"reason": "old"})\n'
+    out, edit = _enum(enum, location="request.query")
+    assert (out, edit.status) == (enum, "unresolved")
+    assert "query string" in edit.detail
+
+    remove = 'requests.get("https://x/v1/charges?legacy=1", params={"legacy": 1})\n'
+    out, edit = _remove(remove, location="request.query")
+    assert (out, edit.status) == (remove, "unresolved")
+    assert "query string" in edit.detail
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        # The URL is a local name bound to a string with a query.
+        'u = "https://x/v1/charges?limit=50"\nrequests.get(u, params={"customer": c})\n',
+        # A module constant interpolated into the URL.
+        'BASE = "https://x/v1/charges?limit=50"\n'
+        'def f(c):\n    return requests.get(f"{BASE}", params={"customer": c})\n',
+        # Built up by augmented assignment.
+        'u = URL\nu += "?limit=50"\nrequests.get(url=u, params={"customer": c})\n',
+    ],
+)
+def test_change_default_sees_a_query_string_through_a_url_name(source: str) -> None:
+    call_line = next(n for n, line in enumerate(source.splitlines(), 1) if "requests.get" in line)
+    column = source.splitlines()[call_line - 1].index("requests") + 1
+    out, edit = _default(source, (call_line, column))
+
+    assert (out, edit.status) == (source, "unresolved")
+    assert "query string" in edit.detail
+
+
+def test_change_default_pins_when_the_url_name_has_no_query() -> None:
+    out, edit = _default(
+        'u = "https://x/v1/charges"\nrequests.get(u, params={"customer": c})\n', (2, 1)
+    )
+
+    assert out.endswith('requests.get(u, params={"customer": c, "limit": 10})\n')
+    assert edit.status == "applied"
+
+
+def test_move_field_sees_a_query_string_through_a_url_name() -> None:
+    source = (
+        'u = "https://x/v1/charges?customer=c"\n'
+        'requests.post(u, params={"customer": c}, json={"amount": 1})\n'
+    )
+    out, edit = _move(source, (2, 1))
+
+    assert (out, edit.status) == (source, "unresolved")

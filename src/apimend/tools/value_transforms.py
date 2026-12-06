@@ -19,7 +19,6 @@ Anything the walk or the edit cannot prove is `unresolved` and left untouched.
 from __future__ import annotations
 
 import json
-import keyword
 import math
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
@@ -37,6 +36,7 @@ from apimend.tools.transforms import (
     PayloadAnalysis,
     SiteDecision,
     SiteEdit,
+    is_keyword_name,
     pointer_segments,
     renamed_string,
     safe_path,
@@ -216,16 +216,6 @@ class _ApplyValueEdits(ApplyEdits):
 # Analyses ---------------------------------------------------------------------------
 
 
-def _is_keyword_name(key: str) -> bool:
-    return key.isidentifier() and not keyword.iskeyword(key)
-
-
-def _method_name(call: cst.Call) -> str:
-    if isinstance(call.func, cst.Attribute):
-        return call.func.attr.value
-    return call.func.value if isinstance(call.func, cst.Name) else ""
-
-
 def _item_value(node: cst.BaseExpression, index: int) -> cst.BaseExpression:
     if isinstance(node, cst.Dict):
         return node.elements[index].value
@@ -258,30 +248,6 @@ def _updated(node: cst.CSTNode, path: Sequence[int], change: Rebuild) -> cst.CST
         args[index] = args[index].with_changes(value=_updated(args[index].value, rest, change))
         return node.with_changes(args=args)
     raise TypeError(f"{type(node).__name__} is not a mapping")
-
-
-def _shows_query(node: cst.CSTNode) -> bool:
-    """Whether a string literal in `node` visibly holds a `?` (a URL with a query)."""
-    stack = [node]
-    while stack:
-        current = stack.pop()
-        if isinstance(current, cst.SimpleString):
-            value = current.evaluated_value
-            if isinstance(value, str) and "?" in value:
-                return True
-        elif isinstance(current, cst.FormattedStringText) and "?" in current.value:
-            return True
-        stack.extend(current.children)
-    return False
-
-
-def _url_shows_query(call: cst.Call) -> bool:
-    """Whether the call's URL (a positional argument or `url=`) visibly holds a `?`."""
-    return any(
-        _shows_query(arg.value)
-        for arg in call.args
-        if arg.keyword is None or arg.keyword.value == "url"
-    )
 
 
 _BODY_OVERRIDES = frozenset({"files", "content"})
@@ -330,6 +296,10 @@ class _ValueAnalysis(PayloadAnalysis):
         self.rebuilds: dict[int, Rebuild] = {}
 
     def _call(self, call: cst.Call, edits: NodeEdits) -> tuple[SiteStatus, str]:
+        # The URL may already send the key: a pin in params= would send it twice, and a
+        # rewrite or removal there would leave the URL's copy.
+        if self._location == "request.query" and self.url_shows_query(call):
+            raise SiteDecision("unresolved", "the URL already carries a query string")
         if self._location == "request.body" and _body_overridden(call):
             raise SiteDecision("unresolved", "the body may be sent by files= or content=")
         return super()._call(call, edits)
@@ -346,15 +316,6 @@ class _ValueAnalysis(PayloadAnalysis):
         """The key, and for a nested pointer the top-level parent: any read or store
         through `name["<parent>"]` could set the key where the walk cannot see it."""
         return frozenset({self.key, *self.parent_path[:1]})
-
-    def _check_call(self, call: cst.Call) -> None:
-        """A call without a payload keyword may still pass one positionally or through
-        `*args` / `**kwargs` (`requests.post(url, data)`, `Session.request(m, url, p)`)."""
-        if any(arg.star for arg in call.args):
-            raise SiteDecision("unresolved", "the payload may be passed through *args or **kwargs")
-        positional = sum(1 for arg in call.args if arg.keyword is None)
-        if positional > (2 if _method_name(call) == "request" else 1):
-            raise SiteDecision("unresolved", "a positional argument may carry the payload")
 
     def on_no_argument(self, call: cst.Call, edits: NodeEdits) -> SiteStatus:
         self._check_call(call)
@@ -444,13 +405,6 @@ class _ChangeDefaultAnalysis(_ValueAnalysis):
             return edit.model_copy(update={"detail": f"already sends `{self.key}`"})
         return edit
 
-    def _call(self, call: cst.Call, edits: NodeEdits) -> tuple[SiteStatus, str]:
-        # The URL may already send the key: a pin in params= would send it twice, and
-        # which one the server keeps is its own choice.
-        if self._location == "request.query" and _url_shows_query(call):
-            raise SiteDecision("unresolved", "the URL already carries a query string")
-        return super()._call(call, edits)
-
     def _argument(
         self, kwarg: str, value: cst.BaseExpression, call: cst.Call, edits: NodeEdits
     ) -> SiteStatus:
@@ -491,7 +445,7 @@ class _ChangeDefaultAnalysis(_ValueAnalysis):
             element = self._element()
             self._replace(node, lambda n: _appended(n, element), edits)
             return "applied"
-        if not _is_keyword_name(self.key):
+        if not is_keyword_name(self.key):
             raise SiteDecision("unresolved", f"{self.key!r} is not a keyword name for dict()")
         arg = cst.Arg(
             keyword=cst.Name(self.key),
@@ -633,7 +587,7 @@ class _MoveFieldAnalysis(_ValueAnalysis):
 
     def _call(self, call: cst.Call, edits: NodeEdits) -> tuple[SiteStatus, str]:
         self._check_call(call)
-        if "request.query" in self._locations and _url_shows_query(call):
+        if "request.query" in self._locations and self.url_shows_query(call):
             raise SiteDecision("unresolved", "the URL already carries a query string")
         if "request.body" in self._locations and _body_overridden(call):
             raise SiteDecision("unresolved", "the body may be sent by files= or content=")
@@ -669,7 +623,7 @@ class _MoveFieldAnalysis(_ValueAnalysis):
             mapping = _at(call, target)
             if self._present(mapping, self._to_key) is not None:
                 raise SiteDecision("unresolved", f"the destination already has {self._to_key!r}")
-            if isinstance(mapping, cst.Call) and not _is_keyword_name(self._to_key):
+            if isinstance(mapping, cst.Call) and not is_keyword_name(self._to_key):
                 raise SiteDecision(
                     "unresolved", f"{self._to_key!r} is not a keyword name for dict()"
                 )

@@ -1,10 +1,10 @@
 # Live checks
 
-Checks that need a real workflow run, so the owner does them by hand.
+Checks that need a real workflow run, done by hand against the demo repo.
 
 ## Collaborator permission with the default token
 
-`apimend respond` asks `GET /repos/{repo}/collaborators/{login}/permission` through `GitHubClient.has_write_access`. It fails closed, so if the default `github-token` can't read it, every comment is ignored. Whether it can is not yet verified live.
+`apimend respond` asks `GET /repos/{repo}/collaborators/{login}/permission` through `GitHubClient.has_write_access`. It fails closed, so if the default `github-token` can't read it, every comment is ignored. It can: verified live on 2026-12-06 (see Results).
 
 1. In `manohosnyy/apimend-demo`, copy `examples/workflows/apimend-respond.yml` into `.github/workflows/` with the default `github-token`.
 2. As a collaborator with write access, comment `/apimend fix re-run` on an open apimend PR. Expected: a reply, and no `github.permission_unknown` warning in the run log.
@@ -22,4 +22,13 @@ Outcome learning in a scheduled run reads only comments from writers, with the s
 
 ## Results
 
-Not run yet.
+**2026-12-06, collaborator permission with the default token: passes.** A throwaway workflow in `manohosnyy/apimend-demo` (private), with the same `permissions:` block as `examples/workflows/apimend.yml` and `apimend-respond.yml` (`contents`, `pull-requests` and `issues: write`), called the endpoint with `${{ github.token }}` and printed only the HTTP status and the `permission` field:
+
+| Login | Status | `permission` | `has_write_access` |
+|---|---|---|---|
+| the repo owner | 200 | `admin` | True |
+| `octocat` (not a collaborator) | 200 | `none` | False |
+
+So the default token can read permissions: `respond` acts on writers' comments and outcome learning records outcomes, with no `github.permission_unknown` warning. A non-collaborator gets a definite `none`, not an error, so their comments are dropped rather than left pending. The probe ran on a `push` event; `issue_comment` and scheduled runs in the same repo get the same token and the same permissions. The workflow's branch was deleted afterwards.
+
+The end-to-end steps above (a real `/apimend fix` comment and a closed PR with a reason) still make a good demo, but they no longer gate anything.

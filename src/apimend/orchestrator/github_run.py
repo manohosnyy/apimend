@@ -261,6 +261,7 @@ async def run_github(
                 pr = next((d for d in state.deliveries if d.kind == "pull_request"), None)
                 if pr is not None:
                     patch = state.patch
+                    # Before the guard in _publish_pr: pure, and leaves change_ids alone.
                     if patch is not None and feature_state is not None and features is not None:
                         noted = opportunities_for(patch, feature_state, features, feature_decisions)
                         if noted:

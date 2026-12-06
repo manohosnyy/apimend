@@ -38,6 +38,7 @@ from apimend.orchestrator.stages import Stages, build_stages
 from apimend.registry.loader import load_manifest
 from apimend.registry.schema import Manifest
 from apimend.report import render_summary
+from apimend.tools import sandbox
 from apimend.tools.github import (
     DIGEST_TITLE,
     parse_digest_meta,
@@ -840,9 +841,75 @@ def test_feature_pass_error_keeps_migration_pr_and_memory(
     assert [(d.kind, item.number) for d, item in result.opened] == [("pull_request", 1)]
     assert _stored(fake).items["1"].change_ids == [WEBHOOK_CHANGE]
     assert _remote_branches(remote) == [MIGRATION_BRANCH]
+    assert _issue_posts(fake) == []
     note = "feature pass failed (worktree vanished); features listed in the digest"
     assert note in result.notes
     feature = next(d for d in result.feature_decisions if d.change_id == FEATURE)
     assert (feature.action, feature.reasons[-1]) == ("digest", FAILED_PASS)
+    [issue] = _digest_issues(fake)
+    assert FEATURE in issue["body"]
+
+
+def test_feature_pr_is_recorded_when_worktree_cleanup_fails(
+    sample_git_repo: Path, sample_python: Path, remote: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The feature PR is open on GitHub before its worktree is removed: a cleanup error
+    must not lose it from the run or from memory, or the next run would open another."""
+    _http_migrated(sample_git_repo)
+    fake = FakeGitHub()
+    remove = sandbox.remove_worktree
+    removed: list[Path] = []
+
+    async def fails_second(wt: sandbox.Worktree) -> None:
+        await remove(wt)
+        removed.append(wt.git_root)
+        if len(removed) == 2:  # the feature pass's worktree (the first is the migration's)
+            raise SandboxError("worktree removal failed")
+
+    monkeypatch.setattr(sandbox, "remove_worktree", fails_second)
+
+    result = _adopt(sample_git_repo, sample_python, fake, remote)
+
+    _migration, feature = _pulls(fake)
+    assert feature.json["head"] == FEATURE_BRANCH
+    assert [(d.kind, item.number) for d, item in result.opened] == [
+        ("pull_request", 1),
+        ("pull_request", 2),
+    ]
+    assert result.feature_branch == FEATURE_BRANCH
+    assert _stored(fake).items["2"].change_ids == [FEATURE]
+    decision = next(d for d in result.feature_decisions if d.change_id == FEATURE)
+    assert decision.action == "draft_pr"
+    assert any("worktree removal failed" in n for n in result.notes)
+    assert not any("listed in the digest" in n for n in result.notes)
+    monkeypatch.undo()
+    second = _adopt(sample_git_repo, sample_python, fake, remote)
+    assert second.opened == []
+    assert len(_pulls(fake)) == 2
+
+
+def test_adoption_pr_with_autonomy_issue_skips_the_feature_pass(
+    sample_git_repo: Path, sample_python: Path, remote: Path
+) -> None:
+    _http_migrated(sample_git_repo)
+    fake = FakeGitHub()
+
+    result = _run(
+        sample_git_repo,
+        sample_python,
+        fake,
+        remote,
+        autonomy="issue",
+        adoption="pr",
+        manifest=_webhook_manifest(),
+    )
+
+    assert _pulls(fake) == []
+    assert not [b for b in _remote_branches(remote) if "features" in b]
+    assert not [b for b in _git(sample_git_repo, "branch").split() if "features" in b]
+    assert result.feature_branch is None
+    feature = next(d for d in result.feature_decisions if d.change_id == FEATURE)
+    assert feature.action == "digest"
+    assert feature.reasons[-1] == FAILED_PASS
     [issue] = _digest_issues(fake)
     assert FEATURE in issue["body"]

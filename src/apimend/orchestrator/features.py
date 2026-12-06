@@ -221,11 +221,18 @@ async def run_feature_pass(
     goes to the digest. `start` carries the run id and learned rules.
 
     An apimend error in the pass becomes a note and sends every candidate to the
-    digest, so the migration PR already opened and the memory save are kept."""
+    digest, so the migration PR already opened and the memory save are kept. An error
+    after the PR opened (the worktree cleanup) keeps the PR: it is on GitHub, so the run
+    must record it, or the next run would open another."""
     ids = {d.change_id for d in chosen}
     manifest = _subset(features, [c for c in features.changes if c.id in ids])
     if manifest is None:
         return FeaturePassResult()
+    state: RunState | None = None
+    pr: Delivery | None = None
+    created: CreatedItem | None = None
+    branch: str | None = None
+    notes: list[str] = []
     try:
         branch = await feature_branch(gh, repo, features.release.id)
         pipeline = Pipeline(
@@ -258,11 +265,13 @@ async def run_feature_pass(
                 else None
             )
     except (ToolError, AgentError, BudgetExceededError) as exc:
-        _log.warning("features.pass_failed", error=str(exc))
-        return FeaturePassResult(
-            to_digest=to_digest(chosen),
-            notes=[f"feature pass failed ({exc}); features listed in the digest"],
-        )
+        _log.warning("features.pass_failed", error=str(exc), opened=created is not None)
+        if created is None or state is None:
+            return FeaturePassResult(
+                to_digest=to_digest(chosen),
+                notes=[f"feature pass failed ({exc}); features listed in the digest"],
+            )
+        notes.append(f"feature PR #{created.number} opened, then cleanup failed ({exc})")
     in_pr_ids = set(pr.change_ids) if pr is not None and created is not None else set[str]()
     routed = {d.change_id: d for d in state.decisions}
     in_pr: list[Decision] = []
@@ -281,7 +290,7 @@ async def run_feature_pass(
         branch=branch if created is not None else None,
         in_pr=in_pr,
         to_digest=to_digest(rest),
-        notes=list(state.notes),
+        notes=[*state.notes, *notes],
     )
 
 

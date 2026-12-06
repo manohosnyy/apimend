@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import re
 from pathlib import Path
 
 from apimend.agents.liaison import (
@@ -48,6 +49,15 @@ def _state() -> RunState:
         events=[event],
         decisions=[Decision(change_id=A, action="pr", reasons=["autonomy `pr`"])],
     )
+
+
+def _live_links(text: str) -> list[int]:
+    """Offsets of `](` preceded by an even number (zero included) of backslashes."""
+    live: list[int] = []
+    for m in re.finditer(r"(\\*)\]\(", text):
+        if len(m.group(1)) % 2 == 0:
+            live.append(m.start())
+    return live
 
 
 def _entry(n: int, **kw: object) -> DigestEntry:
@@ -112,7 +122,7 @@ def test_digest_neutralises_mentions_refs_and_links() -> None:
     assert "@team" not in visible
     assert "#12" not in visible
     assert "GH-3" not in visible
-    assert "](" not in visible.replace("\\](", "")
+    assert _live_links(visible) == []
     assert "<b>" not in visible
     assert "\\[x\\]" in visible
 
@@ -136,7 +146,7 @@ def test_with_opportunities_inserts_before_footer_and_keeps_meta_last() -> None:
     assert parse_meta(out) == parse_meta(body)
     assert "@team" not in out
     assert "#3" not in out
-    assert "](" not in out.replace("\\](", "")
+    assert _live_links(out) == []
 
 
 def test_with_opportunities_without_footer_goes_before_meta_or_appends() -> None:
@@ -161,3 +171,24 @@ def test_feature_liaison_title_and_intro() -> None:
     assert feat.title == "feat(acmepay): adopt API 2026-11-01 features"
     assert "Opt-in feature PR" in feat.body
     assert "`adoption: pr`" in feat.body
+
+
+def test_backslash_cannot_reopen_a_link() -> None:
+    nasty = "\\[x\\](http://e) !\\[i\\](u)"
+    entry = _entry(
+        1,
+        summary=nasty,
+        benefit=nasty,
+        suggest_when=nasty,
+        provider="[p](http://e)",
+        release="[r](http://e)",
+        change_id="acmepay/[c](http://e)",
+    )
+    body, _ = render_digest(DigestState(entries=[entry]))
+    visible = body.split("<!-- apimend:digest", 1)[0]
+    assert _live_links(visible) == []
+    notes = with_opportunities(
+        "x\n---\n\n" + "apimend never merges: a human reviews and merges this change.\n",
+        [Opportunity(change_id="c", summary=nasty, benefit=nasty)],
+    )
+    assert _live_links(notes) == []

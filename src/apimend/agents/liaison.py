@@ -438,8 +438,8 @@ _FOOTER = "---\n\n" + _NEVER_MERGES
 
 
 def _links_inert(text: str) -> str:
-    """Backslash-escape brackets so manifest text cannot form a Markdown link or image."""
-    return text.replace("[", "\\[").replace("]", "\\]")
+    """Escape backslashes and brackets so manifest text cannot form a link or image."""
+    return text.replace("\\", "\\\\").replace("[", "\\[").replace("]", "\\]")
 
 
 def _manifest(text: str) -> str:
@@ -447,14 +447,9 @@ def _manifest(text: str) -> str:
     return _inert_refs(_links_inert(_cell(text)))
 
 
-def _plain(text: str) -> str:
-    """Short manifest identifiers (provider, release, change id): no mention or reference."""
-    return _inert_refs(_cell(text))
-
-
 def _digest_entry(entry: DigestEntry) -> list[str]:
     lines = [
-        f"### {_plain(entry.provider)} {_plain(entry.release)}: {_plain(entry.change_id)}",
+        f"### {_manifest(entry.provider)} {_manifest(entry.release)}: {_manifest(entry.change_id)}",
         "",
         _manifest(entry.summary),
         "",

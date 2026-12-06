@@ -135,6 +135,16 @@ def method_name(call: cst.Call) -> str:
     return call.func.value if isinstance(call.func, cst.Name) else ""
 
 
+@dataclass
+class _BindingIndex:
+    stores: dict[str, list[tuple[int, cst.Name]]] = field(
+        default_factory=dict[str, list[tuple[int, cst.Name]]]
+    )
+    """name -> (id of the store's scope, the stored `Name`)"""
+    declared: dict[str, set[int]] = field(default_factory=dict[str, set[int]])
+    """name -> ids of the scopes that declare it `global` or `nonlocal`"""
+
+
 class PayloadAnalysis:
     """Finds the payload a call sends and walks it to the pointer's last segment.
 
@@ -170,6 +180,7 @@ class PayloadAnalysis:
         self.parent_path = segments[:-1]
         self.key = segments[-1]
         self._calls = self._index_calls()
+        self._binding_index: _BindingIndex | None = None
 
     # Hooks -----------------------------------------------------------------------
 
@@ -298,21 +309,31 @@ class PayloadAnalysis:
         """What `name` may be bound to, as seen from `call`: the value of each store in a
         visible scope, or for a store we don't model (tuple unpacking, `for`, `with`)
         the expression it comes from."""
-        scopes = self._visible_scopes(call)
-        nodes = [node for scope in scopes for node in self._in_scope(scope)]
-        module = scopes[-1]
-        for node in _descendants(module):  # `global name` in some function
-            if isinstance(node, cst.Global) and any(i.name.value == name for i in node.names):
-                nodes.extend(self._in_scope(self._scope_of(node)))
-        found: list[cst.CSTNode] = []
-        for node in nodes:
-            if (
-                isinstance(node, cst.Name)
-                and node.value == name
-                and self._contexts.get(node) == ExpressionContext.STORE
-            ):
-                found.append(self._binding_source(node))
-        return found
+        index = self._bindings()
+        visible = {id(scope) for scope in self._visible_scopes(call)}
+        visible |= index.declared.get(name, set())
+        return [
+            self._binding_source(store)
+            for scope, store in index.stores.get(name, [])
+            if scope in visible
+        ]
+
+    def _bindings(self) -> _BindingIndex:
+        """Every store of every name with its scope, and the scopes that declare a name
+        `global` / `nonlocal` (their stores bind it elsewhere), built once per file."""
+        if self._binding_index is None:
+            index = _BindingIndex()
+            for node, context in self._contexts.items():
+                if isinstance(node, cst.Name) and context == ExpressionContext.STORE:
+                    scope = id(self._scope_of(node))
+                    index.stores.setdefault(node.value, []).append((scope, node))
+            for node in self._parents:
+                if isinstance(node, cst.Global | cst.Nonlocal):
+                    scope = id(self._scope_of(node))
+                    for item in node.names:
+                        index.declared.setdefault(item.name.value, set()).add(scope)
+            self._binding_index = index
+        return self._binding_index
 
     def _binding_source(self, target: cst.Name) -> cst.CSTNode:
         """The expression a store of `target` takes its value from."""

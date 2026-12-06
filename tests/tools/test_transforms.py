@@ -718,3 +718,22 @@ def test_rename_with_a_payload_it_cannot_see_is_unresolved(source: str) -> None:
     out, statuses = _rename(source, [(1, 1)], location="request.query")
 
     assert (out, statuses) == (source, ["unresolved"])
+
+
+def test_query_guard_scales_with_file_size() -> None:
+    # The URL guard must index bindings once per file, not rescan it for each name:
+    # 200 query sites took over a minute when it did.
+    import time
+
+    body = "".join(
+        f'def f{i}(c):\n    u{i} = f"{{BASE}}/v1/charges/{{c}}"\n'
+        f'    return requests.get(u{i}, params={{"source": c}})\n'
+        for i in range(200)
+    )
+    sites = [(3 * i + 3, 12) for i in range(200)]
+    started = time.perf_counter()
+    _, statuses = _rename(body, sites, location="request.query")
+    elapsed = time.perf_counter() - started
+
+    assert statuses == ["applied"] * 200
+    assert elapsed < 10, f"{elapsed:.1f}s for 200 query sites"

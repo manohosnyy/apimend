@@ -83,9 +83,12 @@ def test_cases_the_spec_cannot_reject_pass_the_contract_unfixed(
     assert contract.status == "passed", contract.details
 
 
-@pytest.mark.parametrize("name", ["ledger-default-limit", "ledger-idempotency-key"])
+@pytest.mark.parametrize(
+    ("name", "field"),
+    [("ledger-default-limit", "limit"), ("ledger-idempotency-key", "Idempotency-Key")],
+)
 def test_unfixed_repo_fails_the_transform_check(
-    name: str, sample_python: Path, scratch: Path
+    name: str, field: str, sample_python: Path, scratch: Path
 ) -> None:
     """The spec accepts the old request, but the plan's transform check does not."""
     case = next(c for c in CASES if c.name == name)
@@ -108,4 +111,6 @@ def test_unfixed_repo_fails_the_transform_check(
         )
         return [v.message for v in found]
 
-    assert asyncio.run(scenario())
+    messages = asyncio.run(scenario())
+    assert messages
+    assert all(field in message for message in messages), messages

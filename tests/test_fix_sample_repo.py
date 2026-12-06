@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 from pathlib import Path
 
 import pytest
@@ -20,7 +21,14 @@ BRANCH = "apimend/acmepay-2026-11-01"
 runner = CliRunner()
 
 
-def _fix(repo: Path, python: Path, report: Path, *, manifest: Path = MANIFEST) -> Result:
+def _fix(
+    repo: Path,
+    python: Path,
+    report: Path,
+    *,
+    manifest: Path = MANIFEST,
+    to_spec: Path = NEW_SPEC,
+) -> Result:
     return runner.invoke(
         app,
         [
@@ -32,7 +40,7 @@ def _fix(repo: Path, python: Path, report: Path, *, manifest: Path = MANIFEST) -
             "--spec",
             str(OLD_SPEC),
             "--to-spec",
-            str(NEW_SPEC),
+            str(to_spec),
             "--python",
             str(python),
             "--report",
@@ -314,3 +322,29 @@ def test_fix_with_only_an_unfollowed_webhook_handler_needs_a_person(
     assert "**Not fixed**" in text
     assert f"- acmepay/2026-11-01/webhook-charge-source-renamed: {note}" in text
     assert _git(repo, "branch", "--list", BRANCH).strip() == ""
+
+
+def test_fix_pins_the_old_default_and_verifies(
+    sample_git_repo: Path, sample_python: Path, tmp_path: Path
+) -> None:
+    report = tmp_path / "apimend-report.md"
+    manifest = ROOT / "tests/fixtures/manifests/acmepay-default-limit.yaml"
+    # The manifest covers only the `limit` default, so the new spec is the old one with
+    # just that default moved. (The full 2026-11-01 spec also renames `source`, which
+    # this manifest does not migrate, so the contract check would rightly fail on it.)
+    new_spec = json.loads(OLD_SPEC.read_text(encoding="utf-8"))
+    new_spec["info"]["version"] = "2026-11-01"
+    limit = next(
+        p for p in new_spec["paths"]["/v1/charges"]["get"]["parameters"] if p.get("name") == "limit"
+    )
+    limit["schema"]["default"] = 100
+    to_spec = tmp_path / "openapi-limit-default.json"
+    to_spec.write_text(json.dumps(new_spec), encoding="utf-8")
+
+    result = _fix(sample_git_repo, sample_python, report, manifest=manifest, to_spec=to_spec)
+
+    assert result.exit_code == 0, result.stderr + result.stdout
+    assert result.stdout.startswith("Verified:")
+    diff = _git(sample_git_repo, "diff", "main", BRANCH, "--", "acme_shop/billing.py")
+    assert '{"customer": customer, "limit": 10} if customer else {"limit": 10}' in diff
+    assert "| contract | passed |" in report.read_text(encoding="utf-8")

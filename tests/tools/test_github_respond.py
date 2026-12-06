@@ -387,6 +387,28 @@ def test_has_write_access_fails_closed() -> None:
     assert TOKEN not in repr(logs)
 
 
+def test_write_access_tells_unknown_from_no_access() -> None:
+    """F2: None when GitHub could not answer (an error or a malformed answer), False for
+    a known non-writer, an empty login or ghost; cached per login like has_write_access."""
+    fake = FakeGitHub()
+    fake.set_permission("reader", "read")
+    fake.set_permission("gone", 404)
+    fake.set_permission("blocked", 403)
+    fake.set_permission("odd", {"permission": 7})
+
+    async def go() -> list[bool | None]:
+        async with _client(fake) as gh:
+            logins = ["alice", "reader", "", "ghost", "gone", "blocked", "odd", "blocked"]
+            return [await gh.write_access(login) for login in logins]
+
+    with capture_logs() as logs:
+        got = asyncio.run(go())
+
+    assert got == [True, False, False, False, None, None, None, None]
+    assert len(_permission_gets(fake)) == 5
+    assert TOKEN not in repr(logs)
+
+
 def test_scrub_token_removes_the_raw_and_basic_auth_forms() -> None:
     encoded = base64.b64encode(f"x-access-token:{TOKEN}".encode()).decode()
 

@@ -276,7 +276,7 @@ class GitHubClient:
             transport=transport,
             follow_redirects=False,
         )
-        self._write_access: dict[str, bool] = {}
+        self._write_access: dict[str, bool | None] = {}
 
     async def __aenter__(self) -> Self:
         return self
@@ -521,11 +521,17 @@ class GitHubClient:
         `permission` field of `GET /collaborators/{login}/permission`). Fails closed: an
         empty login, `ghost`, any GitHub error (a token without metadata read gets 403 or
         404) or a malformed answer is False, with a warning. Asked once per login."""
+        return await self.write_access(login) is True
+
+    async def write_access(self, login: str) -> bool | None:
+        """`has_write_access`, but None when GitHub could not tell: any GitHub error or a
+        malformed answer (with a warning). An empty login or `ghost` is False. Asked once
+        per login."""
         if login not in self._write_access:
             self._write_access[login] = await self._read_write_access(login)
         return self._write_access[login]
 
-    async def _read_write_access(self, login: str) -> bool:
+    async def _read_write_access(self, login: str) -> bool | None:
         if not login or login == "ghost":
             _log.warning("github.permission_unknown", login=login, reason="no usable login")
             return False
@@ -538,10 +544,10 @@ class GitHubClient:
             # GitHubError messages are already scrubbed of the token.
             message = str(exc) if isinstance(exc, GitHubError) else "invalid JSON"
             _log.warning("github.permission_unknown", login=login, reason=message)
-            return False
+            return None
         if not isinstance(permission, str):
             _log.warning("github.permission_unknown", login=login, reason="malformed answer")
-            return False
+            return None
         return permission in _WRITE_PERMISSIONS
 
     async def post_reply(self, number: int, body: str, meta: ReplyMeta) -> int:

@@ -89,6 +89,8 @@ async def record_outcomes(
     # Only listed items have a body to write; the rest wait until GitHub lists them.
     for record in pending_outcomes(memory, among=items):
         outcome, learner = await _outcome(gh, record, learner, notes)
+        if outcome is None:
+            continue  # left pending: a later run records it
         if await _patch_meta(gh, items[record.number], outcome, notes):
             memory = with_outcome(memory, record.number, outcome)
             changed.add(record.number)
@@ -97,17 +99,23 @@ async def record_outcomes(
 
 async def _outcome(
     gh: GitHubClient, record: ItemRecord, learner: OutcomeLearner | None, notes: list[str]
-) -> tuple[Outcome, OutcomeLearner | None]:
+) -> tuple[Outcome | None, OutcomeLearner | None]:
     """The PR's outcome, and the learner to use for the next PR. Without a learner, or
     when the model fails, the outcome is `learned: false`; only `BudgetExceededError`
-    stops learning for the later PRs of the run (the returned learner is None)."""
+    stops learning for the later PRs of the run (the returned learner is None). When a
+    commenter's write access can't be checked, the outcome is None: outcomes are learned
+    once, so the PR stays pending for a later run instead of being learned from nothing."""
     status: Literal["merged", "closed"] = "merged" if record.merged else "closed"
     unlearned = Outcome(status=status, learned=False)
     if learner is None:
         return unlearned, None
     comments: list[ReviewComment] = []
+    unknown: set[str] = set()
     for comment in await gh.list_pr_comments(record.number):
-        if await gh.has_write_access(comment.author):
+        access = await gh.write_access(comment.author)
+        if access is None:
+            unknown.add(comment.author)
+        elif access:
             comments.append(comment)
         else:
             _log.info(
@@ -116,6 +124,13 @@ async def _outcome(
                 comment=comment.id,
                 reason="no write access",
             )
+    if unknown:
+        _log.warning("memory.permission_unknown", pr=record.number, logins=len(unknown))
+        notes.append(
+            f"memory: could not check commenter permissions for #{record.number}; "
+            "outcome left for a later run"
+        )
+        return None, learner
     try:
         outcome, dropped = await learner.learn(
             merged=record.merged, title=f"API migration {record.release}", comments=comments

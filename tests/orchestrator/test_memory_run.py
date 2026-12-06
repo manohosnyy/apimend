@@ -296,6 +296,41 @@ def test_outcome_learning_ignores_read_only_commenters() -> None:
     assert "IGNORE-ME-INJECTION" not in str(ignored)
 
 
+def test_unknown_commenter_permission_leaves_the_outcome_for_a_later_run() -> None:
+    """F2: the permission check errors (the default token gets 403), so no comment can be
+    trusted or dropped. No outcome is recorded, the learner is not called, and the next
+    run, with permissions readable, records it."""
+    fake = FakeGitHub()
+    _add_pr(fake)
+    fake.add_comment(1, "Moving off AcmePay.", author="alice")
+    fake.set_permission("alice", 403)
+    calls: list[str] = []
+    learner = _learner({"reason": "Moving off AcmePay", "rules": []}, calls)
+
+    with structlog.testing.capture_logs() as logs:
+        memory, changed, notes = _record_changed(fake, learner)
+
+    assert calls == []
+    assert memory.items["1"].outcome is None
+    assert _body_outcome(fake, 1) is None
+    assert changed == set()
+    assert notes == [
+        "memory: could not check commenter permissions for #1; outcome left for a later run"
+    ]
+    [unknown] = [e for e in logs if e["event"] == "memory.permission_unknown"]
+    assert (unknown["pr"], unknown["logins"]) == (1, 1)
+    assert "Moving off AcmePay" not in str(logs)
+
+    fake.set_permission("alice", "write")
+    memory, notes = _record(fake, learner)
+
+    expected = Outcome(status="closed", reason="Moving off AcmePay", learned=True)
+    assert calls == ["called"]
+    assert memory.items["1"].outcome == expected
+    assert _body_outcome(fake, 1) == expected
+    assert notes == []
+
+
 def test_without_write_nothing_is_patched_or_learned() -> None:
     fake = FakeGitHub()
     _add_pr(fake)

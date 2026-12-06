@@ -22,6 +22,8 @@ from apimend.models import (
     ChangeRequest,
     Decision,
     Delivery,
+    DigestEntry,
+    DigestState,
     Outcome,
     PRMeta,
     ReviewComment,
@@ -31,7 +33,7 @@ from apimend.models import (
     VerificationReport,
 )
 from apimend.models.memory import MAX_RULES
-from apimend.tools.github import render_meta
+from apimend.tools.github import render_digest_meta, render_meta
 from apimend.tools.memory_text import REASON_LIMIT, RULE_LIMIT, WORD_JOINER, clean_text
 
 _NEVER_MERGES = "apimend never merges: a human reviews and merges this change."
@@ -345,6 +347,9 @@ def render_reply(
 
 
 class StaticLiaison:
+    def __init__(self, *, features: bool = False) -> None:
+        self._features = features
+
     async def compose(self, state: RunState) -> list[Delivery]:
         events = {e.change_id: e for e in state.events}
         to_pr = [d for d in state.decisions if d.action in ("draft_pr", "pr")]
@@ -378,12 +383,20 @@ class StaticLiaison:
         n = len(ids)
         noun = "change" if n == 1 else "changes"
         if kind == "pull_request":
-            title = f"fix({provider}): migrate to API {new}"
-            intro = (
-                f"Migrates {n} {noun} from {provider} API {old} to "
-                f"{new}. The fix was verified against the {new} "
-                "spec, not just the repo's tests."
-            )
+            if self._features:
+                title = f"feat({provider}): adopt API {new} features"
+                intro = (
+                    f"Opt-in feature PR (`adoption: pr`): adopts {n} new {noun} from "
+                    f"{provider} API {old} to {new}. The change was verified against "
+                    f"the {new} spec, not just the repo's tests."
+                )
+            else:
+                title = f"fix({provider}): migrate to API {new}"
+                intro = (
+                    f"Migrates {n} {noun} from {provider} API {old} to "
+                    f"{new}. The fix was verified against the {new} "
+                    "spec, not just the repo's tests."
+                )
             action = "draft_pr" if draft else "pr"
         else:
             title = f"{provider} API {new}: action needed"
@@ -415,6 +428,105 @@ class StaticLiaison:
             body="\n".join(lines) + "\n",
             change_ids=ids,
         )
+
+
+# --- Feature adoption: the digest issue and piggyback notes ---------------------------
+
+MAX_DIGEST_BODY = 60_000
+_OPPORTUNITIES_HEADING = "## Related API opportunities"
+_FOOTER = "---\n\n" + _NEVER_MERGES
+
+
+def _links_inert(text: str) -> str:
+    """Backslash-escape brackets so manifest text cannot form a Markdown link or image."""
+    return text.replace("[", "\\[").replace("]", "\\]")
+
+
+def _manifest(text: str) -> str:
+    """Manifest text (community-written) as one inert line: escaped, no link, no mention."""
+    return _inert_refs(_links_inert(_cell(text)))
+
+
+def _plain(text: str) -> str:
+    """Short manifest identifiers (provider, release, change id): no mention or reference."""
+    return _inert_refs(_cell(text))
+
+
+def _digest_entry(entry: DigestEntry) -> list[str]:
+    lines = [
+        f"### {_plain(entry.provider)} {_plain(entry.release)}: {_plain(entry.change_id)}",
+        "",
+        _manifest(entry.summary),
+        "",
+        f"**Benefit:** {_manifest(entry.benefit)}",
+        "",
+        f"Suggested when: {_manifest(entry.suggest_when)}",
+        "",
+    ]
+    if entry.sites:
+        lines += [*(f"- `{_code(site)}`" for site in entry.sites), ""]
+    if entry.adopted_in is not None:
+        lines += [f"Adopted in #{entry.adopted_in}", ""]
+    lines += [f"First seen in run `{_code(entry.first_seen_run)}`", ""]
+    return lines
+
+
+def _digest_body(state: DigestState) -> str:
+    lines = [
+        "New API features that could help this repo. apimend keeps this list up to date; "
+        "it changes no code for them unless `adoption: pr` is set.",
+        "",
+    ]
+    if not state.entries:
+        lines += ["No open API opportunities right now.", ""]
+    for entry in state.entries:
+        lines += _digest_entry(entry)
+    lines += ["---", "", _NEVER_MERGES, "", render_digest_meta(state)]
+    return "\n".join(lines) + "\n"
+
+
+def render_digest(state: DigestState) -> tuple[str, DigestState]:
+    """The digest issue body and the state it shows. Entries are newest first; when the
+    body would pass `MAX_DIGEST_BODY`, the oldest (last) are dropped, so the hidden block
+    always matches the visible text."""
+    shown = state
+    body = _digest_body(shown)
+    while len(body) > MAX_DIGEST_BODY and shown.entries:
+        shown = shown.model_copy(update={"entries": shown.entries[:-1]})
+        body = _digest_body(shown)
+    return body, shown
+
+
+class Opportunity(BaseModel):
+    """A feature the repo could adopt, noted on a migration PR."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    change_id: str
+    summary: str
+    benefit: str
+
+
+def with_opportunities(body: str, opportunities: Sequence[Opportunity]) -> str:
+    """`body` with a related-opportunities section before the closing footer (else before
+    the meta block, else at the end). The meta block stays last."""
+    if not opportunities:
+        return body
+    section = "\n".join(
+        [
+            _OPPORTUNITIES_HEADING,
+            "",
+            *(f"- {_manifest(o.summary)}: {_manifest(o.benefit)}" for o in opportunities),
+            "",
+            "",
+        ]
+    )
+    at = body.rfind(_FOOTER)
+    if at < 0:
+        at = body.rfind("<!-- apimend:meta")
+    if at < 0:
+        return body.rstrip("\n") + "\n\n" + section.rstrip("\n") + "\n"
+    return body[:at] + section + body[at:]
 
 
 COMMENT_CHARS = 2_000

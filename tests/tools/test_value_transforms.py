@@ -120,6 +120,81 @@ def test_change_default_keeps_an_explicit_value() -> None:
     assert "already sends `limit`" in edit.detail
 
 
+@pytest.mark.parametrize(
+    "source",
+    [
+        'requests.get("https://x/v1/charges?limit=50", params={"customer": c})\n',
+        'requests.get(f"{BASE}/charges?customer={c}", params={"customer": c})\n',
+        'requests.get(url="/charges?x=1", params=dict(customer=c))\n',
+        'requests.get("https://x/v1/charges?limit=50", params={"limit": 50})\n',
+    ],
+)
+def test_change_default_url_with_a_query_is_unresolved(source: str) -> None:
+    # The URL may already send the key; adding it to params= would send it twice.
+    out, edit = _default(source)
+
+    assert (out, edit.status) == (source, "unresolved")
+    assert "query string" in edit.detail
+
+
+def test_change_default_pins_a_query_bool_as_its_wire_string() -> None:
+    # requests sends a Python bool as `True` / `False`; the API reads `true` / `false`.
+    out, edit = _default(
+        'requests.get(URL, params={"customer": c})\n', pointer="/include_archived", value=False
+    )
+    assert out == 'requests.get(URL, params={"customer": c, "include_archived": "false"})\n'
+    assert edit.status == "applied"
+
+    out, edit = _default("requests.get(URL)\n", pointer="/include_archived", value=True)
+    assert out == 'requests.get(URL, params={"include_archived": "true"})\n'
+    assert edit.status == "applied"
+
+    out, edit = _default("requests.get(URL, params=dict(a=1))\n", pointer="/expand", value=True)
+    assert out == 'requests.get(URL, params=dict(a=1, expand="true"))\n'
+
+
+def test_change_default_pins_a_form_bool_as_its_wire_string() -> None:
+    out, edit = _default(
+        'requests.post(URL, data={"amount": 1})\n',
+        location="request.body",
+        pointer="/capture",
+        value=True,
+    )
+    assert out == 'requests.post(URL, data={"amount": 1, "capture": "true"})\n'
+    assert edit.status == "applied"
+
+
+@pytest.mark.parametrize(
+    ("source", "location"),
+    [
+        ('requests.get(URL, params={"customer": c})\n', "request.query"),
+        ("requests.get(URL)\n", "request.query"),
+        ('requests.post(URL, data={"amount": 1})\n', "request.body"),
+    ],
+)
+def test_change_default_none_in_a_query_or_form_is_unresolved(
+    source: str, location: Location
+) -> None:
+    # requests drops a None value and httpx sends it empty: neither sends the default.
+    out, edit = _default(source, location=location, pointer="/expand", value=None)
+
+    assert (out, edit.status) == (source, "unresolved")
+    assert "None" in edit.detail
+
+
+def test_change_default_keeps_python_literals_in_a_json_body() -> None:
+    # json= serializes True / None as true / null, so the Python literal is right there.
+    for value, literal in ((False, "False"), (True, "True"), (None, "None")):
+        out, edit = _default(
+            'requests.post(URL, json={"amount": 1})\n',
+            location="request.body",
+            pointer="/capture",
+            value=value,
+        )
+        assert out == f'requests.post(URL, json={{"amount": 1, "capture": {literal}}})\n'
+        assert edit.status == "applied"
+
+
 def test_change_default_pins_even_when_a_store_may_override() -> None:
     # A store that runs overrides the pin; one that doesn't keeps the old default.
     conditional = """\
@@ -304,6 +379,20 @@ def test_change_enum_leaves_hidden_keys_unresolved() -> None:
     assert (out, edit.status) == (dedent(computed), "unresolved")
 
 
+def test_change_enum_unwritable_value_names_a_value() -> None:
+    source = 'requests.post(URL, json={"reason": "requested_by_customer"})\n'
+    out, [edit] = change_enum_in_source(
+        source,
+        sites=[(1, 1)],
+        location="request.body",
+        pointer="/reason",
+        mapping={"requested_by_customer": 'say "hi"'},
+    )
+
+    assert (out, edit.status) == (source, "unresolved")
+    assert edit.detail.startswith("cannot write value 'say \"hi\"'")
+
+
 def test_change_enum_other_literal_is_not_present() -> None:
     source = 'requests.post(URL, json={"reason": "fraudulent"})\n'
     out, edit = _enum(source)
@@ -404,6 +493,42 @@ def test_remove_field_leaves_later_stores_unresolved() -> None:
         """
     out, edit = _remove(deleted, (3, 1))
     assert (out, edit.status) == (dedent(deleted), "unresolved")
+
+
+@pytest.mark.parametrize(
+    ("source", "site"),
+    [
+        # Dropping the value would unbind `tok`, which is read after the call.
+        (
+            """\
+            requests.post(URL, json={"amount": 1, "legacy": (tok := make())})
+            print(tok)
+            """,
+            (1, 1),
+        ),
+        (
+            """\
+            def gen():
+                requests.post(URL, json={"amount": 1, "legacy": (yield)})
+            """,
+            (2, 5),
+        ),
+        (
+            """\
+            async def send():
+                requests.post(URL, json=dict(amount=1, legacy=await token()))
+            """,
+            (2, 5),
+        ),
+    ],
+)
+def test_remove_field_leaves_a_binding_or_suspending_value_unresolved(
+    source: str, site: tuple[int, int]
+) -> None:
+    out, edit = _remove(source, site)
+
+    assert (out, edit.status) == (dedent(source), "unresolved")
+    assert "legacy" in edit.detail
 
 
 # move_field -------------------------------------------------------------------------
@@ -609,6 +734,43 @@ def test_move_field_destination_already_set_is_unresolved(source: str) -> None:
     out, edit = _move(source)
 
     assert (out, edit.status) == (source, "unresolved")
+
+
+@pytest.mark.parametrize(
+    ("source", "site"),
+    [
+        # Moved after `"ref": cid`, the walrus would bind `cid` after its read.
+        (
+            'requests.post(URL, params={"customer": (cid := lookup())}, json={"ref": cid})\n',
+            (1, 1),
+        ),
+        # The other way round: the moved read would now follow the walrus.
+        (
+            'requests.post(URL, params={"customer": cid}, json={"ref": (cid := lookup())})\n',
+            (1, 1),
+        ),
+        (
+            """\
+            async def send():
+                requests.post(URL, params={"customer": await lookup()}, json={"amount": 1})
+            """,
+            (2, 5),
+        ),
+        (
+            """\
+            def gen():
+                requests.post(URL, params={"customer": (yield)}, json={"amount": 1})
+            """,
+            (2, 5),
+        ),
+    ],
+)
+def test_move_field_leaves_a_binding_or_suspending_value_unresolved(
+    source: str, site: tuple[int, int]
+) -> None:
+    out, edit = _move(source, site)
+
+    assert (out, edit.status) == (dedent(source), "unresolved")
 
 
 def test_move_field_missing_source_is_not_present() -> None:
@@ -882,6 +1044,32 @@ def test_value_codemods_leave_positional_payloads_unresolved(codemod: Codemod, s
     out, edit = codemod(source, (1, 1))
 
     assert (out, edit.status) == (source, "unresolved")
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        'requests.post(URL, json={"amount": 1, "legacy": 1, "reason": "fraudulent"}, files=f)\n',
+        'httpx.post(URL, json={"legacy": 1, "reason": "requested_by_customer"}, content=raw)\n',
+        'httpx.post(URL, data={"legacy": 1, "reason": "requested_by_customer"}, content=raw)\n',
+    ],
+)
+@pytest.mark.parametrize("codemod", [_body_default, _enum, _remove])
+def test_value_codemods_leave_a_body_sent_by_files_or_content_unresolved(
+    codemod: Codemod, source: str
+) -> None:
+    # requests and httpx send files= / content= in place of json=, so an edit there is lost.
+    out, edit = codemod(source, (1, 1))
+
+    assert (out, edit.status) == (source, "unresolved")
+    assert "files= or content=" in edit.detail
+
+
+def test_value_codemods_on_the_query_ignore_files_and_content() -> None:
+    out, edit = _default('requests.post(URL, params={"a": 1}, files=f)\n', (1, 1))
+
+    assert out == 'requests.post(URL, params={"a": 1, "limit": 10}, files=f)\n'
+    assert edit.status == "applied"
 
 
 def test_python_literal() -> None:

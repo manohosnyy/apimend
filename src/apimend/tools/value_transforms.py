@@ -7,7 +7,9 @@ literal or `dict(...)` call passed as `json=` / `data=` / `params=`, a local nam
 exactly once to one, or a conditional whose branches are both (each branch is edited).
 Anything the walk or the edit cannot prove is `unresolved` and left untouched.
 
-- `change_default` pins the old default by sending it explicitly (`"limit": 10`).
+- `change_default` pins the old default by sending it explicitly (`"limit": 10`). In a
+  query string or form body a bool is written as its wire string (`"true"`), and a
+  `None` cannot be pinned there at all.
 - `change_enum` rewrites a string-literal enum value per `mapping`.
 - `remove_field` drops the key from the payload.
 - `move_field` moves a key between request locations (`params=` to `json=`, say), and
@@ -282,6 +284,33 @@ def _url_shows_query(call: cst.Call) -> bool:
     )
 
 
+_BODY_OVERRIDES = frozenset({"files", "content"})
+"""Keywords that send a body in place of `json=` (requests and httpx ignore it then)."""
+
+
+def _body_overridden(call: cst.Call) -> bool:
+    """Whether the call passes `files=` / `content=`, which may send the body instead."""
+    return any(
+        arg.keyword is not None and arg.keyword.value in _BODY_OVERRIDES for arg in call.args
+    )
+
+
+def _contains(node: cst.CSTNode, kinds: tuple[type[cst.CSTNode], ...]) -> bool:
+    """Whether `node` or anything inside it is one of `kinds`."""
+    stack = [node]
+    while stack:
+        current = stack.pop()
+        if isinstance(current, kinds):
+            return True
+        stack.extend(current.children)
+    return False
+
+
+_BINDS_OR_SUSPENDS: tuple[type[cst.CSTNode], ...] = (cst.NamedExpr, cst.Yield, cst.Await)
+"""A value holding one of these cannot be dropped or reordered: it binds a name (`:=`)
+or suspends the function (`yield`, `await`)."""
+
+
 class _ValueAnalysis(PayloadAnalysis):
     """Shared by the three codemods: finds the key in a mapping, handles stores of it
     under a nested pointer, and records container rebuilds for `_ApplyValueEdits`."""
@@ -289,10 +318,29 @@ class _ValueAnalysis(PayloadAnalysis):
     follow_conditionals = True
 
     def __init__(
-        self, wrapper: MetadataWrapper, *, kwargs: tuple[str, ...], segments: list[str]
+        self,
+        wrapper: MetadataWrapper,
+        *,
+        kwargs: tuple[str, ...],
+        segments: list[str],
+        location: Location,
     ) -> None:
         super().__init__(wrapper, kwargs=kwargs, segments=segments)
+        self._location = location
         self.rebuilds: dict[int, Rebuild] = {}
+
+    def _call(self, call: cst.Call, edits: NodeEdits) -> tuple[SiteStatus, str]:
+        if self._location == "request.body" and _body_overridden(call):
+            raise SiteDecision("unresolved", "the body may be sent by files= or content=")
+        return super()._call(call, edits)
+
+    def _keep_value(self, value: cst.CSTNode) -> None:
+        """A value that binds a name or suspends must stay where it is."""
+        if _contains(value, _BINDS_OR_SUSPENDS):
+            raise SiteDecision(
+                "unresolved",
+                f"the value of `{self.key}` binds a name or suspends (:=, yield, await)",
+            )
 
     def keys(self) -> frozenset[str]:
         """The key, and for a nested pointer the top-level parent: any read or store
@@ -381,13 +429,13 @@ class _ChangeDefaultAnalysis(_ValueAnalysis):
         kwargs: tuple[str, ...],
         segments: list[str],
         location: Location,
-        literal: str,
+        value: Scalar,
     ) -> None:
-        super().__init__(wrapper, kwargs=kwargs, segments=segments)
-        self._location = location
-        self._literal = literal
+        super().__init__(wrapper, kwargs=kwargs, segments=segments, location=location)
+        self._pinned = value
         self._key_literal = python_literal(self.key)
         self._sent = False  # some mapping already sends the key
+        self._kwarg = kwargs[0]  # the payload keyword being edited
 
     def site(self, line: int, column: int, edits: NodeEdits) -> SiteEdit:
         self._sent = False
@@ -396,8 +444,34 @@ class _ChangeDefaultAnalysis(_ValueAnalysis):
             return edit.model_copy(update={"detail": f"already sends `{self.key}`"})
         return edit
 
+    def _call(self, call: cst.Call, edits: NodeEdits) -> tuple[SiteStatus, str]:
+        # The URL may already send the key: a pin in params= would send it twice, and
+        # which one the server keeps is its own choice.
+        if self._location == "request.query" and _url_shows_query(call):
+            raise SiteDecision("unresolved", "the URL already carries a query string")
+        return super()._call(call, edits)
+
+    def _argument(
+        self, kwarg: str, value: cst.BaseExpression, call: cst.Call, edits: NodeEdits
+    ) -> SiteStatus:
+        self._kwarg = kwarg
+        return super()._argument(kwarg, value, call, edits)
+
     def _value(self) -> cst.BaseExpression:
-        return cst.parse_expression(self._literal)
+        """The pin as the payload keyword sends it: `json=` serializes Python literals
+        (`True` is `true`), but a query string or form body sends `str(value)`."""
+        value = self._pinned
+        if self._kwarg == "json":
+            return cst.parse_expression(python_literal(value))
+        if value is None:
+            raise SiteDecision(
+                "unresolved",
+                f"a None default for `{self.key}` cannot be pinned in `{self._kwarg}=`: "
+                "requests drops the key and httpx sends it empty",
+            )
+        if isinstance(value, bool):
+            value = "true" if value else "false"
+        return cst.parse_expression(python_literal(value))
 
     def _element(self) -> cst.DictElement:
         return cst.DictElement(cst.SimpleString(self._key_literal), self._value())
@@ -457,8 +531,7 @@ class _ChangeDefaultAnalysis(_ValueAnalysis):
             raise SiteDecision(
                 "unresolved", f"the call sends no {self.parent_path[0]!r} to pin `{self.key}` in"
             )
-        if _url_shows_query(call):
-            raise SiteDecision("unresolved", "the URL already carries a query string")
+        self._kwarg = self._kwargs[0]
         arg = cst.Arg(
             keyword=cst.Name(self._kwargs[0]),
             value=cst.Dict([self._element()]),
@@ -475,9 +548,10 @@ class _ChangeEnumAnalysis(_ValueAnalysis):
         *,
         kwargs: tuple[str, ...],
         segments: list[str],
+        location: Location,
         mapping: Mapping[str, str],
     ) -> None:
-        super().__init__(wrapper, kwargs=kwargs, segments=segments)
+        super().__init__(wrapper, kwargs=kwargs, segments=segments, location=location)
         self._values = dict(mapping)
 
     def _rewrite(self, value: cst.BaseExpression, edits: NodeEdits) -> bool:
@@ -487,7 +561,7 @@ class _ChangeEnumAnalysis(_ValueAnalysis):
         new = self._values.get(value.evaluated_value)
         if new is None:
             return False
-        edits.nodes[id(value)] = renamed_string(value, new)
+        edits.nodes[id(value)] = renamed_string(value, new, what="value")
         return True
 
     def edit_in(
@@ -525,15 +599,13 @@ class _RemoveFieldAnalysis(_ValueAnalysis):
             )
         if not found:
             return "not_present"
+        for index in found:
+            self._keep_value(_item_value(node, index))
         self._replace(node, lambda n: _without(n, found), edits)
         return "applied"
 
     def on_key_store(self, name: str, store: cst.Subscript, edits: NodeEdits) -> str:
         raise SiteDecision("unresolved", f"`{name}` sets or deletes `{self.key}` elsewhere")
-
-
-_BODY_OVERRIDES = frozenset({"files", "content"})
-"""Keywords that send a body in place of `json=` (requests and httpx ignore it then)."""
 
 
 class _MoveFieldAnalysis(_ValueAnalysis):
@@ -552,7 +624,7 @@ class _MoveFieldAnalysis(_ValueAnalysis):
         to_kwargs: tuple[str, ...],
         to_segments: list[str],
     ) -> None:
-        super().__init__(wrapper, kwargs=kwargs, segments=segments)
+        super().__init__(wrapper, kwargs=kwargs, segments=segments, location=from_location)
         self._locations = (from_location, to_location)
         self._to_kwargs = to_kwargs
         self._to_parents = to_segments[:-1]
@@ -563,9 +635,7 @@ class _MoveFieldAnalysis(_ValueAnalysis):
         self._check_call(call)
         if "request.query" in self._locations and _url_shows_query(call):
             raise SiteDecision("unresolved", "the URL already carries a query string")
-        if "request.body" in self._locations and any(
-            arg.keyword is not None and arg.keyword.value in _BODY_OVERRIDES for arg in call.args
-        ):
+        if "request.body" in self._locations and _body_overridden(call):
             raise SiteDecision("unresolved", "the body may be sent by files= or content=")
 
         source = self._inline_argument(call, self._kwargs)
@@ -577,6 +647,11 @@ class _MoveFieldAnalysis(_ValueAnalysis):
         found = self._present(_at(call, holder), self.key)
         if found is None:
             return "not_present", ""
+        self._keep_value(_at(call, [*holder, found]))
+        # Moving the value reorders it against the call's other arguments: a binding
+        # anywhere in them could then be read before it is made, or the other way round.
+        if any(_contains(arg.value, (cst.NamedExpr,)) for arg in call.args):
+            raise SiteDecision("unresolved", "the call binds a name (:=) a move could reorder")
 
         destination = self._inline_argument(call, self._to_kwargs)
         target: list[int] | None = None
@@ -745,7 +820,7 @@ def change_default_in_source(
 ) -> tuple[str, list[SiteEdit]]:
     """Pin the old default `value` of `pointer` at the calls starting at each 1-based
     `(line, column)`. A call that already sends the key is `not_present`."""
-    literal = python_literal(value)
+    python_literal(value)  # a value no source file can hold raises here, for every site
     return _run(
         source,
         transform="change_default",
@@ -753,7 +828,7 @@ def change_default_in_source(
         location=location,
         pointer=pointer,
         make=lambda wrapper, kwargs, segments: _ChangeDefaultAnalysis(
-            wrapper, kwargs=kwargs, segments=segments, location=location, literal=literal
+            wrapper, kwargs=kwargs, segments=segments, location=location, value=value
         ),
     )
 
@@ -774,7 +849,7 @@ def change_enum_in_source(
         location=location,
         pointer=pointer,
         make=lambda wrapper, kwargs, segments: _ChangeEnumAnalysis(
-            wrapper, kwargs=kwargs, segments=segments, mapping=mapping
+            wrapper, kwargs=kwargs, segments=segments, location=location, mapping=mapping
         ),
     )
 
@@ -794,7 +869,7 @@ def remove_field_in_source(
         location=location,
         pointer=pointer,
         make=lambda wrapper, kwargs, segments: _RemoveFieldAnalysis(
-            wrapper, kwargs=kwargs, segments=segments
+            wrapper, kwargs=kwargs, segments=segments, location=location
         ),
     )
 

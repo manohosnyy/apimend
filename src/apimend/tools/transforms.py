@@ -76,10 +76,11 @@ def _string_key(node: cst.BaseExpression) -> str | None:
     return None
 
 
-def renamed_string(node: cst.SimpleString, new: str) -> cst.SimpleString:
+def renamed_string(node: cst.SimpleString, new: str, *, what: str = "key") -> cst.SimpleString:
+    """`node` holding `new`, in its own quotes; `what` names it in the detail."""
     quote = node.quote
     if "\\" in new or "\n" in new or quote[0] in new:
-        raise SiteDecision("unresolved", f"cannot write key {new!r} as a {quote} string literal")
+        raise SiteDecision("unresolved", f"cannot write {what} {new!r} as a {quote} string literal")
     return node.with_changes(value=f"{node.prefix}{quote}{new}{quote}")
 
 

@@ -35,13 +35,23 @@ from apimend.errors import (
     MemoryConflictError,
 )
 from apimend.log import get_logger
-from apimend.models import PRMeta, ReplyMeta, RespondEvent, ReviewComment, TrackedItem
+from apimend.models import (
+    DigestIssue,
+    DigestState,
+    PRMeta,
+    ReplyMeta,
+    RespondEvent,
+    ReviewComment,
+    TrackedItem,
+)
 from apimend.tools import sandbox
 
 _log = get_logger("apimend.tools.github")
 
 LABEL = "apimend"
 META_PREFIX = "<!-- apimend:meta "
+DIGEST_PREFIX = "<!-- apimend:digest "
+DIGEST_TITLE = "API opportunities (apimend)"
 REPLY_PREFIX = "<!-- apimend:reply"
 REPLY_MARKER = f"{REPLY_PREFIX} -->"
 # A reply answers at most this many comment ids, so its marker always parses back whole.
@@ -58,6 +68,9 @@ TRUSTED_ASSOCIATIONS = frozenset({"OWNER", "MEMBER", "COLLABORATOR"})
 # triage as read, and a custom role as its base role.
 _WRITE_PERMISSIONS = frozenset({"admin", "write"})
 _META_RE = re.compile(r"<!-- apimend:meta (\{.*?\}) -->", re.DOTALL)
+_DIGEST_RE = re.compile(r"<!-- apimend:digest (\{.*?\}) -->", re.DOTALL)
+# A valid digest block fits the 60,000-char body rule; this only stops abuse.
+_MAX_DIGEST_JSON = 120_000
 _REPLY_RE = re.compile(r"<!-- apimend:reply(?: (\{[^<>]*\}))? -->")
 _REPO_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
 _MAX_PAGES = 20
@@ -109,6 +122,26 @@ def parse_meta(body: str | None) -> PRMeta | None:
         try:
             data = json.loads(raw)
             return PRMeta.model_validate(data)
+        except (ValueError, ValidationError, RecursionError):
+            return None
+    return None
+
+
+def render_digest_meta(state: DigestState) -> str:
+    """The digest issue's hidden block, escaped like the meta block."""
+    payload = json.dumps(state.model_dump(mode="json"), separators=(",", ":"))
+    payload = payload.replace("<", "\\u003c").replace(">", "\\u003e").replace("&", "\\u0026")
+    return f"{DIGEST_PREFIX}{payload} -->"
+
+
+def parse_digest_meta(body: str | None) -> DigestState | None:
+    """The last digest block in `body`, or None if there is none or it is invalid. The
+    body is untrusted; never raises."""
+    for raw in reversed(_DIGEST_RE.findall(body or "")):
+        if len(raw) > _MAX_DIGEST_JSON:
+            return None
+        try:
+            return DigestState.model_validate(json.loads(raw))
         except (ValueError, ValidationError, RecursionError):
             return None
     return None
@@ -303,11 +336,33 @@ class GitHubClient:
     async def list_tracked(self) -> list[TrackedItem]:
         """Every PR and issue with the `apimend` label and a valid metadata block, in any
         state."""
+        return (await self.tracked_and_digest())[0]
+
+    async def tracked_and_digest(self) -> tuple[list[TrackedItem], list[DigestIssue]]:
+        """One listing of the `apimend`-labelled items: those with a valid metadata block,
+        and the issues (not PRs) with a valid digest block."""
         raws = await self._get_all(
             f"/repos/{self._repo}/issues?state=all&labels={LABEL}&per_page=100&sort=created"
             "&direction=asc"
         )
-        return [item for item in map(self._tracked, raws) if item is not None]
+        tracked = [item for item in map(self._tracked, raws) if item is not None]
+        digests = [issue for issue in map(self._digest_issue, raws) if issue is not None]
+        return tracked, digests
+
+    @staticmethod
+    def _digest_issue(raw: dict[str, Any]) -> DigestIssue | None:
+        if "pull_request" in raw:
+            return None
+        digest = parse_digest_meta(raw.get("body"))
+        if digest is None:
+            return None
+        return DigestIssue(
+            number=int(raw["number"]),
+            state="open" if raw.get("state") == "open" else "closed",
+            url=str(raw.get("html_url", "")),
+            body=str(raw.get("body") or ""),
+            digest=digest,
+        )
 
     def _next_page(self, response: httpx.Response) -> str | None:
         nxt = response.links.get("next", {}).get("url")
@@ -383,6 +438,14 @@ class GitHubClient:
             json_body={"body": replace_meta(body, meta)},
         )
         _log.info("github.meta_updated", number=number)
+
+    async def update_issue_body(self, number: int, body: str) -> None:
+        """Replace the body of issue `number`. Like `update_meta`, a human edit made
+        since `body` was read is overwritten."""
+        await self._request(
+            "PATCH", f"/repos/{self._repo}/issues/{number}", json_body={"body": body}
+        )
+        _log.info("github.issue_body_updated", number=number)
 
     async def _fetch_comments(
         self, number: int

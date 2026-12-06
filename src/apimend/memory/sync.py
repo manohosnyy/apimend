@@ -146,6 +146,16 @@ def handled_changes(memory: RepoMemory, digests: Mapping[str, str]) -> dict[str,
     return handled
 
 
+def open_pull_requests(memory: RepoMemory, change_ids: Container[str]) -> list[ItemRecord]:
+    """Open apimend PRs that carry any of `change_ids`, by ascending number."""
+    return [
+        record
+        for record in _by_number(memory)
+        if record.kind == "pull_request" and record.state == "open"
+        if any(cid in change_ids for cid in record.change_ids)
+    ]
+
+
 def reproposed(memory: RepoMemory, digests: Mapping[str, str]) -> dict[str, ItemRecord]:
     """Unhandled change ids that have a closed item with a different digest: the most recent
     such item, for the "re-proposed: the manifest changed since #N was closed" note."""

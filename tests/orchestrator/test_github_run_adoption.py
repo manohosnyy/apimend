@@ -744,57 +744,137 @@ def _remote_branches(remote: Path) -> list[str]:
     return refs.split()
 
 
+def _features(
+    repo: Path, python: Path, fake: FakeGitHub, remote: Path, *, stages: Stages | None = None
+) -> RunResult:
+    """`adoption: pr` over the manifest's feature changes alone: no migration is pending,
+    so the feature pass runs (after `_http_migrated`, the fix verifies)."""
+    full = load_manifest(FEATURES)
+    only = full.model_copy(update={"changes": [c for c in full.changes if c.category == "feature"]})
+    return _adopt(repo, python, fake, remote, manifest=only, stages=stages)
+
+
+def _waits(url: str) -> str:
+    return f"feature PR waits until {url} is merged or closed"
+
+
 def test_adoption_pr_opens_a_standalone_feature_pr_on_features_branch(
     sample_git_repo: Path, sample_python: Path, remote: Path
 ) -> None:
     _http_migrated(sample_git_repo)
     fake = FakeGitHub()
 
-    result = _adopt(sample_git_repo, sample_python, fake, remote)
+    result = _features(sample_git_repo, sample_python, fake, remote)
 
-    migration, feature = _pulls(fake)
-    assert migration.json["head"] == MIGRATION_BRANCH
-    assert migration.json["title"].startswith("fix(acmepay)")
+    [feature] = _pulls(fake)
     assert feature.json["head"] == FEATURE_BRANCH
     assert feature.json["title"].startswith("feat(acmepay)")
     assert feature.json["draft"] is True  # autonomy draft_pr caps the feature PR too
-    migration_meta = parse_meta(migration.json["body"])
     feature_meta = parse_meta(feature.json["body"])
-    assert migration_meta is not None
     assert feature_meta is not None
-    assert migration_meta.change_ids == [WEBHOOK_CHANGE]
     assert (feature_meta.change_ids, feature_meta.branch) == ([FEATURE], FEATURE_BRANCH)
-    # Each PR holds only its own changes; the feature branch starts from HEAD.
-    migration_diff = _git(sample_git_repo, "diff", "main", MIGRATION_BRANCH)
+    # The feature branch starts from HEAD and holds only the feature's change.
     feature_diff = _git(sample_git_repo, "diff", "main", FEATURE_BRANCH)
-    assert "webhooks.py" in migration_diff
-    assert "ACME_VERSION" not in migration_diff
     assert '+ACME_VERSION = "2026-11-01"' in feature_diff
     assert "webhooks.py" not in feature_diff
     subject = _git(sample_git_repo, "log", "-1", "--format=%s", FEATURE_BRANCH)
     assert subject.startswith("feat(acmepay)")
-    assert set(_remote_branches(remote)) == {MIGRATION_BRANCH, FEATURE_BRANCH}
+    assert _remote_branches(remote) == [FEATURE_BRANCH]
     assert _issue_posts(fake) == []
-    assert (result.branch, result.feature_branch) == (MIGRATION_BRANCH, FEATURE_BRANCH)
-    assert [(d.kind, item.number) for d, item in result.opened] == [
-        ("pull_request", 1),
-        ("pull_request", 2),
-    ]
+    assert (result.branch, result.feature_branch) == (None, FEATURE_BRANCH)
+    assert [(d.kind, item.number) for d, item in result.opened] == [("pull_request", 1)]
     assert [(d.change_id, d.action) for d in result.feature_decisions] == [
         (FEATURE, "draft_pr"),
         (UNUSED, "skip"),
     ]
     stored = _stored(fake)
-    assert (stored.items["2"].kind, stored.items["2"].change_ids) == ("pull_request", [FEATURE])
+    assert (stored.items["1"].kind, stored.items["1"].change_ids) == ("pull_request", [FEATURE])
     # The digest lists the adopted feature, marked with its PR.
     [issue] = _digest_issues(fake)
     state = parse_digest_meta(issue["body"])
     assert state is not None
-    assert [(e.change_id, e.adopted_in) for e in state.entries] == [(FEATURE, 2)]
+    assert [(e.change_id, e.adopted_in) for e in state.entries] == [(FEATURE, 1)]
     summary = render_summary(result)
     assert f"`{FEATURE}` | draft_pr" in summary
-    assert result.opened[1][1].url in summary
+    assert result.opened[0][1].url in summary
     assert FEATURE_BRANCH in summary
+
+
+def test_feature_pass_waits_while_the_migration_pr_is_open(
+    sample_git_repo: Path, sample_python: Path, remote: Path
+) -> None:
+    """The feature fix is verified against the whole new contract from HEAD, without the
+    migration's edits, so it is not tried while a migration PR of the manifest is open:
+    no LLM budget is spent on it, and the feature waits in the digest."""
+    _http_migrated(sample_git_repo)
+    fake = FakeGitHub()
+
+    first = _adopt(sample_git_repo, sample_python, fake, remote)
+
+    [migration] = _pulls(fake)
+    assert migration.json["head"] == MIGRATION_BRANCH
+    url = first.opened[0][1].url
+    assert _remote_branches(remote) == [MIGRATION_BRANCH]
+    assert not [b for b in _git(sample_git_repo, "branch").split() if "features" in b]
+    assert _issue_posts(fake) == []
+    assert first.feature_branch is None
+    feature = next(d for d in first.feature_decisions if d.change_id == FEATURE)
+    assert (feature.action, feature.reasons[-1]) == ("digest", _waits(url))
+    assert _waits(url) in first.notes
+    assert f"`{FEATURE}` | digest" in render_summary(first)
+    [issue] = _digest_issues(fake)
+    state = parse_digest_meta(issue["body"])
+    assert state is not None
+    assert [(e.change_id, e.adopted_in) for e in state.entries] == [(FEATURE, None)]
+
+    # Still open on the next run (known from memory): the feature keeps waiting.
+    second = _adopt(sample_git_repo, sample_python, fake, remote)
+
+    assert len(_pulls(fake)) == 1
+    assert second.opened == []
+    assert _waits(url) in second.notes
+    feature = next(d for d in second.feature_decisions if d.change_id == FEATURE)
+    assert (feature.action, feature.reasons[-1]) == ("digest", _waits(url))
+
+
+def test_feature_pr_opens_once_the_migration_pr_is_merged(
+    sample_git_repo: Path, sample_python: Path, remote: Path
+) -> None:
+    _http_migrated(sample_git_repo)
+    fake = FakeGitHub()
+    first = _adopt(sample_git_repo, sample_python, fake, remote)
+    migration = first.opened[0][1].number
+    fake.close(migration, merged=True)
+    _git(sample_git_repo, "merge", "-q", "--no-edit", MIGRATION_BRANCH)
+
+    second = _adopt(sample_git_repo, sample_python, fake, remote)
+
+    _migration, feature = _pulls(fake)
+    assert feature.json["head"] == FEATURE_BRANCH
+    meta = parse_meta(feature.json["body"])
+    assert meta is not None
+    assert meta.change_ids == [FEATURE]
+    assert second.feature_branch == FEATURE_BRANCH
+    assert not any("feature PR waits" in n for n in second.notes)
+    decision = next(d for d in second.feature_decisions if d.change_id == FEATURE)
+    assert decision.action == "draft_pr"
+
+
+def test_closed_migration_pr_does_not_hold_the_feature_pr(
+    sample_git_repo: Path, sample_python: Path, remote: Path
+) -> None:
+    """A migration PR closed without merging is a decision, not pending work."""
+    _http_migrated(sample_git_repo)
+    fake = FakeGitHub()
+    first = _adopt(sample_git_repo, sample_python, fake, remote)
+    fake.close(first.opened[0][1].number, merged=False)
+
+    second = _adopt(sample_git_repo, sample_python, fake, remote)
+
+    _migration, feature = _pulls(fake)
+    assert feature.json["head"] == FEATURE_BRANCH
+    assert second.feature_branch == FEATURE_BRANCH
+    assert not any("feature PR waits" in n for n in second.notes)
 
 
 def test_feature_pr_branch_takes_r2_when_features_branch_exists(
@@ -804,9 +884,9 @@ def test_feature_pr_branch_takes_r2_when_features_branch_exists(
     fake = FakeGitHub()
     fake.refs[FEATURE_BRANCH] = "0" * 40  # an old feature branch, kept on GitHub
 
-    result = _adopt(sample_git_repo, sample_python, fake, remote)
+    result = _features(sample_git_repo, sample_python, fake, remote)
 
-    _migration, feature = _pulls(fake)
+    [feature] = _pulls(fake)
     assert feature.json["head"] == f"{FEATURE_BRANCH}-r2"
     assert result.feature_branch == f"{FEATURE_BRANCH}-r2"
     assert f"{FEATURE_BRANCH}-r2" in _remote_branches(remote)
@@ -823,15 +903,14 @@ def test_failed_feature_verification_goes_to_digest_not_issue(
     _http_migrated(sample_git_repo, pin_version=True)
     fake = FakeGitHub()
 
-    result = _adopt(sample_git_repo, sample_python, fake, remote)
+    result = _features(sample_git_repo, sample_python, fake, remote)
 
-    [migration] = _pulls(fake)
-    assert migration.json["head"] == MIGRATION_BRANCH
+    assert _pulls(fake) == []
     assert _issue_posts(fake) == []
-    assert _remote_branches(remote) == [MIGRATION_BRANCH]
+    assert _remote_branches(remote) == []
     assert not [b for b in _git(sample_git_repo, "branch").split() if "features" in b]
     assert result.feature_branch is None
-    assert [(d.kind, item.number) for d, item in result.opened] == [("pull_request", 1)]
+    assert result.opened == []
     feature = next(d for d in result.feature_decisions if d.change_id == FEATURE)
     assert feature.action == "digest"
     assert feature.reasons == [NOT_VERIFIED, FAILED_PASS]
@@ -839,26 +918,8 @@ def test_failed_feature_verification_goes_to_digest_not_issue(
     state = parse_digest_meta(issue["body"])
     assert state is not None
     assert [(e.change_id, e.adopted_in) for e in state.entries] == [(FEATURE, None)]
-    assert list(_stored(fake).items) == ["1"]
+    assert list(_stored(fake).items) == []
     assert f"`{FEATURE}` | digest | {NOT_VERIFIED}; {FAILED_PASS}" in render_summary(result)
-
-
-def test_feature_pass_waits_for_a_pending_migration(
-    sample_git_repo: Path, sample_python: Path, remote: Path
-) -> None:
-    """At HEAD the repo still sends `source`, which the 2026-11-01 contract rejects, so
-    the feature fix (verified against the whole contract, without the migration's
-    edits) cannot pass yet: the migration PR opens and the feature waits in the digest."""
-    fake = FakeGitHub()
-
-    result = _adopt(sample_git_repo, sample_python, fake, remote, manifest=load_manifest(FEATURES))
-
-    [migration] = _pulls(fake)
-    assert migration.json["head"] == MIGRATION_BRANCH
-    assert _issue_posts(fake) == []
-    assert _remote_branches(remote) == [MIGRATION_BRANCH]
-    feature = next(d for d in result.feature_decisions if d.change_id == FEATURE)
-    assert (feature.action, feature.reasons) == ("digest", [NOT_VERIFIED, FAILED_PASS])
 
 
 def test_feature_pr_dedups_next_run(
@@ -866,12 +927,12 @@ def test_feature_pr_dedups_next_run(
 ) -> None:
     _http_migrated(sample_git_repo)
     fake = FakeGitHub()
-    first = _adopt(sample_git_repo, sample_python, fake, remote)
-    feature_pr = first.opened[1][1].number
+    first = _features(sample_git_repo, sample_python, fake, remote)
+    feature_pr = first.opened[0][1].number
 
-    second = _adopt(sample_git_repo, sample_python, fake, remote)
+    second = _features(sample_git_repo, sample_python, fake, remote)
 
-    assert len(_pulls(fake)) == 2  # nothing new
+    assert len(_pulls(fake)) == 1  # nothing new
     assert second.opened == []
     assert second.feature_branch is None
     decision = next(d for d in second.feature_decisions if d.change_id == FEATURE)
@@ -896,7 +957,7 @@ class _FeatureFixerFails:
         return await self._inner.fix(plans, state)
 
 
-def test_feature_pass_error_keeps_migration_pr_and_memory(
+def test_feature_pass_error_keeps_the_run_and_memory(
     sample_git_repo: Path, sample_python: Path, remote: Path
 ) -> None:
     _http_migrated(sample_git_repo)
@@ -911,13 +972,11 @@ def test_feature_pass_error_keeps_migration_pr_and_memory(
     )
     failing = replace(stages, fixer=_FeatureFixerFails(stages.fixer))
 
-    result = _adopt(sample_git_repo, sample_python, fake, remote, stages=failing)
+    result = _features(sample_git_repo, sample_python, fake, remote, stages=failing)
 
-    [migration] = _pulls(fake)
-    assert migration.json["head"] == MIGRATION_BRANCH
-    assert [(d.kind, item.number) for d, item in result.opened] == [("pull_request", 1)]
-    assert _stored(fake).items["1"].change_ids == [WEBHOOK_CHANGE]
-    assert _remote_branches(remote) == [MIGRATION_BRANCH]
+    assert _pulls(fake) == []
+    assert result.opened == []
+    assert _remote_branches(remote) == []
     assert _issue_posts(fake) == []
     note = "feature pass failed (worktree vanished); features listed in the digest"
     assert note in result.notes
@@ -925,6 +984,9 @@ def test_feature_pass_error_keeps_migration_pr_and_memory(
     assert (feature.action, feature.reasons[-1]) == ("digest", FAILED_PASS)
     [issue] = _digest_issues(fake)
     assert FEATURE in issue["body"]
+    stored = _stored(fake).digest
+    assert stored is not None
+    assert [e.change_id for e in stored.entries] == [FEATURE]
 
 
 def test_feature_pr_is_recorded_when_worktree_cleanup_fails(
@@ -940,29 +1002,26 @@ def test_feature_pr_is_recorded_when_worktree_cleanup_fails(
     async def fails_second(wt: sandbox.Worktree) -> None:
         await remove(wt)
         removed.append(wt.git_root)
-        if len(removed) == 2:  # the feature pass's worktree (the first is the migration's)
+        if len(removed) == 2:  # the feature pass's (the first is the feature analysis')
             raise SandboxError("worktree removal failed")
 
     monkeypatch.setattr(sandbox, "remove_worktree", fails_second)
 
-    result = _adopt(sample_git_repo, sample_python, fake, remote)
+    result = _features(sample_git_repo, sample_python, fake, remote)
 
-    _migration, feature = _pulls(fake)
+    [feature] = _pulls(fake)
     assert feature.json["head"] == FEATURE_BRANCH
-    assert [(d.kind, item.number) for d, item in result.opened] == [
-        ("pull_request", 1),
-        ("pull_request", 2),
-    ]
+    assert [(d.kind, item.number) for d, item in result.opened] == [("pull_request", 1)]
     assert result.feature_branch == FEATURE_BRANCH
-    assert _stored(fake).items["2"].change_ids == [FEATURE]
+    assert _stored(fake).items["1"].change_ids == [FEATURE]
     decision = next(d for d in result.feature_decisions if d.change_id == FEATURE)
     assert decision.action == "draft_pr"
     assert any("worktree removal failed" in n for n in result.notes)
     assert not any("listed in the digest" in n for n in result.notes)
     monkeypatch.undo()
-    second = _adopt(sample_git_repo, sample_python, fake, remote)
+    second = _features(sample_git_repo, sample_python, fake, remote)
     assert second.opened == []
-    assert len(_pulls(fake)) == 2
+    assert len(_pulls(fake)) == 1
 
 
 def test_adoption_pr_with_autonomy_issue_skips_the_feature_pass(

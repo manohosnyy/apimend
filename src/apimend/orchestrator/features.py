@@ -154,6 +154,28 @@ def to_digest(decisions: Sequence[Decision]) -> list[Decision]:
     return out
 
 
+def wait_reason(url: str) -> str:
+    """Why a feature PR is not tried yet: migration PR `url` is still open."""
+    return f"feature PR waits until {url} is merged or closed"
+
+
+def waiting(decisions: Sequence[Decision], chosen: Sequence[Decision], url: str) -> list[Decision]:
+    """The feature-pass candidates while migration PR `url` is open: the pass doesn't run,
+    and each candidate is listed in the digest with why its feature PR waits."""
+    held = {d.change_id: d for d in chosen}
+    reason = wait_reason(url)
+    return [
+        Decision(
+            change_id=d.change_id,
+            action="digest",
+            reasons=[*held[d.change_id].reasons, reason],
+        )
+        if d.change_id in held
+        else d
+        for d in decisions
+    ]
+
+
 def candidates(decisions: Sequence[Decision], adoption: Adoption) -> list[Decision]:
     """The feature-pass candidates: under `adoption: pr`, the routed features that may get
     a PR (`route_feature` gives `pr`, capped by autonomy, so maybe `draft_pr`)."""

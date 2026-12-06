@@ -37,7 +37,13 @@ from apimend.log import get_logger
 from apimend.memory.branch_store import BranchStore
 from apimend.memory.digest import choose_digest
 from apimend.memory.store import MemoryStore
-from apimend.memory.sync import handled_changes, reproposed, with_digest_issue, with_item
+from apimend.memory.sync import (
+    handled_changes,
+    open_pull_requests,
+    reproposed,
+    with_digest_issue,
+    with_item,
+)
 from apimend.models import (
     Decision,
     Delivery,
@@ -58,6 +64,8 @@ from apimend.orchestrator.features import (
     run_feature_pass,
     split_manifest,
     to_digest,
+    wait_reason,
+    waiting,
     without,
 )
 from apimend.orchestrator.memory_run import (
@@ -289,8 +297,17 @@ async def run_github(
         for issue in (d for d in state.deliveries if d.kind == "issue"):
             opened.append((issue, await gh.open_issue(title=issue.title, body=issue.body)))
         feature_pushed: str | None = None
+        # The feature fix is verified against the whole new contract from HEAD, without the
+        # migration's edits, so it waits while a migration PR of this manifest is open
+        # (opened now, or known from memory) instead of spending budget on a doomed pass.
+        holding = [c.url for d, c in opened if d.kind == "pull_request"] + [
+            r.url for r in open_pull_requests(memory, mig_digests)
+        ]
         # The feature pass needs a branch, so only autonomy draft_pr or pr runs it.
-        if features is not None and chosen and config.autonomy in ("draft_pr", "pr"):
+        if features is not None and chosen and config.autonomy in ("draft_pr", "pr") and holding:
+            feature_decisions = waiting(feature_decisions, chosen, holding[0])
+            notes.append(wait_reason(holding[0]))
+        elif features is not None and chosen and config.autonomy in ("draft_pr", "pr"):
             passed = await run_feature_pass(
                 gh,
                 repo,

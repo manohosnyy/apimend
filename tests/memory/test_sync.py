@@ -8,6 +8,7 @@ from apimend.memory.rebuild import rebuild
 from apimend.memory.sync import (
     apply_tracked,
     handled_changes,
+    open_pull_requests,
     pending_outcomes,
     reproposed,
     with_item,
@@ -200,3 +201,18 @@ def test_with_outcome_and_with_item_are_immutable_updates() -> None:
     assert out.items["1"].outcome == closed_outcome("r")
     record: ItemRecord = ItemRecord.from_tracked(tracked(9))
     assert with_item(out, record).items["9"] == record
+
+
+def test_open_pull_requests_lists_open_prs_of_the_changes_by_number() -> None:
+    mem = rebuild(
+        [
+            tracked(5),
+            tracked(2, change_ids=["other/change", CID]),
+            tracked(3, state="closed"),
+            tracked(4, state="closed", merged=True),
+            tracked(6, kind="issue"),
+            tracked(7, change_ids=["other/change"]),
+        ]
+    )
+    assert [r.number for r in open_pull_requests(mem, {CID})] == [2, 5]
+    assert open_pull_requests(mem, set[str]()) == []

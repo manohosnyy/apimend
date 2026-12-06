@@ -283,6 +283,8 @@ Unsolicited feature PRs are the fastest way to get uninstalled, so features neve
 
 **Exception:** if `adoption.replaces` points to a deprecated change, the feature is treated as that migration and follows normal migration routing (it can get a PR).
 
+A feature without an `adoption` block is digested with its summary as the benefit.
+
 Config (see design doc §8): `adoption: off | digest | pr`.
 
 ## 9. Implementation notes

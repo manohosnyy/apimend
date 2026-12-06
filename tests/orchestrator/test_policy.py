@@ -1,10 +1,12 @@
 from __future__ import annotations
 
 from pathlib import Path
+from typing import Literal
 
 import pytest
 
 from apimend.models import (
+    Action,
     Autonomy,
     ChangeEvent,
     CheckResult,
@@ -20,7 +22,7 @@ from apimend.models import (
     VerificationReport,
     WebhookRef,
 )
-from apimend.orchestrator.policy import most_conservative, route, route_all
+from apimend.orchestrator.policy import most_conservative, route, route_all, route_feature
 
 CHANGE = "acmepay/2026-11-01/charges-source-renamed"
 
@@ -331,3 +333,34 @@ def test_route_all_routes_unfollowed_webhook_handlers_to_an_issue() -> None:
         (webhook.change_id, "issue"),
         (http.change_id, "skip"),
     ]
+
+
+def test_route_feature_without_sites_is_skip_not_used_here() -> None:
+    decision = route_feature(_event(), call_sites=0, adoption="pr", autonomy="pr")
+
+    assert decision.action == "skip"
+    assert decision.reasons == ["feature not used here"]
+
+
+@pytest.mark.parametrize(
+    ("adoption", "action", "reason"),
+    [
+        ("off", "skip", "adoption `off`"),
+        ("digest", "digest", "adoption `digest`"),
+        ("pr", "pr", "adoption `pr`: feature pass"),
+    ],
+)
+def test_route_feature_adoption_off_digest_pr(
+    adoption: Literal["off", "digest", "pr"], action: Action, reason: str
+) -> None:
+    decision = route_feature(_event(), call_sites=2, adoption=adoption, autonomy="pr")
+
+    assert decision.action == action
+    assert reason in decision.reasons
+
+
+def test_route_feature_is_capped_by_report_autonomy() -> None:
+    decision = route_feature(_event(), call_sites=2, adoption="digest", autonomy="report")
+
+    assert decision.action == "report"
+    assert decision.reasons == ["autonomy `report`"]

@@ -9,7 +9,7 @@ from pydantic import BaseModel, ConfigDict, Field
 # The repo's `autonomy` setting: an upper bound on what any change can produce.
 Autonomy = Literal["report", "issue", "draft_pr", "pr"]
 # What one change gets, least to most autonomous. `pr` is ready for review, never merged.
-Action = Literal["skip", "report", "issue", "draft_pr", "pr"]
+Action = Literal["skip", "report", "digest", "issue", "draft_pr", "pr"]
 
 
 class Decision(BaseModel):

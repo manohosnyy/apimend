@@ -8,12 +8,16 @@ from __future__ import annotations
 
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, ValidationInfo, field_validator
 
 MAX_REASON_CHARS = 200
 MAX_RULE_CHARS = 160
 MAX_RULES = 5
 MAX_LEARNED_RULES = 20
+DIGEST_TEXT_LIMIT = 240
+MAX_DIGEST_SITES = 10
+DIGEST_SITE_LIMIT = 200
+MAX_DIGEST_ENTRIES = 50
 
 
 def _check_text(text: str, limit: int, label: str) -> str:
@@ -28,6 +32,16 @@ def _check_text(text: str, limit: int, label: str) -> str:
         raise ValueError(f"{label} must not contain angle brackets")
     if "//" in text or "](" in text:
         raise ValueError(f"{label} must not contain URLs or links")
+    return text
+
+
+def _check_line(text: str, limit: int, label: str) -> str:
+    """Manifest text kept in the digest: bounded and single-line. Markup is neutralised
+    where it is rendered, not here."""
+    if len(text) > limit:
+        raise ValueError(f"{label} is longer than {limit} characters")
+    if "\n" in text or "\r" in text:
+        raise ValueError(f"{label} must be a single line")
     return text
 
 
@@ -128,6 +142,58 @@ class ItemRecord(BaseModel):
         )
 
 
+class DigestEntry(BaseModel):
+    """One API opportunity listed in the digest issue, keyed by change id."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    change_id: str
+    provider: str
+    release: str
+    published: str  # ISO date
+    change_digest: str
+    summary: str
+    benefit: str
+    suggest_when: str
+    sites: list[str] = Field(default_factory=list[str], max_length=MAX_DIGEST_SITES)
+    first_seen_run: str
+    adopted_in: int | None = None
+
+    @field_validator("summary", "benefit", "suggest_when")
+    @classmethod
+    def _text(cls, value: str, info: ValidationInfo) -> str:
+        return _check_line(value, DIGEST_TEXT_LIMIT, info.field_name or "text")
+
+    @field_validator("sites")
+    @classmethod
+    def _sites(cls, value: list[str]) -> list[str]:
+        return [_check_line(site, DIGEST_SITE_LIMIT, "site") for site in value]
+
+
+class DigestState(BaseModel):
+    """The digest as kept in repo memory and in the issue's hidden block."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    number: int | None = None
+    state: Literal["open", "closed"] = "open"
+    entries: list[DigestEntry] = Field(max_length=MAX_DIGEST_ENTRIES)
+
+
+class DigestIssue(BaseModel):
+    """The digest issue as read back from GitHub."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    number: int
+    state: Literal["open", "closed"]
+    url: str
+    body: str
+    # None: the block did not parse, or a person removed it (the title still matches).
+    digest: DigestState | None
+    title: str = ""
+
+
 class RepoMemory(BaseModel):
     """The `memory.json` document: every apimend item in the repo, keyed by str(number)."""
 
@@ -135,6 +201,7 @@ class RepoMemory(BaseModel):
 
     version: Literal[1] = 1
     items: dict[str, ItemRecord] = Field(default_factory=dict[str, ItemRecord])
+    digest: DigestState | None = None
 
     def learned_rules(self) -> list[LearnedRule]:
         """Rules from human feedback on PRs (never issues), newest PR first, deduplicated,

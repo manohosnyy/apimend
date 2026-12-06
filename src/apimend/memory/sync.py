@@ -8,7 +8,14 @@ from __future__ import annotations
 from collections.abc import Container, Mapping, Sequence
 from dataclasses import dataclass
 
-from apimend.models.memory import ItemRecord, Outcome, RepoMemory, TrackedItem
+from apimend.models.memory import (
+    DigestIssue,
+    DigestState,
+    ItemRecord,
+    Outcome,
+    RepoMemory,
+    TrackedItem,
+)
 from apimend.tools.memory_text import REASON_LIMIT, RULE_LIMIT, clean_text
 
 
@@ -24,12 +31,14 @@ class Handled:
     reason: str
 
 
-def apply_tracked(memory: RepoMemory, tracked: Sequence[TrackedItem]) -> SyncResult:
+def apply_tracked(
+    memory: RepoMemory, tracked: Sequence[TrackedItem], digest: DigestIssue | None = None
+) -> SyncResult:
     """Every tracked item replaces its record. Records absent from `tracked` are kept, so a
     truncated page of results never erases memory. An open item whose meta still carries an
     outcome was reopened: memory drops the outcome and the item is returned for body cleanup.
     Outcomes read back from meta blocks are scrubbed again: anyone who can edit a body can
-    write one."""
+    write one. A digest issue sets `memory.digest` (see `with_digest_issue`)."""
     items = dict(memory.items)
     reopened: list[TrackedItem] = []
     for item in tracked:
@@ -40,7 +49,27 @@ def apply_tracked(memory: RepoMemory, tracked: Sequence[TrackedItem]) -> SyncRes
         elif record.outcome is not None:
             record = record.model_copy(update={"outcome": _rescrub(record.outcome)})
         items[str(item.number)] = record
-    return SyncResult(memory=memory.model_copy(update={"items": items}), reopened=reopened)
+    synced = with_digest_issue(memory.model_copy(update={"items": items}), digest)
+    return SyncResult(memory=synced, reopened=reopened)
+
+
+def with_digest_issue(memory: RepoMemory, issue: DigestIssue | None) -> RepoMemory:
+    """`memory.digest` set from the digest issue: its block's entries, with number and
+    state from GitHub. An unreadable block keeps memory's entries when the number
+    matches, else starts empty. Without an issue, memory is returned as it is."""
+    if issue is None:
+        return memory
+    return memory.model_copy(update={"digest": _digest_state(memory.digest, issue)})
+
+
+def _digest_state(current: DigestState | None, issue: DigestIssue) -> DigestState:
+    if issue.digest is not None:
+        entries = issue.digest.entries
+    elif current is not None and current.number == issue.number:
+        entries = current.entries
+    else:
+        entries = []
+    return DigestState(number=issue.number, state=issue.state, entries=entries)
 
 
 def _rescrub(outcome: Outcome) -> Outcome:
@@ -115,6 +144,16 @@ def handled_changes(memory: RepoMemory, digests: Mapping[str, str]) -> dict[str,
             if result is not None:
                 handled[change_id] = result
     return handled
+
+
+def open_pull_requests(memory: RepoMemory, change_ids: Container[str]) -> list[ItemRecord]:
+    """Open apimend PRs that carry any of `change_ids`, by ascending number."""
+    return [
+        record
+        for record in _by_number(memory)
+        if record.kind == "pull_request" and record.state == "open"
+        if any(cid in change_ids for cid in record.change_ids)
+    ]
 
 
 def reproposed(memory: RepoMemory, digests: Mapping[str, str]) -> dict[str, ItemRecord]:

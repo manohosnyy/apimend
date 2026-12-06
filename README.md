@@ -90,6 +90,20 @@ Copy [`examples/workflows/apimend-respond.yml`](examples/workflows/apimend-respo
 - Known limitation: the classifier treats review comments asking to delete, skip or disable tests or checks as not a change request. Make those changes by hand.
 - A revision never changes the PR's title, body or draft state, and never merges.
 
+### Feature suggestions
+
+New API features (`category: feature` changes your code could use) are suggested, never forced. Set `adoption` in `.apimend.yml`:
+
+```yaml
+adoption: digest   # off | digest | pr
+```
+
+- `digest` (default): one issue titled "API opportunities (apimend)", updated in place each run, lists the features with the call sites they would touch. Close it to turn suggestions off: apimend leaves a closed digest closed and opens no new one.
+- Every run re-analyses the features still listed: one Analyst pass, which is a model call per feature when the Analyst uses an LLM.
+- Migration PRs get a "Related API opportunities" note when a feature touches a call site the PR already changes.
+- `pr`: also opens a standalone feature PR on `apimend/<release>-features` when a verified fix exists. A feature that can't be verified stays in the digest. While a migration PR from the same release is open, the feature PR waits (no model budget is spent on it) and comes on the first run after that PR is merged or closed.
+- `off`: no suggestions. apimend stops updating an existing digest issue but leaves it open; closing it is up to your team.
+
 Design: [`docs/design-doc.md`](docs/design-doc.md) · Manifest format: [`docs/manifest-spec.md`](docs/manifest-spec.md) · Build plan: [`IMPLEMENTATION_PLAN.md`](IMPLEMENTATION_PLAN.md)
 
 Licensed under the [Apache License 2.0](LICENSE).

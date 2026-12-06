@@ -25,8 +25,8 @@ from apimend.log import get_logger
 from apimend.memory.rebuild import rebuild
 from apimend.memory.store import MemoryStore, Snapshot
 from apimend.memory.sync import apply_tracked, pending_outcomes, with_outcome
-from apimend.models import Outcome, RepoMemory
-from apimend.models.memory import ItemRecord, TrackedItem
+from apimend.models import Outcome, RepoMemory, ReviewComment
+from apimend.models.memory import DigestState, ItemRecord, TrackedItem
 from apimend.tools import sandbox
 from apimend.tools.github import GitHubClient
 
@@ -43,10 +43,13 @@ class Loaded(NamedTuple):
 
 
 async def load_memory(
-    store: MemoryStore, tracked: Sequence[TrackedItem], notes: list[str]
+    store: MemoryStore,
+    tracked: Sequence[TrackedItem],
+    notes: list[str],
 ) -> Loaded:
     """Memory synced with `tracked`, and the snapshot to save on top of. Missing or
-    unreadable memory is rebuilt from the PR metadata."""
+    unreadable memory is rebuilt from the PR metadata. The digest issue is applied
+    afterwards (`with_digest_issue`): choosing it needs the loaded memory."""
     base: Snapshot | None
     try:
         base = await store.load()
@@ -86,6 +89,8 @@ async def record_outcomes(
     # Only listed items have a body to write; the rest wait until GitHub lists them.
     for record in pending_outcomes(memory, among=items):
         outcome, learner = await _outcome(gh, record, learner, notes)
+        if outcome is None:
+            continue  # left pending: a later run records it
         if await _patch_meta(gh, items[record.number], outcome, notes):
             memory = with_outcome(memory, record.number, outcome)
             changed.add(record.number)
@@ -94,15 +99,38 @@ async def record_outcomes(
 
 async def _outcome(
     gh: GitHubClient, record: ItemRecord, learner: OutcomeLearner | None, notes: list[str]
-) -> tuple[Outcome, OutcomeLearner | None]:
+) -> tuple[Outcome | None, OutcomeLearner | None]:
     """The PR's outcome, and the learner to use for the next PR. Without a learner, or
     when the model fails, the outcome is `learned: false`; only `BudgetExceededError`
-    stops learning for the later PRs of the run (the returned learner is None)."""
+    stops learning for the later PRs of the run (the returned learner is None). When a
+    commenter's write access can't be checked, the outcome is None: outcomes are learned
+    once, so the PR stays pending for a later run instead of being learned from nothing."""
     status: Literal["merged", "closed"] = "merged" if record.merged else "closed"
     unlearned = Outcome(status=status, learned=False)
     if learner is None:
         return unlearned, None
-    comments = await gh.list_pr_comments(record.number)
+    comments: list[ReviewComment] = []
+    unknown: set[str] = set()
+    for comment in await gh.list_pr_comments(record.number):
+        access = await gh.write_access(comment.author)
+        if access is None:
+            unknown.add(comment.author)
+        elif access:
+            comments.append(comment)
+        else:
+            _log.info(
+                "memory.comment_ignored",
+                pr=record.number,
+                comment=comment.id,
+                reason="no write access",
+            )
+    if unknown:
+        _log.warning("memory.permission_unknown", pr=record.number, logins=len(unknown))
+        notes.append(
+            f"memory: could not check commenter permissions for #{record.number}; "
+            "outcome left for a later run"
+        )
+        return None, learner
     try:
         outcome, dropped = await learner.learn(
             merged=record.merged, title=f"API migration {record.release}", comments=comments
@@ -139,15 +167,21 @@ async def _patch_meta(
     return True
 
 
-def reapply(memory: RepoMemory, numbers: Collection[int]) -> Callable[[RepoMemory], RepoMemory]:
+def reapply(
+    memory: RepoMemory, numbers: Collection[int], *, digest: DigestState | None = None
+) -> Callable[[RepoMemory], RepoMemory]:
     """Spec §5.2: what this run changed (the records `numbers` of `memory`: items it
     opened, outcomes it recorded or stripped), as a function that puts those records on
     top of fresher memory. Sync-only updates are not re-applied: the fresh memory is a
-    valid cache and the next run syncs it."""
+    valid cache and the next run syncs it. With `digest`, the digest state this run wrote
+    is put on the fresh memory too."""
     changed = {str(n): memory.items[str(n)] for n in numbers}
 
     def apply(fresh: RepoMemory) -> RepoMemory:
-        return fresh.model_copy(update={"items": {**fresh.items, **changed}})
+        update: dict[str, object] = {"items": {**fresh.items, **changed}}
+        if digest is not None:
+            update["digest"] = digest
+        return fresh.model_copy(update=update)
 
     return apply
 
@@ -180,16 +214,28 @@ async def save_memory(
     notes.append(f"memory: not saved after {SAVE_ATTEMPTS} conflicts; the next run catches up")
 
 
-async def free_branch(gh: GitHubClient, repo: Path, release: str, reproposal: bool) -> str:
-    """`apimend/<release>` for a first proposal (an existing local branch fails, as
-    before). A re-proposal takes `apimend/<release>-r<N>`, N from 2, the first name that
-    exists neither locally nor on GitHub."""
-    branch = f"apimend/{release}"
-    if not reproposal:
+async def free_branch(
+    gh: GitHubClient,
+    repo: Path,
+    release: str,
+    reproposal: bool,
+    *,
+    suffix: str = "",
+    probe_base: bool = False,
+) -> str:
+    """`apimend/<release><suffix>` for a first proposal (an existing local branch fails,
+    as before). A re-proposal takes `apimend/<release><suffix>-r<N>`, N from 2, the first
+    name that exists neither locally nor on GitHub. With `probe_base`, the plain name is
+    tried first like the `-r<N>` names: taken locally or on GitHub, it moves on to `-r2`
+    instead of failing (the feature pass, which has no first-proposal check)."""
+    branch = f"apimend/{release}{suffix}"
+    if not reproposal and not probe_base:
         await sandbox.check_new_branch(repo, branch)
         return branch
-    for n in range(2, _MAX_SUFFIX + 1):
-        candidate = f"{branch}-r{n}"
+    candidates = [f"{branch}-r{n}" for n in range(2, _MAX_SUFFIX + 1)]
+    if probe_base:
+        candidates.insert(0, branch)
+    for candidate in candidates:
         try:
             await sandbox.check_new_branch(repo, candidate)
         except SandboxError:

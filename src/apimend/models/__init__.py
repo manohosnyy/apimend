@@ -25,7 +25,21 @@ from apimend.models.change import (
 from apimend.models.delivery import Action, Autonomy, Decision, Delivery
 from apimend.models.fix import EditedBy, Patch, RepairFeedback, SiteOutcome, SiteStatus
 from apimend.models.impact import CallSite, ImpactReport
-from apimend.models.memory import ItemRecord, LearnedRule, Outcome, PRMeta, RepoMemory, TrackedItem
+from apimend.models.memory import (
+    DIGEST_SITE_LIMIT,
+    DIGEST_TEXT_LIMIT,
+    MAX_DIGEST_ENTRIES,
+    MAX_DIGEST_SITES,
+    DigestEntry,
+    DigestIssue,
+    DigestState,
+    ItemRecord,
+    LearnedRule,
+    Outcome,
+    PRMeta,
+    RepoMemory,
+    TrackedItem,
+)
 from apimend.models.plan import FixStrategy, MigrationPlan
 from apimend.models.review import (
     MAX_INSTRUCTION_CHARS,
@@ -48,6 +62,10 @@ from apimend.models.verification import (
 
 __all__ = [
     "DETERMINISTIC_TRANSFORMS",
+    "DIGEST_SITE_LIMIT",
+    "DIGEST_TEXT_LIMIT",
+    "MAX_DIGEST_ENTRIES",
+    "MAX_DIGEST_SITES",
     "MAX_INSTRUCTION_CHARS",
     "MAX_REQUESTS",
     "WEBHOOK_CODEMODS",
@@ -66,6 +84,9 @@ __all__ = [
     "CriticObjection",
     "Decision",
     "Delivery",
+    "DigestEntry",
+    "DigestIssue",
+    "DigestState",
     "EditedBy",
     "FixStrategy",
     "Fixability",

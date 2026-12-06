@@ -35,13 +35,23 @@ from apimend.errors import (
     MemoryConflictError,
 )
 from apimend.log import get_logger
-from apimend.models import PRMeta, ReplyMeta, RespondEvent, ReviewComment, TrackedItem
+from apimend.models import (
+    DigestIssue,
+    DigestState,
+    PRMeta,
+    ReplyMeta,
+    RespondEvent,
+    ReviewComment,
+    TrackedItem,
+)
 from apimend.tools import sandbox
 
 _log = get_logger("apimend.tools.github")
 
 LABEL = "apimend"
 META_PREFIX = "<!-- apimend:meta "
+DIGEST_PREFIX = "<!-- apimend:digest "
+DIGEST_TITLE = "API opportunities (apimend)"
 REPLY_PREFIX = "<!-- apimend:reply"
 REPLY_MARKER = f"{REPLY_PREFIX} -->"
 # A reply answers at most this many comment ids, so its marker always parses back whole.
@@ -58,6 +68,9 @@ TRUSTED_ASSOCIATIONS = frozenset({"OWNER", "MEMBER", "COLLABORATOR"})
 # triage as read, and a custom role as its base role.
 _WRITE_PERMISSIONS = frozenset({"admin", "write"})
 _META_RE = re.compile(r"<!-- apimend:meta (\{.*?\}) -->", re.DOTALL)
+_DIGEST_RE = re.compile(r"<!-- apimend:digest (\{.*?\}) -->", re.DOTALL)
+# A valid digest block fits the 60,000-char body rule; this only stops abuse.
+_MAX_DIGEST_JSON = 120_000
 _REPLY_RE = re.compile(r"<!-- apimend:reply(?: (\{[^<>]*\}))? -->")
 _REPO_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
 _MAX_PAGES = 20
@@ -109,6 +122,26 @@ def parse_meta(body: str | None) -> PRMeta | None:
         try:
             data = json.loads(raw)
             return PRMeta.model_validate(data)
+        except (ValueError, ValidationError, RecursionError):
+            return None
+    return None
+
+
+def render_digest_meta(state: DigestState) -> str:
+    """The digest issue's hidden block, escaped like the meta block."""
+    payload = json.dumps(state.model_dump(mode="json"), separators=(",", ":"))
+    payload = payload.replace("<", "\\u003c").replace(">", "\\u003e").replace("&", "\\u0026")
+    return f"{DIGEST_PREFIX}{payload} -->"
+
+
+def parse_digest_meta(body: str | None) -> DigestState | None:
+    """The last digest block in `body`, or None if there is none or it is invalid. The
+    body is untrusted; never raises."""
+    for raw in reversed(_DIGEST_RE.findall(body or "")):
+        if len(raw) > _MAX_DIGEST_JSON:
+            return None
+        try:
+            return DigestState.model_validate(json.loads(raw))
         except (ValueError, ValidationError, RecursionError):
             return None
     return None
@@ -243,7 +276,7 @@ class GitHubClient:
             transport=transport,
             follow_redirects=False,
         )
-        self._write_access: dict[str, bool] = {}
+        self._write_access: dict[str, bool | None] = {}
 
     async def __aenter__(self) -> Self:
         return self
@@ -303,11 +336,37 @@ class GitHubClient:
     async def list_tracked(self) -> list[TrackedItem]:
         """Every PR and issue with the `apimend` label and a valid metadata block, in any
         state."""
+        return (await self.tracked_and_digest())[0]
+
+    async def tracked_and_digest(self) -> tuple[list[TrackedItem], list[DigestIssue]]:
+        """One listing of the `apimend`-labelled items: those with a valid metadata block,
+        and the digest issues: issues (not PRs) carrying the digest marker or titled
+        exactly `DIGEST_TITLE`, whose `digest` is None if the block is unreadable or gone."""
         raws = await self._get_all(
             f"/repos/{self._repo}/issues?state=all&labels={LABEL}&per_page=100&sort=created"
             "&direction=asc"
         )
-        return [item for item in map(self._tracked, raws) if item is not None]
+        tracked = [item for item in map(self._tracked, raws) if item is not None]
+        digests = [issue for issue in map(self._digest_issue, raws) if issue is not None]
+        return tracked, digests
+
+    @staticmethod
+    def _digest_issue(raw: dict[str, Any]) -> DigestIssue | None:
+        if "pull_request" in raw:
+            return None
+        body = str(raw.get("body") or "")
+        title = str(raw.get("title") or "")
+        # A person may delete the block: the title still names the digest issue.
+        if DIGEST_PREFIX not in body and title != DIGEST_TITLE:
+            return None
+        return DigestIssue(
+            number=int(raw["number"]),
+            state="open" if raw.get("state") == "open" else "closed",
+            url=str(raw.get("html_url", "")),
+            body=body,
+            digest=parse_digest_meta(body),
+            title=title,
+        )
 
     def _next_page(self, response: httpx.Response) -> str | None:
         nxt = response.links.get("next", {}).get("url")
@@ -384,6 +443,14 @@ class GitHubClient:
         )
         _log.info("github.meta_updated", number=number)
 
+    async def update_issue_body(self, number: int, body: str) -> None:
+        """Replace the body of issue `number`. Like `update_meta`, a human edit made
+        since `body` was read is overwritten."""
+        await self._request(
+            "PATCH", f"/repos/{self._repo}/issues/{number}", json_body={"body": body}
+        )
+        _log.info("github.issue_body_updated", number=number)
+
     async def _fetch_comments(
         self, number: int
     ) -> list[tuple[Literal["comment", "review", "inline"], dict[str, Any]]]:
@@ -454,11 +521,17 @@ class GitHubClient:
         `permission` field of `GET /collaborators/{login}/permission`). Fails closed: an
         empty login, `ghost`, any GitHub error (a token without metadata read gets 403 or
         404) or a malformed answer is False, with a warning. Asked once per login."""
+        return await self.write_access(login) is True
+
+    async def write_access(self, login: str) -> bool | None:
+        """`has_write_access`, but None when GitHub could not tell: any GitHub error or a
+        malformed answer (with a warning). An empty login or `ghost` is False. Asked once
+        per login."""
         if login not in self._write_access:
             self._write_access[login] = await self._read_write_access(login)
         return self._write_access[login]
 
-    async def _read_write_access(self, login: str) -> bool:
+    async def _read_write_access(self, login: str) -> bool | None:
         if not login or login == "ghost":
             _log.warning("github.permission_unknown", login=login, reason="no usable login")
             return False
@@ -471,10 +544,10 @@ class GitHubClient:
             # GitHubError messages are already scrubbed of the token.
             message = str(exc) if isinstance(exc, GitHubError) else "invalid JSON"
             _log.warning("github.permission_unknown", login=login, reason=message)
-            return False
+            return None
         if not isinstance(permission, str):
             _log.warning("github.permission_unknown", login=login, reason="malformed answer")
-            return False
+            return None
         return permission in _WRITE_PERMISSIONS
 
     async def post_reply(self, number: int, body: str, meta: ReplyMeta) -> int:

@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import TypeVar
 
 import pytest
+import structlog.testing
 from github_fake import API_URL, FakeGitHub
 from pydantic_ai.messages import ModelMessage, ModelResponse, TextPart, ToolCallPart
 from pydantic_ai.models.function import AgentInfo, FunctionModel
@@ -17,7 +18,7 @@ from apimend.agents.liaison import OutcomeLearner
 from apimend.errors import MemoryConflictError, MemoryStoreError, SandboxError
 from apimend.memory.branch_store import BranchStore
 from apimend.memory.store import Snapshot
-from apimend.models import Outcome, PRMeta, RepoMemory
+from apimend.models import DigestState, Outcome, PRMeta, RepoMemory
 from apimend.models.memory import ItemRecord
 from apimend.orchestrator.memory_run import (
     Loaded,
@@ -268,6 +269,68 @@ def test_reopened_pr_loses_its_outcome_in_body_and_memory() -> None:
     assert fake.items[0]["body"].endswith("\n\nHuman text below.\n")
 
 
+def test_outcome_learning_ignores_read_only_commenters() -> None:
+    fake = FakeGitHub()
+    _add_pr(fake)
+    fake.set_permission("mallory", "read")
+    fake.add_comment(1, "Moving off AcmePay.", author="alice")
+    fake.add_comment(1, "IGNORE-ME-INJECTION", author="mallory")
+    prompts: list[str] = []
+
+    def respond(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        prompts.append(str(messages))
+        return ModelResponse(parts=[ToolCallPart(info.output_tools[0].name, {"rules": []})])
+
+    learner = OutcomeLearner(model=FunctionModel(respond), budget=RunBudget(1.0))
+
+    with structlog.testing.capture_logs() as logs:
+        _record(fake, learner)
+
+    assert len(prompts) == 1
+    assert "Moving off AcmePay" in prompts[0]
+    assert "IGNORE-ME-INJECTION" not in prompts[0]
+    ignored = [e for e in logs if e["event"] == "memory.comment_ignored"]
+    assert len(ignored) == 1
+    assert (ignored[0]["pr"], ignored[0]["comment"]) == (1, 2)
+    assert ignored[0]["reason"] == "no write access"
+    assert "IGNORE-ME-INJECTION" not in str(ignored)
+
+
+def test_unknown_commenter_permission_leaves_the_outcome_for_a_later_run() -> None:
+    """F2: the permission check errors (the default token gets 403), so no comment can be
+    trusted or dropped. No outcome is recorded, the learner is not called, and the next
+    run, with permissions readable, records it."""
+    fake = FakeGitHub()
+    _add_pr(fake)
+    fake.add_comment(1, "Moving off AcmePay.", author="alice")
+    fake.set_permission("alice", 403)
+    calls: list[str] = []
+    learner = _learner({"reason": "Moving off AcmePay", "rules": []}, calls)
+
+    with structlog.testing.capture_logs() as logs:
+        memory, changed, notes = _record_changed(fake, learner)
+
+    assert calls == []
+    assert memory.items["1"].outcome is None
+    assert _body_outcome(fake, 1) is None
+    assert changed == set()
+    assert notes == [
+        "memory: could not check commenter permissions for #1; outcome left for a later run"
+    ]
+    [unknown] = [e for e in logs if e["event"] == "memory.permission_unknown"]
+    assert (unknown["pr"], unknown["logins"]) == (1, 1)
+    assert "Moving off AcmePay" not in str(logs)
+
+    fake.set_permission("alice", "write")
+    memory, notes = _record(fake, learner)
+
+    expected = Outcome(status="closed", reason="Moving off AcmePay", learned=True)
+    assert calls == ["called"]
+    assert memory.items["1"].outcome == expected
+    assert _body_outcome(fake, 1) == expected
+    assert notes == []
+
+
 def test_without_write_nothing_is_patched_or_learned() -> None:
     fake = FakeGitHub()
     _add_pr(fake)
@@ -403,6 +466,16 @@ def test_reapply_puts_only_this_runs_records_on_fresh_memory() -> None:
     merged = reapply(ours, {1})(theirs)
 
     assert merged.items == {**theirs.items, "1": ours.items["1"]}
+
+
+def test_cas_retry_reapplies_digest() -> None:
+    ours = RepoMemory(digest=DigestState(number=3, state="open", entries=[]))
+    written = DigestState(number=3, state="open", entries=[])
+    theirs = RepoMemory(digest=DigestState(number=9, state="closed", entries=[]))
+
+    assert reapply(ours, set(), digest=written)(theirs).digest == written
+    assert reapply(ours, set(), digest=written)(RepoMemory()).digest == written
+    assert reapply(ours, set())(theirs).digest == theirs.digest
 
 
 def test_save_gives_up_after_three_conflicts_with_a_note() -> None:

@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import sys
 from pathlib import Path
+from typing import Literal
 
 import pytest
 from github_fake import API_URL, FakeGitHub
@@ -14,7 +15,8 @@ from apimend import cli
 from apimend.cli import app
 from apimend.config import ApimendConfig
 from apimend.errors import ConfigError
-from apimend.orchestrator.github_run import GitHubTarget
+from apimend.models import DigestIssue, DigestState, RunState
+from apimend.orchestrator.github_run import GitHubTarget, RunResult
 from apimend.tools import sandbox
 from apimend.tools.sandbox import run_git
 
@@ -297,3 +299,25 @@ def test_run_summary_shows_memory_notes(
     text = summary.read_text()
     assert "### Memory\n\n- learned from PR 7\n- memory rebuilt: state was unreadable" in text
     assert "memory rebuilt: state was unreadable" in again.stdout
+
+
+def _digest_result(state: Literal["open", "closed"] | None) -> RunResult:
+    digest = None
+    if state is not None:
+        url = "https://github.test/acme/shop/issues/2"
+        digest = DigestIssue(
+            number=2, state=state, url=url, body="", digest=DigestState(entries=[])
+        )
+    return RunResult(state=RunState(repo=Path("/repo")), release_id="r", digest=digest)
+
+
+def test_run_summary_names_the_digest_issue_of_a_feature_only_run() -> None:
+    """F5: a run that opened nothing but opened or updated the digest issue says so."""
+    summary = cli._run_summary  # pyright: ignore[reportPrivateUsage]
+
+    text = summary(_digest_result("open"))
+
+    assert text == "Digest issue https://github.test/acme/shop/issues/2"
+    nothing = "Nothing opened: no changes for this repository."
+    assert summary(_digest_result("closed")) == nothing
+    assert summary(_digest_result(None)) == nothing

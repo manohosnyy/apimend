@@ -1,25 +1,30 @@
 """Feature changes in GitHub mode (spec §7): the manifest split, the feature analysis
-and routing, the digest issue, piggyback notes and the feature branch."""
+and routing, the opt-in feature pass (`adoption: pr`), the digest issue, piggyback
+notes and the feature branch."""
 
 from __future__ import annotations
 
-from collections.abc import Collection, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
+from dataclasses import dataclass, field
+from functools import partial
 from pathlib import Path
-from typing import Literal
+from typing import Literal, Protocol
 
-from apimend.agents.liaison import Opportunity, render_digest
+from apimend.agents.liaison import Opportunity, StaticLiaison, render_digest
 from apimend.agents.watcher import StaticWatcher
-from apimend.errors import GitHubError, ToolError
+from apimend.errors import AgentError, BudgetExceededError, GitHubError, ToolError
 from apimend.log import get_logger
 from apimend.memory.digest import adopted_changes, merge_digest
 from apimend.models import (
     Action,
     Autonomy,
     Decision,
+    Delivery,
     Patch,
     RepoMemory,
     RunState,
     Stage,
+    VerificationReport,
 )
 from apimend.models.memory import (
     DIGEST_SITE_LIMIT,
@@ -35,7 +40,8 @@ from apimend.orchestrator.policy import route_feature
 from apimend.orchestrator.stages import Stages
 from apimend.registry.digest import change_digest
 from apimend.registry.schema import Change, Manifest
-from apimend.tools.github import DIGEST_TITLE, GitHubClient
+from apimend.tools import sandbox
+from apimend.tools.github import DIGEST_TITLE, CreatedItem, GitHubClient
 
 _log = get_logger("apimend.orchestrator.features")
 
@@ -43,6 +49,10 @@ Adoption = Literal["off", "digest", "pr"]
 
 # Feature decisions that list the feature somewhere: a piggyback note can name them.
 _NOTED: tuple[Action, ...] = ("report", "digest", "draft_pr", "pr")
+# Feature decisions the digest lists: `digest`, and the changes of the run's feature PR
+# (listed as adopted).
+_LISTED: tuple[Action, ...] = ("digest", "draft_pr", "pr")
+_TO_PR: tuple[Action, ...] = ("draft_pr", "pr")
 
 
 def _is_migration(change: Change) -> bool:
@@ -144,6 +154,137 @@ def to_digest(decisions: Sequence[Decision]) -> list[Decision]:
     return out
 
 
+def candidates(decisions: Sequence[Decision], adoption: Adoption) -> list[Decision]:
+    """The feature-pass candidates: under `adoption: pr`, the routed features that may get
+    a PR (`route_feature` gives `pr`, capped by autonomy, so maybe `draft_pr`)."""
+    if adoption != "pr":
+        return []
+    return [d for d in decisions if d.action in _TO_PR]
+
+
+class Publish(Protocol):
+    """The step that publishes a verified patch as a PR (`github_run._publish_pr`, bound
+    to the run's client and target): the same guard for both passes."""
+
+    async def __call__(
+        self,
+        wt: sandbox.Worktree,
+        *,
+        branch: str | None,
+        pr: Delivery,
+        patch: Patch | None,
+        report: VerificationReport | None,
+        message: Callable[[Patch], str],
+    ) -> CreatedItem: ...
+
+
+@dataclass(frozen=True)
+class FeaturePassResult:
+    """The feature pass's outcome. `in_pr` and `to_digest` hold one decision per
+    candidate: the changes of the opened PR, and the rest, listed in the digest."""
+
+    opened: tuple[Delivery, CreatedItem] | None = None
+    branch: str | None = None  # the pushed feature branch, when a PR was opened
+    in_pr: list[Decision] = field(default_factory=list[Decision])
+    to_digest: list[Decision] = field(default_factory=list[Decision])
+    notes: list[str] = field(default_factory=list[str])
+
+    def decisions(self) -> dict[str, Decision]:
+        """Change id to its final decision."""
+        return {d.change_id: d for d in (*self.in_pr, *self.to_digest)}
+
+
+def feature_commit_message(manifest: Manifest, patch: Patch) -> str:
+    adopted = sorted({o.change_id for o in patch.outcomes if o.status == "applied"})
+    return (
+        f"feat({manifest.provider.id}): adopt API {manifest.release.to_version} features\n\n"
+        + "\n".join(adopted)
+    )
+
+
+async def run_feature_pass(
+    gh: GitHubClient,
+    repo: Path,
+    features: Manifest,
+    chosen: Sequence[Decision],
+    *,
+    stages: Stages,
+    start: RunState,
+    autonomy: Autonomy,
+    publish: Publish,
+) -> FeaturePassResult:
+    """The opt-in feature PR (`adoption: pr`, spec §7.1): fix, verify and route the
+    `chosen` candidates in a fresh worktree from HEAD (no migration edits in it), with
+    the run's stages and budget (decision 6), then publish a verified PR on
+    `apimend/<release>-features[-r<N>]`. The pass never opens an issue: every candidate
+    not in the opened PR (failed verification, nothing applied, an unverified LLM edit)
+    goes to the digest. `start` carries the run id and learned rules.
+
+    An apimend error in the pass becomes a note and sends every candidate to the
+    digest, so the migration PR already opened and the memory save are kept."""
+    ids = {d.change_id for d in chosen}
+    manifest = _subset(features, [c for c in features.changes if c.id in ids])
+    if manifest is None:
+        return FeaturePassResult()
+    try:
+        branch = await feature_branch(gh, repo, features.release.id)
+        pipeline = Pipeline(
+            watcher=StaticWatcher(manifest),
+            analyst=stages.analyst,
+            planner=stages.planner,
+            fixer=stages.fixer,
+            verifier=stages.verifier,
+            max_repair_rounds=stages.max_repair_rounds,
+            liaison=StaticLiaison(features=True),
+            autonomy=autonomy,
+        )
+        async with sandbox.worktree(repo) as wt:
+            state = await pipeline.run(
+                start.model_copy(update={"workspace": wt.repo_dir, "branch": branch}),
+                stop_after=Stage.ROUTED,
+            )
+            # Any `issue` delivery is dropped: a feature is never an issue (spec §7.1).
+            pr = next((d for d in state.deliveries if d.kind == "pull_request"), None)
+            created = (
+                await publish(
+                    wt,
+                    branch=branch,
+                    pr=pr,
+                    patch=state.patch,
+                    report=state.verification,
+                    message=partial(feature_commit_message, manifest),
+                )
+                if pr is not None
+                else None
+            )
+    except (ToolError, AgentError, BudgetExceededError) as exc:
+        _log.warning("features.pass_failed", error=str(exc))
+        return FeaturePassResult(
+            to_digest=to_digest(chosen),
+            notes=[f"feature pass failed ({exc}); features listed in the digest"],
+        )
+    in_pr_ids = set(pr.change_ids) if pr is not None and created is not None else set[str]()
+    routed = {d.change_id: d for d in state.decisions}
+    in_pr: list[Decision] = []
+    rest: list[Decision] = []
+    for candidate in chosen:
+        decision = routed.get(candidate.change_id)
+        if decision is not None and candidate.change_id in in_pr_ids:
+            in_pr.append(decision)
+        elif decision is not None and decision.action in ("issue", *_TO_PR):
+            rest.append(decision)  # why the pass did not adopt it, e.g. not verified
+        else:
+            rest.append(candidate)  # the pass found nothing to route: keep the candidate
+    _log.info("features.pass", opened=created is not None, digest=len(rest))
+    return FeaturePassResult(
+        opened=(pr, created) if pr is not None and created is not None else None,
+        branch=branch if created is not None else None,
+        in_pr=in_pr,
+        to_digest=to_digest(rest),
+        notes=list(state.notes),
+    )
+
+
 def _line(text: str, limit: int) -> str:
     """`text` as one line of at most `limit` characters (the digest's text caps)."""
     flat = " ".join(text.split())
@@ -157,14 +298,15 @@ def _benefit(change: Change) -> str:
 def digest_entries(
     state: RunState, manifest: Manifest, decisions: Sequence[Decision], run_id: str
 ) -> list[DigestEntry]:
-    """One digest entry per `digest` decision. `benefit` and `suggest_when` come from
+    """One digest entry per `digest` decision, and per change of the run's feature PR
+    (`draft_pr`/`pr`: the digest marks it adopted). `benefit` and `suggest_when` come from
     the change's `adoption` block (else `summary` and ""); sites are `file:line` from
     the impact report, deduplicated, at most `MAX_DIGEST_SITES`."""
     changes = {c.id: c for c in manifest.changes}
     impacts = {r.change_id: r for r in state.impacts}
     entries: list[DigestEntry] = []
     for decision in decisions:
-        if decision.action != "digest":
+        if decision.action not in _LISTED:
             continue
         change = changes[decision.change_id]
         impact = impacts.get(change.id)

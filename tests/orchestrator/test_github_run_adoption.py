@@ -20,10 +20,20 @@ from pydantic_ai.models.function import AgentInfo, FunctionModel
 
 from apimend.agents.base import ModelSpec
 from apimend.config import ApimendConfig, ModelRole
+from apimend.errors import SandboxError
 from apimend.memory.store import parse_memory
-from apimend.models import Autonomy, ChangeEvent, ImpactReport, PRMeta, RepoMemory, RunState
+from apimend.models import (
+    Autonomy,
+    ChangeEvent,
+    ImpactReport,
+    MigrationPlan,
+    Patch,
+    PRMeta,
+    RepoMemory,
+    RunState,
+)
 from apimend.orchestrator.github_run import GitHubTarget, RunResult, run_github
-from apimend.orchestrator.interface import Analyst
+from apimend.orchestrator.interface import Analyst, Fixer
 from apimend.orchestrator.stages import Stages, build_stages
 from apimend.registry.loader import load_manifest
 from apimend.registry.schema import Manifest
@@ -566,3 +576,273 @@ def test_memory_scan_still_finds_no_code_or_secrets(
     for text in (memory.model_dump_json(), memory.digest.model_dump_json(), block):
         for needle in ("session.post", "sk_live_", '"amount"', "```"):
             assert needle not in text
+
+
+# --- adoption: pr, the standalone feature PR (Task 7) -------------------------------
+#
+# The feature pass starts from HEAD, without the migration edits, and its fix is
+# verified against the whole to_version contract. The sample repo still sends `source`
+# at HEAD, which 2026-11-01 rejects, so a feature PR there waits for the HTTP migration
+# (test_feature_pass_waits_for_a_pending_migration). The other tests use a repo that
+# already sends `payment_method`, with the webhook migration as the migration PR.
+
+REGISTRY = ROOT / "src/apimend/registry/providers/acmepay/acmepay-2026-11-01.yaml"
+WEBHOOK_CHANGE = "acmepay/2026-11-01/webhook-charge-source-renamed"
+MIGRATION_BRANCH = "apimend/acmepay-2026-11-01"
+FEATURE_BRANCH = "apimend/acmepay-2026-11-01-features"
+FAILED_PASS = "no feature PR: listed in the digest"
+NOT_VERIFIED = "fix not verified against the new spec"
+
+
+def _commit(repo: Path, message: str) -> None:
+    _git(repo, "-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-qam", message)
+
+
+def _http_migrated(repo: Path, *, pin_version: bool = False) -> None:
+    """The sample repo with its HTTP calls already sending `payment_method`. Its tests
+    pin `Acme-Version: 2026-05-01`, so a version bump fails them unless unpinned."""
+    for name in ("acme_shop/billing.py", "acme_shop/checkout.py"):
+        path = repo / name
+        text = path.read_text()
+        assert '"source": ' in text
+        path.write_text(text.replace('"source": ', '"payment_method": '))
+    if not pin_version:
+        test = repo / "tests/test_billing.py"
+        pinned = 'assert sent.headers["Acme-Version"] == "2026-05-01"'
+        assert pinned in test.read_text()
+        test.write_text(
+            test.read_text().replace(
+                pinned, 'assert sent.headers["Acme-Version"] in ("2026-05-01", "2026-11-01")'
+            )
+        )
+    _commit(repo, "use payment_method")
+
+
+def _webhook_manifest() -> Manifest:
+    """The webhook migration (from the registry manifest) plus the two features."""
+    features = load_manifest(FEATURES)
+    [webhook] = [c for c in load_manifest(REGISTRY).changes if c.id == WEBHOOK_CHANGE]
+    feature_changes = [c for c in features.changes if c.category == "feature"]
+    return features.model_copy(update={"changes": [webhook, *feature_changes]})
+
+
+def _adopt(
+    repo: Path,
+    python: Path,
+    fake: FakeGitHub,
+    remote: Path,
+    *,
+    manifest: Manifest | None = None,
+    stages: Stages | None = None,
+) -> RunResult:
+    """A run with `adoption: pr`, by default over the webhook migration and features."""
+    return _run(
+        repo,
+        python,
+        fake,
+        remote,
+        adoption="pr",
+        manifest=manifest or _webhook_manifest(),
+        stages=stages,
+    )
+
+
+def _pulls(fake: FakeGitHub) -> list[Any]:
+    return [c for c in fake.writes if c.method == "POST" and c.path.endswith("/pulls")]
+
+
+def _issue_posts(fake: FakeGitHub) -> list[Any]:
+    """Issues opened, other than the digest issue."""
+    return [
+        c
+        for c in fake.writes
+        if c.method == "POST" and c.path == f"/repos/{fake.repo}/issues" and c.json
+        if c.json["title"] != DIGEST_TITLE
+    ]
+
+
+def _remote_branches(remote: Path) -> list[str]:
+    refs = _git(remote / "acme" / "shop.git", "for-each-ref", "--format=%(refname:short)")
+    return refs.split()
+
+
+def test_adoption_pr_opens_a_standalone_feature_pr_on_features_branch(
+    sample_git_repo: Path, sample_python: Path, remote: Path
+) -> None:
+    _http_migrated(sample_git_repo)
+    fake = FakeGitHub()
+
+    result = _adopt(sample_git_repo, sample_python, fake, remote)
+
+    migration, feature = _pulls(fake)
+    assert migration.json["head"] == MIGRATION_BRANCH
+    assert migration.json["title"].startswith("fix(acmepay)")
+    assert feature.json["head"] == FEATURE_BRANCH
+    assert feature.json["title"].startswith("feat(acmepay)")
+    assert feature.json["draft"] is True  # autonomy draft_pr caps the feature PR too
+    migration_meta = parse_meta(migration.json["body"])
+    feature_meta = parse_meta(feature.json["body"])
+    assert migration_meta is not None
+    assert feature_meta is not None
+    assert migration_meta.change_ids == [WEBHOOK_CHANGE]
+    assert (feature_meta.change_ids, feature_meta.branch) == ([FEATURE], FEATURE_BRANCH)
+    # Each PR holds only its own changes; the feature branch starts from HEAD.
+    migration_diff = _git(sample_git_repo, "diff", "main", MIGRATION_BRANCH)
+    feature_diff = _git(sample_git_repo, "diff", "main", FEATURE_BRANCH)
+    assert "webhooks.py" in migration_diff
+    assert "ACME_VERSION" not in migration_diff
+    assert '+ACME_VERSION = "2026-11-01"' in feature_diff
+    assert "webhooks.py" not in feature_diff
+    subject = _git(sample_git_repo, "log", "-1", "--format=%s", FEATURE_BRANCH)
+    assert subject.startswith("feat(acmepay)")
+    assert set(_remote_branches(remote)) == {MIGRATION_BRANCH, FEATURE_BRANCH}
+    assert _issue_posts(fake) == []
+    assert (result.branch, result.feature_branch) == (MIGRATION_BRANCH, FEATURE_BRANCH)
+    assert [(d.kind, item.number) for d, item in result.opened] == [
+        ("pull_request", 1),
+        ("pull_request", 2),
+    ]
+    assert [(d.change_id, d.action) for d in result.feature_decisions] == [
+        (FEATURE, "draft_pr"),
+        (UNUSED, "skip"),
+    ]
+    stored = _stored(fake)
+    assert (stored.items["2"].kind, stored.items["2"].change_ids) == ("pull_request", [FEATURE])
+    # The digest lists the adopted feature, marked with its PR.
+    [issue] = _digest_issues(fake)
+    state = parse_digest_meta(issue["body"])
+    assert state is not None
+    assert [(e.change_id, e.adopted_in) for e in state.entries] == [(FEATURE, 2)]
+    summary = render_summary(result)
+    assert f"`{FEATURE}` | draft_pr" in summary
+    assert result.opened[1][1].url in summary
+    assert FEATURE_BRANCH in summary
+
+
+def test_feature_pr_branch_takes_r2_when_features_branch_exists(
+    sample_git_repo: Path, sample_python: Path, remote: Path
+) -> None:
+    _http_migrated(sample_git_repo)
+    fake = FakeGitHub()
+    fake.refs[FEATURE_BRANCH] = "0" * 40  # an old feature branch, kept on GitHub
+
+    result = _adopt(sample_git_repo, sample_python, fake, remote)
+
+    _migration, feature = _pulls(fake)
+    assert feature.json["head"] == f"{FEATURE_BRANCH}-r2"
+    assert result.feature_branch == f"{FEATURE_BRANCH}-r2"
+    assert f"{FEATURE_BRANCH}-r2" in _remote_branches(remote)
+    meta = parse_meta(feature.json["body"])
+    assert meta is not None
+    assert meta.branch == f"{FEATURE_BRANCH}-r2"
+
+
+def test_failed_feature_verification_goes_to_digest_not_issue(
+    sample_git_repo: Path, sample_python: Path, remote: Path
+) -> None:
+    """Review Focus 5. The repo's own tests pin the old `Acme-Version`, so the feature
+    fix fails verification: no feature PR, no issue, no feature branch."""
+    _http_migrated(sample_git_repo, pin_version=True)
+    fake = FakeGitHub()
+
+    result = _adopt(sample_git_repo, sample_python, fake, remote)
+
+    [migration] = _pulls(fake)
+    assert migration.json["head"] == MIGRATION_BRANCH
+    assert _issue_posts(fake) == []
+    assert _remote_branches(remote) == [MIGRATION_BRANCH]
+    assert not [b for b in _git(sample_git_repo, "branch").split() if "features" in b]
+    assert result.feature_branch is None
+    assert [(d.kind, item.number) for d, item in result.opened] == [("pull_request", 1)]
+    feature = next(d for d in result.feature_decisions if d.change_id == FEATURE)
+    assert feature.action == "digest"
+    assert feature.reasons == [NOT_VERIFIED, FAILED_PASS]
+    [issue] = _digest_issues(fake)
+    state = parse_digest_meta(issue["body"])
+    assert state is not None
+    assert [(e.change_id, e.adopted_in) for e in state.entries] == [(FEATURE, None)]
+    assert list(_stored(fake).items) == ["1"]
+    assert f"`{FEATURE}` | digest | {NOT_VERIFIED}; {FAILED_PASS}" in render_summary(result)
+
+
+def test_feature_pass_waits_for_a_pending_migration(
+    sample_git_repo: Path, sample_python: Path, remote: Path
+) -> None:
+    """At HEAD the repo still sends `source`, which the 2026-11-01 contract rejects, so
+    the feature fix (verified against the whole contract, without the migration's
+    edits) cannot pass yet: the migration PR opens and the feature waits in the digest."""
+    fake = FakeGitHub()
+
+    result = _adopt(sample_git_repo, sample_python, fake, remote, manifest=load_manifest(FEATURES))
+
+    [migration] = _pulls(fake)
+    assert migration.json["head"] == MIGRATION_BRANCH
+    assert _issue_posts(fake) == []
+    assert _remote_branches(remote) == [MIGRATION_BRANCH]
+    feature = next(d for d in result.feature_decisions if d.change_id == FEATURE)
+    assert (feature.action, feature.reasons) == ("digest", [NOT_VERIFIED, FAILED_PASS])
+
+
+def test_feature_pr_dedups_next_run(
+    sample_git_repo: Path, sample_python: Path, remote: Path
+) -> None:
+    _http_migrated(sample_git_repo)
+    fake = FakeGitHub()
+    first = _adopt(sample_git_repo, sample_python, fake, remote)
+    feature_pr = first.opened[1][1].number
+
+    second = _adopt(sample_git_repo, sample_python, fake, remote)
+
+    assert len(_pulls(fake)) == 2  # nothing new
+    assert second.opened == []
+    assert second.feature_branch is None
+    decision = next(d for d in second.feature_decisions if d.change_id == FEATURE)
+    assert decision.action == "skip"
+    assert decision.reasons[0].startswith("already handled in ")
+    [issue] = _digest_issues(fake)
+    assert f"Adopted in #{feature_pr}" in issue["body"]
+    state = parse_digest_meta(issue["body"])
+    assert state is not None
+    assert [(e.change_id, e.adopted_in) for e in state.entries] == [(FEATURE, feature_pr)]
+
+
+class _FeatureFixerFails:
+    """The run's fixer, except that fixing FEATURE fails with a sandbox error."""
+
+    def __init__(self, inner: Fixer) -> None:
+        self._inner = inner
+
+    async def fix(self, plans: list[MigrationPlan], state: RunState) -> Patch:
+        if any(p.change_id == FEATURE for p in plans):
+            raise SandboxError("worktree vanished")
+        return await self._inner.fix(plans, state)
+
+
+def test_feature_pass_error_keeps_migration_pr_and_memory(
+    sample_git_repo: Path, sample_python: Path, remote: Path
+) -> None:
+    _http_migrated(sample_git_repo)
+    fake = FakeGitHub()
+    stages = build_stages(
+        ApimendConfig(),
+        from_spec=load_spec(OLD_SPEC),
+        to_spec=load_spec_document(NEW_SPEC),
+        python=sample_python,
+        test_env=None,
+        use_llm=False,
+    )
+    failing = replace(stages, fixer=_FeatureFixerFails(stages.fixer))
+
+    result = _adopt(sample_git_repo, sample_python, fake, remote, stages=failing)
+
+    [migration] = _pulls(fake)
+    assert migration.json["head"] == MIGRATION_BRANCH
+    assert [(d.kind, item.number) for d, item in result.opened] == [("pull_request", 1)]
+    assert _stored(fake).items["1"].change_ids == [WEBHOOK_CHANGE]
+    assert _remote_branches(remote) == [MIGRATION_BRANCH]
+    note = "feature pass failed (worktree vanished); features listed in the digest"
+    assert note in result.notes
+    feature = next(d for d in result.feature_decisions if d.change_id == FEATURE)
+    assert (feature.action, feature.reasons[-1]) == ("digest", FAILED_PASS)
+    [issue] = _digest_issues(fake)
+    assert FEATURE in issue["body"]

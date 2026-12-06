@@ -202,6 +202,8 @@ def _opportunities_section(result: RunResult, links: dict[str, str]) -> list[str
         for d in result.feature_decisions
     ]
     lines.append("")
+    if result.feature_branch is not None:
+        lines += [f"Feature PR branch: `{_cell(result.feature_branch)}`", ""]
     digest = result.digest
     if digest is not None and digest.state == "closed":
         lines += [memory_line(f"digest issue #{digest.number} is closed; not updated"), ""]

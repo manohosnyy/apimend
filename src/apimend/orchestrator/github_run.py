@@ -11,7 +11,10 @@ opened and save it. `autonomy: report` writes nothing to GitHub, memory included
 Feature changes (spec §7) never enter the migration PR: they are analysed read-only on
 the migration worktree before the migration pass, routed, and listed in the one digest
 issue, which is opened once, then PATCHed in place, and never written once closed. A
-migration PR that edits a feature's call site gets a related-opportunity note.
+migration PR that edits a feature's call site gets a related-opportunity note. Under
+`adoption: pr` a second pass, after the migration pass, fixes the feature candidates in
+a fresh worktree and opens a standalone feature PR through the same publish step; what
+it does not adopt goes to the digest, never to an issue.
 """
 
 from __future__ import annotations
@@ -47,10 +50,12 @@ from apimend.models import (
 from apimend.models.memory import DigestIssue, DigestState, ItemRecord, TrackedItem
 from apimend.orchestrator.features import (
     analyze_features,
+    candidates,
     digest_entries,
     opportunities_for,
     publish_digest,
     route_features,
+    run_feature_pass,
     split_manifest,
     to_digest,
     without,
@@ -103,6 +108,7 @@ class RunResult:
     notes: list[str] = field(default_factory=list[str])  # memory notes, also in state.notes
     digest: DigestIssue | None = None  # the digest issue after the run, when one counts
     feature_decisions: list[Decision] = field(default_factory=list[Decision])
+    feature_branch: str | None = None  # pushed feature branch, when a feature PR was opened
 
 
 async def run_github(
@@ -208,6 +214,8 @@ async def run_github(
         )
         feature_state: RunState | None = None
         feature_decisions: list[Decision] = []
+        chosen: list[Decision] = []  # the feature pass's candidates (`adoption: pr`)
+        learned = memory.learned_rules() if config.conventions.learn else []
         opened: list[tuple[Delivery, CreatedItem]] = []
         pushed: str | None = None
         async with _worktree_if(repo, to_migrate is not None or pending is not None) as wt:
@@ -225,7 +233,8 @@ async def run_github(
                     adoption=config.adoption,
                     autonomy=config.autonomy,
                 )
-                # Task 7: the feature pass takes the `adoption: pr` candidates here.
+                chosen = candidates(routed, config.adoption)
+                # Until the feature pass runs, its candidates count as digest entries.
                 feature_decisions = to_digest(routed)
             if wt is not None and to_migrate is not None:
                 pipeline = Pipeline(
@@ -241,7 +250,7 @@ async def run_github(
                 )
                 start = initial.model_copy(
                     update={
-                        "learned_rules": memory.learned_rules() if config.conventions.learn else [],
+                        "learned_rules": learned,
                         "branch": branch,
                         "notes": body_notes,
                     }
@@ -278,6 +287,25 @@ async def run_github(
                     opened.append((pr, created))
         for issue in (d for d in state.deliveries if d.kind == "issue"):
             opened.append((issue, await gh.open_issue(title=issue.title, body=issue.body)))
+        feature_pushed: str | None = None
+        # The feature pass needs a branch, so only autonomy draft_pr or pr runs it.
+        if features is not None and chosen and config.autonomy in ("draft_pr", "pr"):
+            passed = await run_feature_pass(
+                gh,
+                repo,
+                features,
+                chosen,
+                stages=stages,
+                start=initial.model_copy(update={"learned_rules": learned}),
+                autonomy=config.autonomy,
+                publish=partial(_publish_pr, gh, target),
+            )
+            notes += [n for n in passed.notes if n not in notes]
+            if passed.opened is not None:
+                opened.append(passed.opened)
+                feature_pushed = passed.branch
+            final = passed.decisions()
+            feature_decisions = [final.get(d.change_id, d) for d in feature_decisions]
         for delivery, created in opened:
             memory = with_item(memory, _record(delivery, created))
             changed.add(created.number)
@@ -317,6 +345,7 @@ async def run_github(
         notes=notes,
         digest=digest,
         feature_decisions=feature_decisions,
+        feature_branch=feature_pushed,
     )
 
 

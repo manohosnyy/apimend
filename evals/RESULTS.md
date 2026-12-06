@@ -61,6 +61,7 @@ uv run python -m evals.run --suite fix --model openai-chat:mistralai/mistral-lar
 
 Notes:
 - The scorer counted the four codemod cases as 0/1 on the first run: it required a passing Critic check, but a deterministic fix routes to a plain `pr` and runs no Critic (policy: LLM work is a draft PR). `evals/scoring.py` now asks for the Critic only when the change was routed to a `draft_pr`; the four codemod cases were re-run after that and scored 1/1. The existing "needs a passed Critic" test still holds for `draft_pr`.
+- Evidence per exempt case: default-limit and idempotency-key are checked by the Verifier's transform check; card-velocity (verified: tests, contract, Critic) rests on the Critic alone for the new behavior.
 - Each case has its own `to_spec` with only its change (see `README.md`), so the other cases' unfixed call sites don't fail the contract.
 - `ledger-card-velocity` was slow: the first run was killed after about 40 minutes with no result (the endpoint was slow during the Fixer step; nothing was logged, so the cause is unknown) and re-run once; the second took about 20 minutes.
 - Cost is not priced for this endpoint.

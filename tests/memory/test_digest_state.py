@@ -193,6 +193,12 @@ def test_apply_tracked_digest_cases() -> None:
     other = apply_tracked(mem, [], issue(13, None)).memory.digest
     assert other == DigestState(number=13, state="open", entries=[])
 
+    # Unreadable block, memory digest has no number: nothing matches, entries start empty.
+    unnumbered = RepoMemory(digest=DigestState(number=None, entries=[entry("a")]))
+    assert apply_tracked(unnumbered, [], issue(12, None)).memory.digest == DigestState(
+        number=12, state="open", entries=[]
+    )
+
     # Readable block: the block's entries, GitHub's number and state.
     block = DigestState(number=1, entries=[entry("b")])
     fresh = apply_tracked(mem, [], issue(13, block, "closed")).memory.digest

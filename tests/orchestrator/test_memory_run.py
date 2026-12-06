@@ -434,12 +434,12 @@ def test_reapply_puts_only_this_runs_records_on_fresh_memory() -> None:
 
 
 def test_cas_retry_reapplies_digest() -> None:
-    ours = RepoMemory(digest=DigestState(number=3, entries=[]))
+    ours = RepoMemory(digest=DigestState(number=3, state="open", entries=[]))
     written = DigestState(number=3, state="open", entries=[])
-    theirs = RepoMemory(digest=DigestState(number=3, entries=[]))
-    written = written.model_copy(update={"entries": []})
+    theirs = RepoMemory(digest=DigestState(number=9, state="closed", entries=[]))
 
     assert reapply(ours, set(), digest=written)(theirs).digest == written
+    assert reapply(ours, set(), digest=written)(RepoMemory()).digest == written
     assert reapply(ours, set())(theirs).digest == theirs.digest
 
 

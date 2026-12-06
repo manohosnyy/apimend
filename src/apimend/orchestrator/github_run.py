@@ -16,9 +16,10 @@ migration PR that edits a feature's call site gets a related-opportunity note.
 
 from __future__ import annotations
 
-from collections.abc import AsyncGenerator, Mapping
+from collections.abc import AsyncGenerator, Callable, Mapping
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -34,7 +35,15 @@ from apimend.memory.branch_store import BranchStore
 from apimend.memory.digest import choose_digest
 from apimend.memory.store import MemoryStore
 from apimend.memory.sync import handled_changes, reproposed, with_digest_issue, with_item
-from apimend.models import Decision, Delivery, RepoMemory, RunState, Stage
+from apimend.models import (
+    Decision,
+    Delivery,
+    Patch,
+    RepoMemory,
+    RunState,
+    Stage,
+    VerificationReport,
+)
 from apimend.models.memory import DigestIssue, DigestState, ItemRecord, TrackedItem
 from apimend.orchestrator.features import (
     analyze_features,
@@ -242,21 +251,8 @@ async def run_github(
                 )
                 pr = next((d for d in state.deliveries if d.kind == "pull_request"), None)
                 if pr is not None:
-                    patch, report = state.patch, state.verification
-                    outcomes = patch.outcomes if patch else []
-                    applied = {o.change_id for o in outcomes if o.status == "applied"}
-                    # The policy only routes verified fixes to a PR; check it again here,
-                    # because this is the step that publishes code.
-                    if (
-                        branch is None
-                        or patch is None
-                        or not patch.files
-                        or report is None
-                        or not report.passed
-                        or not applied <= set(pr.change_ids)
-                    ):
-                        raise ToolError("refusing to open a PR for a patch that is not verified")
-                    if feature_state is not None and features is not None:
+                    patch = state.patch
+                    if patch is not None and feature_state is not None and features is not None:
                         noted = opportunities_for(patch, feature_state, features, feature_decisions)
                         if noted:
                             original = pr
@@ -268,42 +264,16 @@ async def run_github(
                                     ]
                                 }
                             )
-                    sha = await sandbox.commit_branch(
+                    created = await _publish_pr(
+                        gh,
+                        target,
                         wt,
                         branch=branch,
-                        files=patch.files,
-                        expected_diff=patch.diff,
-                        message=commit_message(to_migrate, patch),
+                        pr=pr,
+                        patch=patch,
+                        report=state.verification,
+                        message=partial(commit_message, to_migrate),
                     )
-                    await push_branch(
-                        wt.git_root,
-                        repo=target.repo,
-                        branch=branch,
-                        token=target.token,
-                        server_url=target.server_url,
-                    )
-                    try:
-                        created = await gh.open_pull_request(
-                            head=branch,
-                            base=await gh.default_branch(),
-                            title=pr.title,
-                            body=pr.body,
-                            draft=pr.draft,
-                        )
-                    except GitHubError as exc:
-                        # Without its PR (and the metadata dedup reads) the branch would
-                        # block every later run: take it back, then report the failure.
-                        try:
-                            await delete_branch(
-                                repo=target.repo,
-                                branch=branch,
-                                sha=sha,
-                                token=target.token,
-                                server_url=target.server_url,
-                            )
-                        except GitHubError as cleanup:
-                            raise GitHubError(f"{exc} (and {cleanup})") from exc
-                        raise
                     pushed = branch
                     opened.append((pr, created))
         for issue in (d for d in state.deliveries if d.kind == "issue"):
@@ -348,6 +318,71 @@ async def run_github(
         digest=digest,
         feature_decisions=feature_decisions,
     )
+
+
+async def _publish_pr(
+    gh: GitHubClient,
+    target: GitHubTarget,
+    wt: sandbox.Worktree,
+    *,
+    branch: str | None,
+    pr: Delivery,
+    patch: Patch | None,
+    report: VerificationReport | None,
+    message: Callable[[Patch], str],
+) -> CreatedItem:
+    """Commit a verified patch to `branch`, push it create-only and open `pr` from it.
+
+    The one step that publishes code, for the migration PR and the feature PR alike.
+    The policy only routes verified fixes to a PR; check it again here. A PR that fails
+    to open takes its branch back, so it cannot block later runs."""
+    outcomes = patch.outcomes if patch else []
+    applied = {o.change_id for o in outcomes if o.status == "applied"}
+    if (
+        branch is None
+        or patch is None
+        or not patch.files
+        or report is None
+        or not report.passed
+        or not applied <= set(pr.change_ids)
+    ):
+        raise ToolError("refusing to open a PR for a patch that is not verified")
+    sha = await sandbox.commit_branch(
+        wt,
+        branch=branch,
+        files=patch.files,
+        expected_diff=patch.diff,
+        message=message(patch),
+    )
+    await push_branch(
+        wt.git_root,
+        repo=target.repo,
+        branch=branch,
+        token=target.token,
+        server_url=target.server_url,
+    )
+    try:
+        return await gh.open_pull_request(
+            head=branch,
+            base=await gh.default_branch(),
+            title=pr.title,
+            body=pr.body,
+            draft=pr.draft,
+        )
+    except GitHubError as exc:
+        # Without its PR (and the metadata dedup reads) the branch would block every
+        # later run: take it back, then report the failure.
+        try:
+            await delete_branch(
+                repo=target.repo,
+                branch=branch,
+                sha=sha,
+                token=target.token,
+                server_url=target.server_url,
+            )
+        except GitHubError as cleanup:
+            raise GitHubError(f"{exc} (and {cleanup})") from exc
+        raise
 
 
 def _digests(manifest: Manifest | None) -> dict[str, str]:

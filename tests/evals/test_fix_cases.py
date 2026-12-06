@@ -54,7 +54,7 @@ def test_every_fix_case_repo_passes_its_own_tests_on_the_old_shape(
     assert tests.status == "passed", tests.details
 
 
-@pytest.mark.parametrize("name", [c.name for c in CASES])
+@pytest.mark.parametrize("name", [c.name for c in CASES if c.contract_fails_unfixed])
 def test_every_fix_case_fails_the_contract_without_a_fix(
     name: str, sample_python: Path, scratch: Path
 ) -> None:
@@ -63,3 +63,14 @@ def test_every_fix_case_fails_the_contract_without_a_fix(
     assert contract is not None
     assert contract.status == "failed"
     assert "violate the 2027-03-01 spec" in contract.summary
+
+
+@pytest.mark.parametrize("name", [c.name for c in CASES if not c.contract_fails_unfixed])
+def test_cases_the_spec_cannot_reject_pass_the_contract_unfixed(
+    name: str, sample_python: Path, scratch: Path
+) -> None:
+    """These changes are caught by the Verifier's transform checks, not by the spec."""
+    contract = _unchanged(name, sample_python, scratch).check("contract")
+
+    assert contract is not None
+    assert contract.status == "passed", contract.details

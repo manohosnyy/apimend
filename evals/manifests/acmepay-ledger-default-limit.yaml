@@ -1,0 +1,34 @@
+# Eval manifest (default-limit): one change of the AcmePay 2027-03-01 "ledger" release.
+manifest: 0.3.0
+provider:
+  id: acmepay
+  name: AcmePay
+  spec: https://api.acmepay.example/openapi.json
+  versioning:
+    scheme: header
+    header: Acme-Version
+release:
+  id: acmepay-ledger-default-limit
+  from_version: "2026-11-01"
+  to_version: "2027-03-01"
+  published: 2027-02-01
+  provenance: community
+  sources: [https://docs.acmepay.example/changelog#2027-03-01]
+changes:
+  - id: acmepay/2027-03-01/ledger-default-limit
+    kind: default-value-changed
+    category: behavioral
+    severity: warn
+    target:
+      type: operation
+      operation: GET /v1/charges
+      operation_id: ListCharges
+      location: request.query
+      pointer: limit
+    fixability: auto
+    summary: "The default page size of `limit` grows from 10 to 100."
+    migration:
+      transforms:
+        - change_default: { pointer: limit, from: 10, to: 100, preserve: explicit_old_value }
+    verification: { contract: true }
+    evidence: [https://docs.acmepay.example/changelog#2027-03-01]

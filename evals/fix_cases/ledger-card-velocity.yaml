@@ -1,0 +1,9 @@
+# error_contract_change: LLM Fixer; `create_charge` must handle a 402 `card_velocity_exceeded`.
+# The to_spec carries only this case's change, so another case's unfixed call sites don't fail the contract.
+repo: evals/repos/charge-ledger
+manifest: evals/manifests/acmepay-ledger-card-velocity.yaml
+spec: evals/specs/acmepay-ledger-from.json
+to_spec: evals/specs/acmepay-ledger-to-card-velocity.json
+contract_fails_unfixed: false  # the spec cannot reject the old request
+expect:
+  acmepay/2027-03-01/ledger-card-velocity: verified

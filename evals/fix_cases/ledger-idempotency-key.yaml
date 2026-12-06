@@ -1,0 +1,9 @@
+# add_optional_header: LLM Fixer; `create_charge` needs an `Idempotency-Key` header.
+# The to_spec carries only this case's change, so another case's unfixed call sites don't fail the contract.
+repo: evals/repos/charge-ledger
+manifest: evals/manifests/acmepay-ledger-idempotency-key.yaml
+spec: evals/specs/acmepay-ledger-from.json
+to_spec: evals/specs/acmepay-ledger-to-idempotency-key.json
+contract_fails_unfixed: false  # the spec cannot reject the old request
+expect:
+  acmepay/2027-03-01/ledger-idempotency-key: verified

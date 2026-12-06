@@ -1,0 +1,8 @@
+# remove_field: the inline body of `create_charge` carries the field.
+# The to_spec carries only this case's change, so another case's unfixed call sites don't fail the contract.
+repo: evals/repos/charge-ledger
+manifest: evals/manifests/acmepay-ledger-statement-descriptor.yaml
+spec: evals/specs/acmepay-ledger-from.json
+to_spec: evals/specs/acmepay-ledger-to-statement-descriptor.json
+expect:
+  acmepay/2027-03-01/ledger-statement-descriptor: verified

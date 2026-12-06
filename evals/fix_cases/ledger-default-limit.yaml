@@ -1,0 +1,9 @@
+# change_default: `list_recent_charges` sends no limit; the codemod pins `params={"limit": 10}`.
+# The to_spec carries only this case's change, so another case's unfixed call sites don't fail the contract.
+repo: evals/repos/charge-ledger
+manifest: evals/manifests/acmepay-ledger-default-limit.yaml
+spec: evals/specs/acmepay-ledger-from.json
+to_spec: evals/specs/acmepay-ledger-to-default-limit.json
+contract_fails_unfixed: false  # the spec cannot reject the old request
+expect:
+  acmepay/2027-03-01/ledger-default-limit: verified

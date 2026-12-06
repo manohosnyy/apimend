@@ -1,0 +1,8 @@
+# move_field: `save_card` has inline `json=` and `params=` mappings; `customer` moves to the body.
+# The to_spec carries only this case's change, so another case's unfixed call sites don't fail the contract.
+repo: evals/repos/charge-ledger
+manifest: evals/manifests/acmepay-ledger-customer-moved.yaml
+spec: evals/specs/acmepay-ledger-from.json
+to_spec: evals/specs/acmepay-ledger-to-customer-moved.json
+expect:
+  acmepay/2027-03-01/ledger-customer-moved: verified

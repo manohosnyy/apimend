@@ -106,6 +106,15 @@ def test_fix_scoring_needs_a_passed_critic() -> None:
     assert not score.passes
 
 
+def test_fix_scoring_a_codemod_pr_needs_no_critic() -> None:
+    report = _report(passed=True, critic=None)
+
+    score = score_fix_case(_fix_case({A: "verified"}), _decide(a="pr"), report)
+
+    assert score.verified == 1
+    assert score.passes
+
+
 def test_fix_scoring_counts_bad_prs() -> None:
     score = score_fix_case(
         _fix_case({A: "verified"}), _decide(a="pr", b="draft_pr"), _report(passed=False)

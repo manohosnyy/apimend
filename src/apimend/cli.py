@@ -5,8 +5,9 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import re
 from collections.abc import Generator
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from datetime import date
 from pathlib import Path
 from typing import Annotated, Any, Literal
@@ -45,6 +46,7 @@ from apimend.registry.schema import Manifest
 from apimend.report import render_report, render_summary
 from apimend.tools.checks import find_python
 from apimend.tools.openapi_spec import SpecIndex, load_spec_document
+from apimend.tools.sandbox import ENV_ALLOWLIST
 from apimend.tools.sources import (
     Fetcher,
     fetch_pinned_spec,
@@ -288,10 +290,52 @@ _OWN_CREDENTIALS = frozenset({"GITHUB_TOKEN", "GH_TOKEN"})
 _OWN_PREFIXES = ("ACTIONS_", "APIMEND_GITHUB_")
 
 
-def _passed_env(names: list[str] | None) -> dict[str, str]:
+_ENV_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+
+
+def _load_model_env() -> frozenset[str]:
+    """`APIMEND_MODEL_ENV_FILE` (the Action's `model-env` input): `NAME=value` lines, read
+    and deleted before any test of the repo runs, then set in this process only. The repo's
+    tests can read their parent's starting environment (/proc/<ppid>/environ) but not
+    what it set later, and the sandbox gives them only `ENV_ALLOWLIST`. Blank lines and
+    `#` comments are skipped. Returns the names loaded. Errors never quote a value."""
+    path_text = os.environ.get("APIMEND_MODEL_ENV_FILE")
+    if not path_text:
+        return frozenset()
+    path = Path(path_text)
+    try:
+        text = path.read_text(encoding="utf-8")
+    except OSError as exc:
+        raise ConfigError(f"cannot read APIMEND_MODEL_ENV_FILE {path}: {exc.strerror}") from exc
+    finally:
+        with suppress(OSError):
+            path.unlink()
+    loaded: dict[str, str] = {}
+    for number, raw in enumerate(text.splitlines(), start=1):
+        line = raw.strip()
+        if not line or line.startswith("#"):
+            continue
+        name, sep, value = line.partition("=")
+        name = name.strip()
+        if not sep or not _ENV_NAME.fullmatch(name):
+            raise ConfigError(f"model-env: line {number} is not NAME=value")
+        if name in ENV_ALLOWLIST:
+            raise ConfigError(f"model-env: {name} reaches the repo's tests")
+        if name.startswith("APIMEND_"):
+            raise ConfigError(f"model-env: {name} is apimend's own setting")
+        if name in _OWN_CREDENTIALS or name.startswith(_OWN_PREFIXES):
+            raise ConfigError(f"model-env: {name} holds apimend's own credentials")
+        if not value:
+            raise ConfigError(f"model-env: {name} is empty (is the secret or variable set?)")
+        loaded[name] = value
+    os.environ.update(loaded)
+    return frozenset(loaded)
+
+
+def _passed_env(names: list[str] | None, model_env: frozenset[str] = frozenset()) -> dict[str, str]:
     test_env: dict[str, str] = {}
     for name in names or []:
-        if name in _OWN_CREDENTIALS or name.startswith(_OWN_PREFIXES):
+        if name in _OWN_CREDENTIALS or name.startswith(_OWN_PREFIXES) or name in model_env:
             raise ConfigError(f"--pass-env: {name} holds apimend's own credentials")
         if name not in os.environ:
             raise ConfigError(f"--pass-env: environment variable {name} is not set")
@@ -583,8 +627,9 @@ def run(
     it is never passed to the repo's tests.
     """
     with _user_errors():
+        model_env = _load_model_env()
         target = _github_target(github_repo)
-        test_env = _passed_env(pass_env)
+        test_env = _passed_env(pass_env, model_env)
         manifest_doc = load_manifest(manifest)
         from_document = _spec_document(manifest_doc, spec, "from")
         to_document = _spec_document(manifest_doc, to_spec, "to")
@@ -687,8 +732,9 @@ def respond(
     on an error before a reply could be posted. The token is read as for `run`.
     """
     with _user_errors():
+        model_env = _load_model_env()
         target = _github_target(github_repo)
-        test_env = _passed_env(pass_env)
+        test_env = _passed_env(pass_env, model_env)
         payload = _read_event(event)
         # Most comments are ignored: decide that before any manifest or spec fetch, so an
         # ignored event costs no network and can't fail on it.

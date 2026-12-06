@@ -25,8 +25,8 @@ from apimend.log import get_logger
 from apimend.memory.rebuild import rebuild
 from apimend.memory.store import MemoryStore, Snapshot
 from apimend.memory.sync import apply_tracked, pending_outcomes, with_outcome
-from apimend.models import Outcome, RepoMemory
-from apimend.models.memory import ItemRecord, TrackedItem
+from apimend.models import Outcome, RepoMemory, ReviewComment
+from apimend.models.memory import DigestIssue, DigestState, ItemRecord, TrackedItem
 from apimend.tools import sandbox
 from apimend.tools.github import GitHubClient
 
@@ -43,7 +43,10 @@ class Loaded(NamedTuple):
 
 
 async def load_memory(
-    store: MemoryStore, tracked: Sequence[TrackedItem], notes: list[str]
+    store: MemoryStore,
+    tracked: Sequence[TrackedItem],
+    notes: list[str],
+    digest: DigestIssue | None = None,
 ) -> Loaded:
     """Memory synced with `tracked`, and the snapshot to save on top of. Missing or
     unreadable memory is rebuilt from the PR metadata."""
@@ -53,12 +56,12 @@ async def load_memory(
     except MemoryStoreError as err:
         notes.append(f"memory: state unreadable ({err}); rebuilt from PR metadata")
         base = Snapshot(RepoMemory(), err.revision) if err.revision is not None else None
-        return Loaded(rebuild(tracked), base, unreadable=True)
+        return Loaded(rebuild(tracked, digest), base, unreadable=True)
     if base is None:
         if tracked:
             notes.append("memory: no state branch yet; built from PR metadata")
-        return Loaded(rebuild(tracked), None, unreadable=False)
-    return Loaded(apply_tracked(base.memory, tracked).memory, base, unreadable=False)
+        return Loaded(rebuild(tracked, digest), None, unreadable=False)
+    return Loaded(apply_tracked(base.memory, tracked, digest).memory, base, unreadable=False)
 
 
 async def record_outcomes(
@@ -102,7 +105,17 @@ async def _outcome(
     unlearned = Outcome(status=status, learned=False)
     if learner is None:
         return unlearned, None
-    comments = await gh.list_pr_comments(record.number)
+    comments: list[ReviewComment] = []
+    for comment in await gh.list_pr_comments(record.number):
+        if await gh.has_write_access(comment.author):
+            comments.append(comment)
+        else:
+            _log.info(
+                "memory.comment_ignored",
+                pr=record.number,
+                comment=comment.id,
+                reason="no write access",
+            )
     try:
         outcome, dropped = await learner.learn(
             merged=record.merged, title=f"API migration {record.release}", comments=comments
@@ -139,15 +152,21 @@ async def _patch_meta(
     return True
 
 
-def reapply(memory: RepoMemory, numbers: Collection[int]) -> Callable[[RepoMemory], RepoMemory]:
+def reapply(
+    memory: RepoMemory, numbers: Collection[int], *, digest: DigestState | None = None
+) -> Callable[[RepoMemory], RepoMemory]:
     """Spec §5.2: what this run changed (the records `numbers` of `memory`: items it
     opened, outcomes it recorded or stripped), as a function that puts those records on
     top of fresher memory. Sync-only updates are not re-applied: the fresh memory is a
-    valid cache and the next run syncs it."""
+    valid cache and the next run syncs it. With `digest`, the digest state this run wrote
+    is put on the fresh memory too."""
     changed = {str(n): memory.items[str(n)] for n in numbers}
 
     def apply(fresh: RepoMemory) -> RepoMemory:
-        return fresh.model_copy(update={"items": {**fresh.items, **changed}})
+        update: dict[str, object] = {"items": {**fresh.items, **changed}}
+        if digest is not None:
+            update["digest"] = digest
+        return fresh.model_copy(update=update)
 
     return apply
 

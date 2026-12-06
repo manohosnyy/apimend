@@ -101,6 +101,12 @@ def test_change_default_adds_params_when_absent() -> None:
     out, edit = _default(positional)
     assert (out, edit.status) == (positional, "unresolved")
 
+    # A URL that visibly carries a query string would get it twice.
+    for url in ('URL + "?limit=50"', 'f"{BASE}/charges?limit=50"', 'url="/charges?x=1"'):
+        source = f"requests.get({url})\n"
+        out, edit = _default(source)
+        assert (out, edit.status) == (source, "unresolved"), url
+
 
 def test_change_default_keeps_an_explicit_value() -> None:
     source = 'requests.get(URL, params={"limit": 50})\n'
@@ -110,14 +116,40 @@ def test_change_default_keeps_an_explicit_value() -> None:
     assert edit.status == "not_present"
     assert "already sends `limit`" in edit.detail
 
-    stored = """\
+
+def test_change_default_pins_even_when_a_store_may_override() -> None:
+    # A store that runs overrides the pin; one that doesn't keeps the old default.
+    conditional = """\
         def page(n):
             params = {"customer": c}
-            params["limit"] = n
+            if n:
+                params["limit"] = n
             return requests.get(URL, params=params)
         """
-    out, edit = _default(stored, (4, 12))
-    assert (out, edit.status) == (dedent(stored), "not_present")
+    out, edit = _default(conditional, (5, 12))
+    assert edit.status == "applied"
+    assert 'params = {"customer": c, "limit": 10}' in out
+
+    after_the_call = """\
+        def pages(n):
+            params = {"customer": c}
+            while True:
+                r = requests.get(URL, params=params)
+                params["limit"] = n
+        """
+    out, edit = _default(after_the_call, (4, 13))
+    assert edit.status == "applied"
+    assert 'params = {"customer": c, "limit": 10}' in out
+
+    computed = after_the_call.replace('params["limit"]', "params[key]")
+    out, edit = _default(computed, (4, 13))
+    assert edit.status == "applied"
+
+    # A del could drop the pin; a method call could do anything.
+    for undo in ('del params["limit"]', "del params[key]", 'params.pop("limit")'):
+        source = after_the_call.replace('params["limit"] = n', undo)
+        out, edit = _default(source, (4, 13))
+        assert (out, edit.status) == (dedent(source), "unresolved"), undo
 
 
 def test_change_default_pins_both_branches_of_a_conditional() -> None:
@@ -253,6 +285,22 @@ def test_change_enum_leaves_computed_values_unresolved() -> None:
     assert (out, edit.status) == (dedent(stored), "unresolved")
 
 
+def test_change_enum_leaves_hidden_keys_unresolved() -> None:
+    # A spread or computed key in the same mapping could still send the old value.
+    spread = 'requests.post(URL, json={"reason": "requested_by_customer", **base})\n'
+    out, edit = _enum(spread)
+    assert (out, edit.status) == (spread, "unresolved")
+
+    computed = """\
+        def refund(k):
+            body = {"reason": "requested_by_customer"}
+            body[k] = "x"
+            return requests.post(URL, json=body)
+        """
+    out, edit = _enum(computed, (4, 12))
+    assert (out, edit.status) == (dedent(computed), "unresolved")
+
+
 def test_change_enum_other_literal_is_not_present() -> None:
     source = 'requests.post(URL, json={"reason": "fraudulent"})\n'
     out, edit = _enum(source)
@@ -325,6 +373,16 @@ def test_remove_field_keeps_a_multiline_layout() -> None:
         """
     )
     assert '"amount": 1,\n        "currency": "usd",\n    },' in out
+
+    # The kept item's comment survives when the removed last item had no comma.
+    out, _ = _remove(
+        """\
+        requests.post(URL, json={
+            "a": 1,  # keep
+            "legacy": 2})
+        """
+    )
+    assert out == 'requests.post(URL, json={\n    "a": 1  # keep\n})\n'
 
 
 def test_remove_field_leaves_later_stores_unresolved() -> None:
@@ -430,6 +488,57 @@ def test_nested_sites_keep_both_edits() -> None:
     )
 
 
+_NESTED = """\
+    def refund():
+        body = {"refund": {"legacy": 1, "reason": "requested_by_customer"}}
+        body["refund"]["STORED"] = VALUE
+        return requests.post(URL, json=body)
+    """
+
+
+@pytest.mark.parametrize(
+    ("transform", "stored", "value"),
+    [
+        ("change_default", "limit", "50"),
+        ("change_enum", "reason", '"requested_by_customer"'),
+        ("remove_field", "legacy", "2"),
+        ("remove_field", "other", "2"),
+    ],
+)
+def test_value_codemods_leave_stores_through_the_parent_unresolved(
+    transform: str, stored: str, value: str
+) -> None:
+    source = dedent(_NESTED.replace("STORED", stored).replace("VALUE", value))
+    if transform == "change_default":
+        out, edit = _default(source, (4, 12), location="request.body", pointer="/refund/limit")
+    elif transform == "change_enum":
+        out, edit = _enum(source, (4, 12), pointer="/refund/reason")
+    else:
+        out, edit = _remove(source, (4, 12), pointer="/refund/legacy")
+
+    assert (out, edit.status) == (source, "unresolved")
+
+    replaced = dedent(_NESTED.replace('["STORED"]', "").replace("VALUE", "{}"))
+    out, edit = _remove(replaced, (4, 12), pointer="/refund/legacy")
+    assert (out, edit.status) == (replaced, "unresolved")
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        'requests.post(URL, {"legacy": 1, "reason": "requested_by_customer"})\n',
+        "requests.post(URL, *args)\n",
+        "requests.post(URL, **options)\n",
+        'session.request("POST", URL, {"legacy": 1})\n',
+    ],
+)
+@pytest.mark.parametrize("codemod", [_enum, _remove])
+def test_value_codemods_leave_positional_payloads_unresolved(codemod: Codemod, source: str) -> None:
+    out, edit = codemod(source, (1, 1))
+
+    assert (out, edit.status) == (source, "unresolved")
+
+
 def test_python_literal() -> None:
     assert python_literal(None) == "None"
     assert python_literal(True) == "True"
@@ -440,6 +549,8 @@ def test_python_literal() -> None:
     assert python_literal('say "hi"') == '"say \\"hi\\""'
     with pytest.raises(ToolError):
         python_literal(float("nan"))
+    with pytest.raises(ToolError, match="source file"):
+        python_literal("\ud800")
 
 
 def test_value_codemods_reject_bad_locations_and_pointers() -> None:

@@ -47,6 +47,10 @@ def python_literal(value: Scalar) -> str:
     if isinstance(value, float) and not math.isfinite(value):
         raise ToolError(f"cannot write {value!r} as a Python literal")
     if isinstance(value, str):
+        try:
+            value.encode("utf-8")
+        except UnicodeEncodeError as exc:
+            raise ToolError(f"cannot write {value!r} to a source file: {exc.reason}") from exc
         return json.dumps(value, ensure_ascii=False)
     return repr(value)
 
@@ -107,10 +111,12 @@ def _remove(
     last = rest[-1]
     comma = last.comma
     if isinstance(comma, cst.Comma):
-        if isinstance(comma.whitespace_after, cst.ParenthesizedWhitespace) and isinstance(
-            closing, cst.ParenthesizedWhitespace
-        ):
-            closing = comma.whitespace_after.with_changes(last_line=closing.last_line)
+        kept = comma.whitespace_after  # holds the new last item's comment, if any
+        if isinstance(kept, cst.ParenthesizedWhitespace):
+            last_line = (
+                closing.last_line if isinstance(closing, cst.ParenthesizedWhitespace) else _NONE
+            )
+            closing = kept.with_changes(last_line=last_line)
         comma = (
             comma.with_changes(whitespace_after=_NONE)
             if isinstance(removed.comma, cst.Comma)
@@ -223,6 +229,21 @@ def _item_value(node: cst.BaseExpression, index: int) -> cst.BaseExpression:
     raise TypeError(f"{type(node).__name__} is not a mapping")
 
 
+def _shows_query(node: cst.CSTNode) -> bool:
+    """Whether a string literal in `node` visibly holds a `?` (a URL with a query)."""
+    stack = [node]
+    while stack:
+        current = stack.pop()
+        if isinstance(current, cst.SimpleString):
+            value = current.evaluated_value
+            if isinstance(value, str) and "?" in value:
+                return True
+        elif isinstance(current, cst.FormattedStringText) and "?" in current.value:
+            return True
+        stack.extend(current.children)
+    return False
+
+
 class _ValueAnalysis(PayloadAnalysis):
     """Shared by the three codemods: finds the key in a mapping, handles stores of it
     under a nested pointer, and records container rebuilds for `_ApplyValueEdits`."""
@@ -234,6 +255,24 @@ class _ValueAnalysis(PayloadAnalysis):
     ) -> None:
         super().__init__(wrapper, kwargs=kwargs, segments=segments)
         self.rebuilds: dict[int, Rebuild] = {}
+
+    def keys(self) -> frozenset[str]:
+        """The key, and for a nested pointer the top-level parent: any read or store
+        through `name["<parent>"]` could set the key where the walk cannot see it."""
+        return frozenset({self.key, *self.parent_path[:1]})
+
+    def _check_call(self, call: cst.Call) -> None:
+        """A call without a payload keyword may still pass one positionally or through
+        `*args` / `**kwargs` (`requests.post(url, data)`, `Session.request(m, url, p)`)."""
+        if any(arg.star for arg in call.args):
+            raise SiteDecision("unresolved", "the payload may be passed through *args or **kwargs")
+        positional = sum(1 for arg in call.args if arg.keyword is None)
+        if positional > (2 if _method_name(call) == "request" else 1):
+            raise SiteDecision("unresolved", "a positional argument may carry the payload")
+
+    def on_no_argument(self, call: cst.Call, edits: NodeEdits) -> SiteStatus:
+        self._check_call(call)
+        return "not_present"
 
     def _replace(self, node: cst.CSTNode, rebuild: Rebuild, edits: NodeEdits) -> None:
         edits.nodes[id(node)] = rebuild(node)
@@ -307,11 +346,11 @@ class _ChangeDefaultAnalysis(_ValueAnalysis):
         super().__init__(wrapper, kwargs=kwargs, segments=segments)
         self._location = location
         self._literal = literal
-        self._stored = False  # the local name gets the key by a subscript store
+        self._key_literal = python_literal(self.key)
         self._sent = False  # some mapping already sends the key
 
     def site(self, line: int, column: int, edits: NodeEdits) -> SiteEdit:
-        self._stored = self._sent = False
+        self._sent = False
         edit = super().site(line, column, edits)
         if edit.status == "not_present" and self._sent and not edit.detail:
             return edit.model_copy(update={"detail": f"already sends `{self.key}`"})
@@ -321,13 +360,13 @@ class _ChangeDefaultAnalysis(_ValueAnalysis):
         return cst.parse_expression(self._literal)
 
     def _element(self) -> cst.DictElement:
-        return cst.DictElement(cst.SimpleString(python_literal(self.key)), self._value())
+        return cst.DictElement(cst.SimpleString(self._key_literal), self._value())
 
     def edit_in(
         self, node: cst.BaseExpression, edits: NodeEdits, *, extra_keys: bool
     ) -> SiteStatus:
         found, unknown = self._find(node)
-        if found or self._stored:
+        if found:
             self._sent = True
             return "not_present"
         if unknown or extra_keys:
@@ -348,10 +387,21 @@ class _ChangeDefaultAnalysis(_ValueAnalysis):
         self._replace(node, lambda n: _appended(n, arg), edits)
         return "applied"
 
+    def on_store(
+        self, name: str, key: cst.SimpleString | None, store: cst.Subscript, edits: NodeEdits
+    ) -> str:
+        """A store never counts as already sent: the pin goes in, a store that runs
+        overrides it and one that doesn't keeps the old default. A `del` that may hit
+        the key could drop the pin, so it is unresolved."""
+        if key is None:
+            if self._is_del(store):
+                raise SiteDecision("unresolved", f"`{name}` deletes a computed key")
+            return ""
+        return super().on_store(name, key, store, edits)
+
     def on_key_store(self, name: str, store: cst.Subscript, edits: NodeEdits) -> str:
         if self._is_del(store):
             raise SiteDecision("unresolved", f"`{name}` deletes `{self.key}` elsewhere")
-        self._stored = True
         return ""
 
     def on_missing_parent(self, segment: str, *, unknown: bool) -> SiteStatus:
@@ -362,15 +412,17 @@ class _ChangeDefaultAnalysis(_ValueAnalysis):
             raise SiteDecision(
                 "unresolved", "the call sends no body; adding one is not pinning a default"
             )
-        if any(arg.star for arg in call.args):
-            raise SiteDecision("unresolved", "the payload may be passed through *args or **kwargs")
+        self._check_call(call)
         if self.parent_path:
             raise SiteDecision(
                 "unresolved", f"the call sends no {self.parent_path[0]!r} to pin `{self.key}` in"
             )
-        positional = sum(1 for arg in call.args if arg.keyword is None)
-        if positional > (2 if _method_name(call) == "request" else 1):
-            raise SiteDecision("unresolved", "a positional argument may carry the query parameters")
+        if any(
+            _shows_query(arg.value)
+            for arg in call.args
+            if arg.keyword is None or arg.keyword.value == "url"
+        ):
+            raise SiteDecision("unresolved", "the URL already carries a query string")
         arg = cst.Arg(
             keyword=cst.Name(self._kwargs[0]),
             value=cst.Dict([self._element()]),
@@ -406,11 +458,11 @@ class _ChangeEnumAnalysis(_ValueAnalysis):
         self, node: cst.BaseExpression, edits: NodeEdits, *, extra_keys: bool
     ) -> SiteStatus:
         found, unknown = self._find(node)
+        if unknown or extra_keys:
+            raise SiteDecision(
+                "unresolved", f"`{self.key}` may also come from **spread or a computed key"
+            )
         if not found:
-            if unknown or extra_keys:
-                raise SiteDecision(
-                    "unresolved", f"`{self.key}` may come from **spread or a computed key"
-                )
             return "not_present"
         rewritten = [self._rewrite(_item_value(node, index), edits) for index in found]
         return "applied" if any(rewritten) else "not_present"

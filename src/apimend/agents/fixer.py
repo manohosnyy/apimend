@@ -9,6 +9,7 @@ and left untouched.
 `LLMFixer` runs the codemods first, then has a model edit the `llm_edit` plans' sites
 and the sites a `llm_glue` codemod plan left unresolved, only through the workspace
 edit tool. Its claims are checked against the files before they become outcomes.
+A raw HTTP site the `change_auth_header` codemod refused is never glued.
 """
 
 from __future__ import annotations
@@ -688,6 +689,11 @@ class LLMFixer:
 
     @staticmethod
     def _llm_sites(plan: MigrationPlan, codemod: list[SiteOutcome]) -> list[CallSite]:
+        """An `llm_edit` plan's sites; a glued codemod plan's unresolved ones. A raw HTTP
+        site the `change_auth_header` codemod left unresolved is never glued: it refuses
+        what it cannot prove is the provider's alone (e.g. a header helper shared with
+        GitHub calls), and the obvious model edit is exactly that. A human takes it.
+        SDK sites, which the codemod never examines, are still glued."""
         if plan.strategy == "llm_edit":
             return list(plan.sites)
         if plan.strategy == "codemod" and plan.llm_glue:
@@ -696,7 +702,13 @@ class LLMFixer:
                 for o in codemod
                 if o.change_id == plan.change_id and o.status == "unresolved"
             }
-            return [s for s in plan.sites if _key((plan.change_id, s)) in unresolved]
+            auth = any(isinstance(t, ChangeAuthHeaderSpec) for t in plan.transforms)
+            return [
+                s
+                for s in plan.sites
+                if _key((plan.change_id, s)) in unresolved
+                and not (auth and s.client in HTTP_CLIENTS)
+            ]
         return []
 
     def _workspace(self, root: Path) -> Workspace:

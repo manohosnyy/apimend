@@ -627,6 +627,76 @@ def test_llm_fixer_runs_codemods_first_and_glues_unresolved(sample_git_repo: Pat
     assert "acme_shop/billing.py:15" not in prompt
 
 
+GITHUB = (
+    "import requests\n\n"
+    "from acme_shop.acmepay import auth_headers\n\n\n"
+    "def me() -> object:\n"
+    '    return requests.get("https://api.github.com/user", headers=auth_headers()).json()\n'
+)
+SHARED = "`auth_headers` also builds headers for calls that are not the provider's"
+
+
+def _shared_helper_plan(state: RunState) -> MigrationPlan:
+    """A glued auth plan over the AcmePay calls of a repo whose `auth_headers()` also
+    serves a GitHub call (not a site of the plan)."""
+    transform = ChangeAuthHeaderSpec(
+        header="Authorization", from_scheme="token", to_scheme="Bearer"
+    )
+    plan = _auth_plan(transform, state)
+    sites = [s for s in plan.sites if s.file != "acme_shop/github.py"]
+    return plan.model_copy(update={"sites": sites, "llm_glue": True})
+
+
+def test_llm_fixer_never_glues_a_site_the_auth_codemod_refused(sample_git_repo: Path) -> None:
+    """The codemod refuses to rewrite a header helper shared with GitHub calls; the
+    obvious LLM edit would break them, so the site never reaches the model."""
+    (sample_git_repo / "acme_shop" / "github.py").write_text(GITHUB, encoding="utf-8")
+    asyncio.run(_commit_all(sample_git_repo))
+    state = RunState(repo=sample_git_repo, workspace=sample_git_repo)
+    plan = _shared_helper_plan(state)
+    assert plan.sites
+
+    def never(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        pytest.fail("a site the auth codemod left unresolved reached the LLM Fixer")
+
+    patch = asyncio.run(_fixer(FunctionModel(never)).fix([plan], state))
+
+    assert len(patch.outcomes) == len(plan.sites)
+    assert {(o.status, o.by, o.detail) for o in patch.outcomes} == {
+        ("unresolved", "codemod", SHARED)
+    }
+    assert patch.diff == ""
+    assert patch.llm_edits is False
+
+
+def test_llm_fixer_still_glues_sdk_sites_of_an_auth_plan(sample_git_repo: Path) -> None:
+    """An SDK site of an `operation: "*"` plan was never the codemod's to rewrite: it
+    still goes to the model, while the refused HTTP sites stay the codemod's."""
+    (sample_git_repo / "acme_shop" / "github.py").write_text(GITHUB, encoding="utf-8")
+    sdk = 'import acmepay\n\nacmepay.Charge.create(amount=1, source="tok")\n'
+    (sample_git_repo / "acme_shop" / "sdk.py").write_text(sdk, encoding="utf-8")
+    asyncio.run(_commit_all(sample_git_repo))
+    state = RunState(repo=sample_git_repo, workspace=sample_git_repo)
+    plan = _shared_helper_plan(state)
+    sdk_site = CallSite(
+        file="acme_shop/sdk.py", line=3, column=1, client="acmepay.Charge.create", operation=ANY_OP
+    )
+    plan = plan.model_copy(update={"sites": [*plan.sites, sdk_site]})
+    prompts: list[str] = []
+    report: list[dict[str, object]] = [
+        {"file": "acme_shop/sdk.py", "line": 3, "status": "not_present", "note": "SDK auth"}
+    ]
+
+    patch = asyncio.run(_fixer(_scripted([], report, prompts)).fix([plan], state))
+
+    by_site = {(o.file, o.line): (o.status, o.by, o.detail) for o in patch.outcomes}
+    assert by_site.pop(("acme_shop/sdk.py", 3)) == ("not_present", "llm", "SDK auth")
+    assert set(by_site.values()) == {("unresolved", "codemod", SHARED)}
+    [prompt] = prompts
+    assert "acme_shop/sdk.py:3" in prompt
+    assert "acme_shop/billing.py" not in prompt
+
+
 def test_llm_fixer_repair_prompt_contains_feedback_and_diff(refunds_repo: Path) -> None:
     prompts: list[str] = []
     edit = ("refunds.py", CALL, '    reason = "x"\n' + CALL)

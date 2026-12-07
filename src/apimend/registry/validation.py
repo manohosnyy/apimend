@@ -28,6 +28,7 @@ from apimend.registry.schema import (
     RenameFieldTransform,
     ReplaceOperation,
     ReplaceOperationTransform,
+    SdkTarget,
     WebhookTarget,
 )
 from apimend.tools.openapi_spec import (
@@ -173,6 +174,8 @@ def _target_problems(change: Change, specs: SpecPair) -> list[str]:
     # Manifest spec §9: the target exists in from_version; only replacement operations
     # must exist in to_version (a removed operation is a valid, unfixable change).
     target = change.target
+    if isinstance(target, SdkTarget):
+        return []
     if isinstance(target, WebhookTarget):
         return _webhook_problems(change, target, specs)
     problems = _missing_from(change, _operations(specs.from_document))
@@ -271,6 +274,12 @@ def change_problems(
         kind = kinds.registry_kind(change.kind)
         if kind is None or kind.group != "auth":
             problems.append(f'{change.id}: operation "*" is only for auth kinds')
+    registry_kind = kinds.registry_kind(change.kind)
+    in_sdk_group = registry_kind is not None and registry_kind.group == "sdk"
+    if isinstance(target, SdkTarget) and not in_sdk_group:
+        problems.append(f"{change.id}: an sdk target is only for sdk kinds")
+    if in_sdk_group and not isinstance(target, SdkTarget):
+        problems.append(f"{change.id}: sdk kinds need an sdk target")
     replaces = change.adoption.replaces if change.adoption else None
     own_ids = {c.id for c in manifest.changes}
     if replaces and replaces not in own_ids and replaces not in known_change_ids:

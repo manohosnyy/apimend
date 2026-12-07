@@ -16,7 +16,7 @@ from apimend.agents.watcher import (
     slug,
 )
 from apimend.errors import ManifestError
-from apimend.models import AnyOperation, ChangeAuthHeaderSpec
+from apimend.models import AnyOperation, ChangeAuthHeaderSpec, RenameSymbolSpec, SdkRef
 from apimend.registry.kinds import load_kinds
 from apimend.registry.loader import load_manifest
 from apimend.registry.schema import (
@@ -25,6 +25,9 @@ from apimend.registry.schema import (
     ManualTransform,
     Migration,
     OperationTarget,
+    RenameSymbol,
+    RenameSymbolTransform,
+    SdkTarget,
     Transform,
 )
 from apimend.registry.validation import validate_manifest
@@ -248,6 +251,7 @@ def test_deterministic_transforms_include_the_s9_codemods() -> None:
         "remove_field",
         "move_field",
         "change_auth_header",
+        "rename_symbol",
     } == DETERMINISTIC_TRANSFORMS
 
 
@@ -400,3 +404,45 @@ def test_drafted_change_auth_header_with_a_bad_scheme_is_dropped() -> None:
         )
         bad = ChangeAuthHeaderTransform(change_auth_header=body.model_copy(update={field: value}))
         assert _clean_transform(bad) is None
+
+
+def _rename_symbol() -> RenameSymbolTransform:
+    return RenameSymbolTransform(
+        rename_symbol=RenameSymbol.model_validate(
+            {"from": "acmepay.Charge.create", "to": "acmepay.Charges.create"}
+        )
+    )
+
+
+def test_sdk_target_becomes_sdk_ref() -> None:
+    manifest = load_manifest(_ACMEPAY)
+    change = manifest.changes[0].model_copy(
+        update={
+            "kind": "sdk-symbol-renamed",
+            "target": SdkTarget(type="sdk", sdk_symbols={"python": ["acmepay.Charge.create"]}),
+            "migration": Migration(transforms=[_rename_symbol()]),
+        }
+    )
+
+    event = StaticWatcher(manifest)._event(change)  # pyright: ignore[reportPrivateUsage]
+
+    assert event.operation == SdkRef(symbols=("acmepay.Charge.create",))
+    assert event.sdk_symbols == ["acmepay.Charge.create"]
+    assert event.location == "sdk"
+    assert event.pointer == ""
+
+
+def test_rename_symbol_spec_from_manifest() -> None:
+    transform = _rename_symbol()
+
+    assert _spec(transform) == RenameSymbolSpec(
+        from_symbol="acmepay.Charge.create", to_symbol="acmepay.Charges.create"
+    )
+    assert _deterministic(transform)
+
+
+def test_drafted_rename_symbol_with_a_bad_path_is_dropped() -> None:
+    assert _clean_transform(_rename_symbol()) is not None
+    for to in ("acmepay", "acmepay.class.x", "acmepay.x()", "acmepay..x"):
+        body = RenameSymbol.model_construct(from_="acmepay.Charge.create", to=to)
+        assert _clean_transform(RenameSymbolTransform.model_construct(rename_symbol=body)) is None

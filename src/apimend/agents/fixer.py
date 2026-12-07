@@ -246,6 +246,10 @@ class StaticFixer:
 
         else:
             location = plan.location
+            if location == "sdk":
+                # An sdk plan has no operation location; its behavior comes with rename_symbol.
+                reason = f"`{transform.transform}` does not apply to sdk symbols"
+                return [((file, s.line, s.column), "unresolved", reason) for s in sites]
             if location == "payload" or location == "header":
                 # A webhook location is not an operation location; webhooks use codemods only.
                 reason = f"`{transform.transform}` does not apply to webhook location {location}"

@@ -490,3 +490,32 @@ def test_star_skips_the_operation_exists_check(manifest: Manifest, specs: SpecPa
     assert missing_operation_targets(star, frozenset()) == []
     assert missing_to_version_targets(star, frozenset()) == []
     assert removed_targets(star, frozenset()) == set()
+
+
+def _sdk_target_change(manifest: Manifest, kind: str) -> Manifest:
+    from apimend.registry.schema import RenameSymbol, RenameSymbolTransform, SdkTarget
+
+    target = SdkTarget(type="sdk", sdk_symbols={"python": ["acmepay.Charge.create"]})
+    migration = Migration(
+        transforms=[
+            RenameSymbolTransform(
+                rename_symbol=RenameSymbol.model_validate(
+                    {"from": "acmepay.Charge.create", "to": "acmepay.Charges.create"}
+                )
+            )
+        ]
+    )
+    return _with_change(manifest, kind=kind, target=target, migration=migration)
+
+
+def test_sdk_target_only_for_sdk_kinds(manifest: Manifest, specs: SpecPair) -> None:
+    assert _problems(_sdk_target_change(manifest, "sdk-symbol-renamed"), specs) == []
+    assert _problems(_sdk_target_change(manifest, "request-property-removed"), None) == [
+        f"{CHANGE_ID}: an sdk target is only for sdk kinds"
+    ]
+
+
+def test_sdk_kinds_need_an_sdk_target(manifest: Manifest) -> None:
+    assert _problems(_with_change(manifest, kind="sdk-symbol-renamed"), None) == [
+        f"{CHANGE_ID}: sdk kinds need an sdk target"
+    ]

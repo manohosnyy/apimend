@@ -43,6 +43,7 @@ from apimend.models import (
     RenameFieldSpec,
     ReplaceOperationSpec,
     RunState,
+    SdkRef,
     VerificationReport,
     WebhookRef,
 )
@@ -92,7 +93,7 @@ def required_operations(plans: Sequence[MigrationPlan], patch: Patch) -> set[Ope
     required: set[OperationRef] = set()
     for plan in plans:
         operation = plan.operation
-        if isinstance(operation, WebhookRef | AnyOperation):
+        if isinstance(operation, WebhookRef | AnyOperation | SdkRef):
             continue
         if plan.strategy == "codemod" or (
             plan.strategy == "llm_edit" and plan.change_id in applied
@@ -165,7 +166,7 @@ def transform_violations(
         if not isinstance(operation, OperationRef):
             continue
         location = plan.location
-        if location == "payload" or location == "header":
+        if location == "payload" or location == "header" or location == "sdk":
             continue
         for t in plan.transforms:
             if isinstance(t, RenameFieldSpec):

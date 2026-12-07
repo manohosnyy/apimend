@@ -29,6 +29,7 @@ from apimend.models import (
     PayloadShapeChangeSpec,
     RemoveFieldSpec,
     RenameFieldSpec,
+    RenameSymbolSpec,
     ReplaceOperationSpec,
     RunState,
     SiteOutcome,
@@ -249,6 +250,7 @@ def test_transform_spec_round_trips_by_discriminator() -> None:
         ChangeTypeSpec(pointer="/amount", from_type="integer", to_type="string"),
         AddOptionalHeaderSpec(name="X-Key", value_hint="uuid"),
         ChangeAuthHeaderSpec(header="Authorization", from_scheme="token", to_scheme="Bearer"),
+        RenameSymbolSpec(from_symbol="acmepay.Charge.create", to_symbol="acmepay.Charges.create"),
         ErrorContractChangeSpec(status=402, added_codes=["x"]),
         ManualSpec(guidance="Paginate."),
     ]
@@ -307,3 +309,39 @@ def test_any_operation_str_and_hash() -> None:
     assert str(star) == "*"
     assert {star: 1}[AnyOperation()] == 1
     assert star != OperationRef(method="POST", path="/v1/charges")
+
+
+def test_sdk_ref_str_and_hash() -> None:
+    from apimend.models import SdkRef
+
+    ref = SdkRef(symbols=("acmepay.Charge.create", "acmepay.Charge.list"))
+
+    assert str(ref) == "acmepay.Charge.create, acmepay.Charge.list"
+    assert {ref: 1}[SdkRef(symbols=("acmepay.Charge.create", "acmepay.Charge.list"))] == 1
+    assert ref != OperationRef(method="POST", path="/v1/charges")
+    with pytest.raises(ValidationError):
+        SdkRef(symbols=())
+
+
+def test_change_event_round_trips_with_sdk_ref() -> None:
+    from apimend.models import SdkRef
+
+    event = _event().model_copy(
+        update={
+            "operation": SdkRef(symbols=("acmepay.Charge.create",)),
+            "location": "sdk",
+            "pointer": "",
+            "sdk_symbols": ["acmepay.Charge.create"],
+            "transforms": [
+                RenameSymbolSpec(
+                    from_symbol="acmepay.Charge.create", to_symbol="acmepay.Charges.create"
+                )
+            ],
+        }
+    )
+
+    restored = ChangeEvent.model_validate_json(event.model_dump_json())
+
+    assert restored == event
+    assert restored.transforms[0].transform == "rename_symbol"
+    assert "rename_symbol" in DETERMINISTIC_TRANSFORMS

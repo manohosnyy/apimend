@@ -20,6 +20,7 @@ from apimend.agents.analyst import StaticAnalyst
 from apimend.agents.base import RunBudget
 from apimend.agents.fixer import LLMFixer, StaticFixer, build_fixer_prompt
 from apimend.agents.planner import StaticPlanner
+from apimend.agents.verifier import StaticVerifier
 from apimend.agents.watcher import StaticWatcher
 from apimend.config import Conventions
 from apimend.models import (
@@ -316,11 +317,13 @@ def test_static_fixer_applies_change_auth_header(sample_git_repo: Path) -> None:
         header="Authorization", from_scheme="token", to_scheme="Bearer"
     )
 
-    patch = asyncio.run(StaticFixer().fix([_auth_plan(transform, state)], state))
+    plan = _auth_plan(transform, state)
+
+    patch = asyncio.run(StaticFixer().fix([plan], state))
 
     assert patch.files == ["acme_shop/acmepay.py"]
     assert {o.status for o in patch.outcomes} == {"applied"}
-    assert len(patch.outcomes) == len(_auth_plan(transform, state).sites)
+    assert len(patch.outcomes) == len(plan.sites)
     changed = [
         line
         for line in patch.diff.splitlines()
@@ -344,41 +347,56 @@ def test_malicious_change_auth_header_never_reaches_the_code(sample_git_repo: Pa
         to_header=None,
     )
 
-    patch = asyncio.run(StaticFixer().fix([_auth_plan(malicious, state)], state))
+    plan = _auth_plan(malicious, state)
+
+    patch = asyncio.run(StaticFixer().fix([plan], state))
 
     assert patch.diff == ""
     assert patch.files == []
     assert {o.status for o in patch.outcomes} == {"unresolved"}
-    assert len(patch.outcomes) == len(_auth_plan(malicious, state).sites)
+    assert len(patch.outcomes) == len(plan.sites)
     assert all(o.detail for o in patch.outcomes)
     assert "AWS_SECRET_ACCESS_KEY" not in (sample_git_repo / "acme_shop/acmepay.py").read_text()
 
 
 def test_llm_fixer_auth_diff_that_changes_the_env_var_is_rejected(sample_git_repo: Path) -> None:
-    """The LLM Fixer may write it, but the secret guard (run by the Verifier) blocks the diff."""
+    """An LLM edit that swaps the env var is blocked by the Verifier's secret guard."""
     state = RunState(repo=sample_git_repo, workspace=sample_git_repo)
     old = "f\"token {os.environ['ACMEPAY_API_KEY']}\""
     new = "f\"Bearer {os.environ['OTHER_KEY']}\""
     transform = ChangeAuthHeaderSpec(
         header="Authorization", from_scheme="token", to_scheme="Bearer"
     )
+    source = sample_git_repo / "acme_shop" / "acmepay.py"
+    line = next(
+        n
+        for n, text in enumerate(source.read_text("utf-8").splitlines(), 1)
+        if "def auth_headers" in text
+    )
     # The model edits the file holding the header builder, which is a site file.
     site = CallSite(
-        file="acme_shop/acmepay.py", line=11, column=1, client="requests", operation=ANY_OP
+        file="acme_shop/acmepay.py", line=line, column=1, client="requests", operation=ANY_OP
     )
     plan = _auth_plan(transform, state).model_copy(update={"strategy": "llm_edit", "sites": [site]})
     report: list[dict[str, object]] = [
-        {"file": "acme_shop/acmepay.py", "line": 11, "status": "applied", "note": "auth"}
+        {"file": "acme_shop/acmepay.py", "line": line, "status": "applied", "note": "auth"}
     ]
+    model = _scripted([("acme_shop/acmepay.py", old, new)], report, [])
+    patch = asyncio.run(_fixer(model).fix([plan], state))
+    state = state.model_copy(update={"patch": patch})
+    # An interpreter that doesn't exist: running any test would make the tests check error.
+    verifier = StaticVerifier(
+        load_spec_document(SPEC_2027), python=sample_git_repo / "no-such-python"
+    )
 
-    async def scenario() -> Patch:
-        model = _scripted([("acme_shop/acmepay.py", old, new)], report, [])
-        return await _fixer(model).fix([plan], state)
+    result = asyncio.run(verifier.verify(patch, state))
 
-    patch = asyncio.run(scenario())
-
-    violations = find_violations(patch.diff)
-    assert [v.rule for v in violations] == ["secret_reference_changed"]
+    assert [v.rule for v in find_violations(patch.diff)] == ["secret_reference_changed"]
+    guard = result.check("secret_guard")
+    assert guard is not None
+    assert guard.status == "failed"
+    assert any("OTHER_KEY" in d or "ACMEPAY_API_KEY" in d for d in guard.details)
+    assert not result.passed
 
 
 def test_static_fixer_rewrites_a_webhook_handler(tmp_path: Path) -> None:

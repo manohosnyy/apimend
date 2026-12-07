@@ -1,0 +1,1 @@
+"""AcmePay webhook receiver."""

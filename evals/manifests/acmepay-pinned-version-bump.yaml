@@ -1,0 +1,34 @@
+# Eval manifest (version-bump): one change of the AcmePay 2027-03-01 release.
+manifest: 0.3.0
+provider:
+  id: acmepay
+  name: AcmePay
+  spec: https://api.acmepay.example/openapi.json
+  versioning:
+    scheme: header
+    header: Acme-Version
+release:
+  id: acmepay-pinned-version-bump
+  from_version: "2026-11-01"
+  to_version: "2027-03-01"
+  published: 2027-02-01
+  provenance: community
+  sources: [https://docs.acmepay.example/changelog#2027-03-01]
+changes:
+  - id: acmepay/2027-03-01/pinned-version-bump
+    kind: api-version-released
+    category: breaking
+    severity: error
+    target:
+      type: operation
+      operation: POST /v1/charges
+      operation_id: CreateCharge
+      location: request.header
+      pointer: Acme-Version
+    fixability: auto
+    summary: "API version 2026-11-01 is retired; send `Acme-Version: 2027-03-01`."
+    migration:
+      transforms:
+        - bump_version: { header: Acme-Version, from: "2026-11-01", to: "2027-03-01" }
+    verification: { contract: true }
+    evidence: [https://docs.acmepay.example/changelog#2027-03-01]

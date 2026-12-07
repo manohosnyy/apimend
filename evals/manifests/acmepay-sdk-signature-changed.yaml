@@ -1,0 +1,35 @@
+# Eval manifest (sdk-signature-changed): one change of the AcmePay 2027-03-01 release.
+manifest: 0.3.0
+provider:
+  id: acmepay
+  name: AcmePay
+  spec: https://api.acmepay.example/openapi.json
+  versioning:
+    scheme: header
+    header: Acme-Version
+release:
+  id: acmepay-sdk-signature-changed
+  from_version: "2026-11-01"
+  to_version: "2027-03-01"
+  published: 2027-02-01
+  provenance: community
+  sources: [https://docs.acmepay.example/changelog#2027-03-01]
+changes:
+  - id: acmepay/2027-03-01/sdk-signature-changed
+    kind: sdk-signature-changed
+    category: breaking
+    severity: error
+    target:
+      type: sdk
+      sdk_symbols:
+        python: [acmepay.Charges.create]
+    fixability: assisted
+    summary: "`acmepay.Charges.create` takes `payment_method=` instead of `source=` in the Python SDK 3.0."
+    migration:
+      transforms:
+        - manual:
+            guidance: >
+              Replace the `source=` argument with `payment_method=`. The value is the same
+              PaymentMethod id (`pm_*`); do not change where it comes from.
+    verification: { contract: false }
+    evidence: [https://docs.acmepay.example/changelog#2027-03-01]

@@ -3,6 +3,7 @@
 *A machine-readable description of one API release's changes, written so an agent can find affected consumer code and fix it. Consumed by the Watcher and Planner; stored in `registry/providers/<provider>/`.*
 
 **Changelog**
+- v0.4 (S9 PR 2): §6 `change_auth_header` operational rules (credential untouched, shared helper or client guard, the letters-only scheme check limit); §9 `"*"` targets (auth kinds, `request.header` only, existence check skipped).
 - v0.4 (S9): §9 field-level checks for `change_default`, `change_enum`, `change_type`, `remove_field`, `move_field` and `add_optional_header`.
 - v0.4 (S7): §9 webhook targets are checked against a `webhooks` object rather than the OpenAPI version, and a `payload_shape_change`'s `from` / `to` are checked as payload fields of the event.
 - v0.4: `release.from_spec` / `to_spec` spec pins (§2, §5, §9); `adoption` implemented in the schema and its §9 checks; field-level target checks and the to_version rule made precise in §9; kinds governance names `registry/oasdiff-checks.yaml` (§10). Manifest version `0.3.1` (new fields are optional; `0.3.0` files stay valid).
@@ -263,6 +264,11 @@ changes:
 - `move_field`'s `from` and `to` are `{location, pointer}` objects with a `request.*` location (`request.body`, `request.query`, `request.header`, `request.path`).
 - `error_contract_change` targets a `response.*` location; request-side transforms need a `request.*` location.
 - `change_auth_header` changes only the scheme/header name around a credential reference; the credential expression itself (env var, secret manager call) is moved unchanged (§11).
+- `change_auth_header` (S9 PR 2) in practice:
+  - The codemod edits only header sources traced from the provider's own call sites (`headers=`, a local dict, a same-module or one-hop imported helper, a `requests.Session` / `httpx.Client` header store). It rewrites the scheme prefix or the key, never the credential expression.
+  - A helper or client that something else also uses (a reference outside the traced sites, or a client that also serves a non-provider HTTP call) is not edited: the site is `unresolved`. A call-level header overrides the client's.
+  - `from_scheme` / `to_scheme` are RFC 7235 tokens (`^[A-Za-z][A-Za-z0-9._~+-]*$`, at most 40 characters); `header` / `to_header` match `^[A-Za-z0-9-]+$` (at most 100). The schema and the codemod both check them.
+  - Known limit: the Verifier checks that no request still sends the old scheme, but the recorder keeps only a letters-only scheme word. A scheme with digits or dots is recorded fully redacted, so a stale one can't be detected.
 
 ## 7. Trust tiers (`release.provenance`)
 
@@ -300,7 +306,7 @@ Config (see design doc §8): `adoption: off | digest | pr`.
   - `kind` exists in the pinned oasdiff check list or in `kinds.yaml`;
   - `sunset_at ≥ deprecated_at`;
   - pinned specs (`release.from_spec` / `to_spec`) match their `sha256`; a manifest without pins is checked against local spec files (`apimend registry check --spec-dir`);
-  - every `operation` target exists in the `from_version` spec (`"*"` allowed only for auth kinds); `replace_operation` targets exist in `to_version` (a change's own target may be gone from `to_version`: removals are changes too);
+  - every `operation` target exists in the `from_version` spec (`"*"` is allowed only for auth kinds, with `location: request.header`; the existence check is skipped for it, and the Analyst maps it to every resolved provider call); `replace_operation` targets exist in `to_version` (a change's own target may be gone from `to_version`: removals are changes too);
   - field level: a `rename_field`'s `from` is a request field of the target operation in the `from_version` spec and its `to` one in `to_version`; an `add_required_field`'s `pointer` is a request field in `to_version` (parameters by location; body properties through local `$ref`s and `allOf`/`anyOf`/`oneOf`). `rename_field` and `add_required_field` never apply to `response.*` targets;
   - field level (S9): a `change_default`'s, `change_enum`'s and `change_type`'s `pointer` is a request field in both `from_version` and `to_version`; a `remove_field`'s `pointer` is one in `from_version`; a `move_field`'s `from` is a request field at its own location in `from_version` and its `to` one at its own location in `to_version`; an `add_optional_header`'s `name` is a request header in `to_version` (header names compared case-insensitively). A `response.*` target skips these field checks;
   - every `webhook` target exists under the spec's `webhooks` object, or has `evidence` (and `fixability` at most `assisted`) if the spec has none (decided by the object, not the OpenAPI version string); a `payload_shape_change`'s `pointer` + `from` is a field of the event's payload in `from_version` and `pointer` + `to` one in `to_version`;

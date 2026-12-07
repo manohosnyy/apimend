@@ -1,0 +1,33 @@
+# Eval manifest (refunds-scope): one change of the AcmePay 2027-03-01 "ledger" release.
+manifest: 0.3.0
+provider:
+  id: acmepay
+  name: AcmePay
+  spec: https://api.acmepay.example/openapi.json
+  versioning:
+    scheme: header
+    header: Acme-Version
+release:
+  id: acmepay-ledger-refunds-scope
+  from_version: "2026-11-01"
+  to_version: "2027-03-01"
+  published: 2027-02-01
+  provenance: community
+  sources: [https://docs.acmepay.example/changelog#2027-03-01]
+changes:
+  - id: acmepay/2027-03-01/ledger-refunds-scope
+    kind: auth-scope-required
+    category: breaking
+    severity: error
+    target:
+      type: operation
+      operation: POST /v1/refunds
+      operation_id: CreateRefund
+      location: request.header
+      pointer: Authorization
+    fixability: report_only
+    summary: "Restricted keys need the new `refunds:write` scope to create refunds."
+    migration:
+      transforms:
+        - manual: { guidance: "An account admin must add `refunds:write` to the restricted key used by this service." }
+    evidence: [https://docs.acmepay.example/changelog#2027-03-01]

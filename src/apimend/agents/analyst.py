@@ -36,6 +36,7 @@ from apimend.models import (
     ImpactReport,
     OperationRef,
     RunState,
+    SdkRef,
     WebhookRef,
 )
 from apimend.tools.code_search import (
@@ -63,6 +64,8 @@ class StaticAnalyst:
     async def analyze(self, event: ChangeEvent, state: RunState) -> ImpactReport:
         if isinstance(event.operation, WebhookRef):
             return await self._analyze_webhook(event, event.operation, state.source_dir)
+        if isinstance(event.operation, SdkRef):
+            return await self._analyze_sdk(event, state.source_dir)
         resolved = await self._resolved_calls(state.source_dir)
         # "*" (auth kinds): every resolved provider call is affected, each keeping its own
         # operation. SDK calls resolve to no operation, so they keep "*" (see below).
@@ -93,6 +96,23 @@ class StaticAnalyst:
             )
             for c in await self._sdk_calls(state.source_dir, event.sdk_symbols)
         )
+        sites.sort(key=lambda s: (s.file, s.line, s.column))
+        return ImpactReport(change_id=event.change_id, call_sites=sites)
+
+    async def _analyze_sdk(self, event: ChangeEvent, root: Path) -> ImpactReport:
+        """An SDK change reaches exactly the calls of its symbols: no HTTP site is one."""
+        sites = [
+            CallSite(
+                file=c.file,
+                line=c.line,
+                column=c.column,
+                client=c.symbol,
+                operation=event.operation,
+                confidence=1.0,
+                found_by="static",
+            )
+            for c in await self._sdk_calls(root, event.sdk_symbols)
+        ]
         sites.sort(key=lambda s: (s.file, s.line, s.column))
         return ImpactReport(change_id=event.change_id, call_sites=sites)
 
@@ -305,6 +325,8 @@ class LLMAnalyst:
         static = await self._static.analyze(event, state)
         if isinstance(event.operation, WebhookRef):
             return static  # decision 8: webhook handlers never reach a model
+        if isinstance(event.operation, SdkRef):
+            return static  # an SDK symbol is found exactly: there are no leads for a model
         root = state.source_dir
         files = self._files.setdefault(root, RepoFiles(root))
         unresolved = await self._static.unresolved_calls(root)

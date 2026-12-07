@@ -40,6 +40,7 @@ from apimend.models import (
     RepairFeedback,
     ReplaceOperationSpec,
     RunState,
+    SdkRef,
     TransformSpec,
 )
 from apimend.registry.loader import load_manifest
@@ -861,3 +862,15 @@ def test_llm_fixer_passes_learned_rules_from_state(refunds_repo: Path) -> None:
     asyncio.run(fixer.fix([_llm_plan()], state))
 
     assert "- Keep reason strings short (PR #9)" in prompts[0]
+
+
+def test_fixer_prompt_for_an_sdk_plan_has_no_contract_block() -> None:
+    plan = _llm_plan().model_copy(
+        update={"operation": SdkRef(symbols=("acmepay.Charge.create",)), "location": "sdk"}
+    )
+
+    prompt = build_fixer_prompt(None, plan, [REFUND_SITE], "", Conventions(), None, None)
+
+    assert "Operation: acmepay.Charge.create" in prompt
+    assert "New API contract" not in prompt
+    assert "no API contract excerpt" in prompt

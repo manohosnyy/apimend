@@ -16,6 +16,7 @@ from apimend.models import (
     RenameFieldSpec,
     ReplaceOperationSpec,
     RunState,
+    SdkRef,
 )
 from apimend.registry.loader import load_manifest
 from apimend.tools.openapi_spec import load_spec
@@ -254,3 +255,25 @@ def test_star_change_keeps_any_operation_on_sdk_sites(tmp_path: Path) -> None:
     assert by_line[3].client == "acmepay.Charge.create"
     assert by_line[3].operation == AnyOperation()
     assert by_line[4].operation == OperationRef(method="GET", path="/v1/charges")
+
+
+def test_sdk_change_sites_are_the_sdk_calls_only() -> None:
+    repo = ROOT / "examples/sample-repo-wrapped"
+    state = RunState(repo=repo)
+    [event, _webhook] = asyncio.run(StaticWatcher(load_manifest(MANIFEST)).watch(state))
+    sdk = event.model_copy(
+        update={
+            "operation": SdkRef(symbols=("acmepay.Charge.create",)),
+            "sdk_symbols": ["acmepay.Charge.create"],
+            "location": "sdk",
+            "pointer": "",
+        }
+    )
+
+    report = asyncio.run(StaticAnalyst(load_spec(OLD_SPEC)).analyze(sdk, state))
+
+    assert [(s.file, s.client, s.url) for s in report.call_sites] == [
+        ("acme_ops/sdk_billing.py", "acmepay.Charge.create", None),
+        ("acme_ops/sdk_billing.py", "acmepay.Charge.create", None),
+    ]
+    assert all(s.operation == sdk.operation for s in report.call_sites)

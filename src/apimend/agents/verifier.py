@@ -166,7 +166,7 @@ def transform_violations(
         if not isinstance(operation, OperationRef):
             continue
         location = plan.location
-        if location == "payload" or location == "header" or location == "sdk":
+        if location == "payload" or location == "header":
             continue
         for t in plan.transforms:
             if isinstance(t, RenameFieldSpec):

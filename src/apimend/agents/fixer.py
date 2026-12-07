@@ -47,6 +47,7 @@ from apimend.models import (
     RepairFeedback,
     ReplaceOperationSpec,
     RunState,
+    SdkRef,
     SiteOutcome,
     SiteStatus,
     WebhookRef,
@@ -464,6 +465,15 @@ def _cut_diff(diff: str) -> str:
     return diff if len(diff) <= MAX_DIFF_CHARS else diff[:MAX_DIFF_CHARS] + "\n... (cut)"
 
 
+def _contract_lines(plan: MigrationPlan, excerpt: str) -> list[str]:
+    if isinstance(plan.operation, SdkRef):  # an SDK change has no HTTP contract to show
+        return ["The change is to the SDK symbols above; there is no API contract excerpt."]
+    return [
+        "New API contract for this operation (parameters and request body, JSON):",
+        excerpt or "not available",
+    ]
+
+
 def build_fixer_prompt(
     event: ChangeEvent | None,
     plan: MigrationPlan,
@@ -489,8 +499,7 @@ def build_fixer_prompt(
         "Sites to fix (file:line client), lines as they were before any edit:",
         "\n".join(f"- {s.file}:{s.line} ({s.client})" for s in sites),
         "",
-        "New API contract for this operation (parameters and request body, JSON):",
-        excerpt or "not available",
+        *_contract_lines(plan, excerpt),
     ]
     if feedback is not None:
         lines += _feedback_block(feedback)

@@ -32,6 +32,7 @@ from apimend.models import (
     RenameFieldSpec,
     ReplaceOperationSpec,
     RunState,
+    SdkRef,
     SiteOutcome,
     TransformSpec,
     VerificationReport,
@@ -788,3 +789,26 @@ def test_transform_violations_still_skips_any_operation_for_other_transforms() -
         )
         == []
     )
+
+
+def test_verifier_needs_no_recordings_for_an_sdk_plan() -> None:
+    plan = MigrationPlan.model_validate(
+        {
+            "change_id": "c/1/sdk",
+            "strategy": "codemod",
+            "operation": SdkRef(symbols=("acmepay.Charge.create",)).model_dump(),
+            "location": "sdk",
+            "transforms": [
+                {
+                    "transform": "rename_symbol",
+                    "from_symbol": "acmepay.Charge.create",
+                    "to_symbol": "acmepay.Charge.make",
+                }
+            ],
+            "reason": "t",
+        }
+    )
+    patch = Patch(diff="d", files=["a.py"], outcomes=[_applied("c/1/sdk")])
+
+    assert required_operations([plan], patch) == set()
+    assert transform_violations([], [plan], to_spec=_new_spec(), from_spec=None) == []

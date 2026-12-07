@@ -135,3 +135,14 @@ def is_report_only(event: ChangeEvent) -> bool:
         return True
     kind = load_kinds().registry_kind(event.kind)
     return kind is not None and kind.max_fixability == "report_only"
+
+
+def needs_admin(event: ChangeEvent) -> bool:
+    """Whether `event` needs an admin outside the repo (manifest spec §11): a
+    `report_only` change of a registry kind in group `auth`, such as a new credential
+    scope. Other `report_only` changes (a rate limit, a manifest's "no code changes
+    needed") need no admin."""
+    if not is_report_only(event):
+        return False
+    kind = load_kinds().registry_kind(event.kind)
+    return kind is not None and kind.group == "auth"

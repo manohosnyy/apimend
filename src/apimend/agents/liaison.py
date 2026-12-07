@@ -39,7 +39,7 @@ from apimend.models import (
     VerificationReport,
 )
 from apimend.models.memory import MAX_RULES
-from apimend.registry.kinds import is_report_only
+from apimend.registry.kinds import needs_admin
 from apimend.tools.github import render_digest_meta, render_meta
 from apimend.tools.memory_text import REASON_LIMIT, RULE_LIMIT, WORD_JOINER, clean_text
 
@@ -300,7 +300,7 @@ def _change_section(state: RunState, event: ChangeEvent, decision: Decision) -> 
     lines = [f"### `{event.change_id}`", "", _text(event.summary.strip()), "", meta, ""]
     lines += [f"**Routing:** {_cell('; '.join(decision.reasons))}", ""]
     lines += [f"**Edited by:** {edited_by(list(outcomes.values()))}", ""]
-    if is_report_only(event):
+    if needs_admin(event):
         lines += ["**Admin action needed:** no code change in this repo fixes this.", ""]
     if event.guidance:
         lines += [f"> {_cell(event.guidance.strip())}", ""]
@@ -465,7 +465,7 @@ class StaticLiaison:
             action = "draft_pr" if draft else "pr"
         else:
             title = f"{provider} API {new}: action needed"
-            if all(is_report_only(events[i]) for i in ids):
+            if all(needs_admin(events[i]) for i in ids):
                 verb = "needs" if n == 1 else "need"
                 intro = (
                     f"{n} {noun} in {provider} API {new} {verb} action outside this repo's code."

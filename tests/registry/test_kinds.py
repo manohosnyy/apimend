@@ -6,8 +6,9 @@ import pytest
 import yaml
 
 from apimend.errors import ManifestError
+from apimend.models import ChangeEvent, Fixability, OperationRef
 from apimend.registry import kinds as kinds_module
-from apimend.registry.kinds import collisions, load_kinds
+from apimend.registry.kinds import collisions, load_kinds, needs_admin
 from apimend.registry.loader import load_manifest
 
 PROVIDERS = Path(__file__).resolve().parents[2] / "src/apimend/registry/providers"
@@ -119,3 +120,37 @@ def test_deprecated_kind_needs_replaced_by(tmp_path: Path) -> None:
     checks_path = _write(tmp_path / "checks.yaml", _CHECKS)
     with pytest.raises(ManifestError, match="replaced_by"):
         kinds_module._load(kinds_path, checks_path)  # pyright: ignore[reportPrivateUsage]
+
+
+@pytest.mark.parametrize(
+    ("kind", "fixability", "admin"),
+    [
+        ("auth-scope-required", "auto", True),  # the kind's ceiling is report_only
+        ("credential-format-changed", "report_only", True),
+        ("credential-format-changed", "assisted", False),
+        ("auth-header-format-changed", "auto", False),
+        ("rate-limit-changed", "auto", False),  # report_only, but not an auth kind
+        ("request-property-removed", "report_only", False),  # an oasdiff id
+    ],
+)
+def test_needs_admin_is_report_only_auth_kinds(
+    kind: str, fixability: Fixability, admin: bool
+) -> None:
+    event = ChangeEvent(
+        change_id="acmepay/2026-11-01/x",
+        provider="acmepay",
+        release="acmepay-2026-11-01",
+        from_version="2026-05-01",
+        to_version="2026-11-01",
+        kind=kind,
+        category="breaking",
+        severity="error",
+        operation=OperationRef(method="POST", path="/v1/charges"),
+        location="request.body",
+        pointer="/x",
+        fixability=fixability,
+        provenance="community",
+        summary="x",
+    )
+
+    assert needs_admin(event) is admin

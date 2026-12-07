@@ -567,3 +567,16 @@ def test_pr_body_notes_an_auth_header_change() -> None:
     )
     (pr2,) = _compose(renamed)
     assert "scheme and is sent as `X-Auth`" in pr2.body
+
+
+def test_report_only_kind_gets_the_admin_block_whatever_the_manifest_says() -> None:
+    state = _state({A: "issue"})
+    event = state.events[0].model_copy(update={"kind": "auth-scope-required", "fixability": "auto"})
+    state = state.model_copy(update={"events": [event], "patch": None})
+
+    (issue,) = _compose(state)
+
+    assert "**Admin action needed:**" in issue.body
+    assert issue.body.startswith(
+        "1 change in acmepay API 2026-11-01 needs action outside this repo's code."
+    )

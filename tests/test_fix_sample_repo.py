@@ -414,4 +414,4 @@ def test_fix_migrates_the_auth_scheme_and_reports_the_scope(
     assert issue.change_ids == ["acmepay/2026-11-01/refunds-scope"]
     assert "**Admin action needed:**" in issue.body
     assert "refunds:write" in issue.body
-    assert issue.body.startswith("1 change in acmepay API 2026-11-01 need action outside")
+    assert issue.body.startswith("1 change in acmepay API 2026-11-01 needs action outside")

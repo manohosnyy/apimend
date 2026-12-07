@@ -36,7 +36,7 @@ from apimend.models import (
     RunState,
     WebhookRef,
 )
-from apimend.registry.kinds import load_kinds
+from apimend.registry.kinds import is_report_only
 from apimend.tools.repo_files import RepoFiles
 
 _log = get_logger("apimend.agents.planner")
@@ -51,9 +51,7 @@ def route(event: ChangeEvent, *, llm: bool) -> tuple[FixStrategy, str]:
     """The strategy for `event` and why; `llm` says whether a fixer model is configured."""
     if event.fixability == "report_only":
         return "report_only", "report_only: no code fix exists"
-    registry_kind = load_kinds().registry_kind(event.kind)
-    if registry_kind is not None and registry_kind.max_fixability == "report_only":
-        # Manifest spec §11: the kind's ceiling beats the manifest's `fixability`.
+    if is_report_only(event):
         return "report_only", f"kind `{event.kind}`: no code fix exists"
     names = {t.transform for t in event.transforms}
     # Only a webhook is routed as one; `"*"` (auth kinds) follows the operation branch.

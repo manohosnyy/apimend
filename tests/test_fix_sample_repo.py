@@ -509,16 +509,29 @@ def test_s9_demo_one_release_three_outcomes(
     result = _fix(sample_git_repo, sample_python, report, manifest=S9_MANIFEST, to_spec=to_spec)
 
     assert result.exit_code == 0, result.stderr + result.stdout
-    diff = _git(sample_git_repo, "diff", "main", BRANCH)
     changed = _git(sample_git_repo, "diff", "--name-only", "main", BRANCH).split()
-    assert "acme_shop/acmepay.py" in changed
-    assert "tests/test_billing.py" in changed
-    assert "acme_shop/billing.py" in changed
-    added, removed = _changed_lines(diff)
-    assert any("token {os.environ" in ln for ln in removed)
-    assert any("Bearer {os.environ" in ln for ln in added)
-    assert any('"limit": 10' in ln for ln in added)
-    assert any('== "Bearer test-key' in ln for ln in added)
+    assert changed == ["acme_shop/acmepay.py", "acme_shop/billing.py", "tests/test_billing.py"]
+    key = "{os.environ['ACMEPAY_API_KEY']}"
+    expected = {
+        "acme_shop/acmepay.py": (
+            [f'-        "Authorization": f"token {key}",'],
+            [f'+        "Authorization": f"Bearer {key}",'],
+        ),
+        "acme_shop/billing.py": (
+            ['-    params = {"customer": customer} if customer else {}'],
+            ['+    params = {"customer": customer, "limit": 10} if customer else {"limit": 10}'],
+        ),
+        "tests/test_billing.py": (
+            ['-    assert sent.headers["Authorization"] == "token test-key-not-a-secret"'],
+            ['+    assert sent.headers["Authorization"] == "Bearer test-key-not-a-secret"'],
+        ),
+    }
+    for path, (want_removed, want_added) in expected.items():
+        added, removed = _changed_lines(_git(sample_git_repo, "diff", "main", BRANCH, "--", path))
+        assert (path, removed, added) == (path, want_removed, want_added)
+    # The pin sits inside list_charges, the GET /v1/charges call.
+    billing_hunk = _git(sample_git_repo, "diff", "main", BRANCH, "--", "acme_shop/billing.py")
+    assert "def list_charges(" in billing_hunk
     text = report.read_text(encoding="utf-8")
     assert "| tests | passed" in text
     assert "| contract | passed |" in text
@@ -539,8 +552,9 @@ def test_s9_demo_one_release_three_outcomes(
     deliveries = asyncio.run(StaticLiaison().compose(routed))
     by_kind = {d.kind: d for d in deliveries}
     assert len(by_kind) == len(deliveries) == 2
-    assert {d.change_id: d.action for d in routed.decisions}[AUTH] == "pr"
+    assert all(d.action == "pr" for d in routed.decisions if d.change_id != SCOPE)
     pull = by_kind["pull_request"]
+    assert pull.draft is False
     assert sorted(pull.change_ids) == sorted([AUTH, DEFAULT_LIMIT])
     assert "**Auth header:** `Authorization` now uses the `Bearer` scheme" in pull.body
     assert "Test expectations updated in: `tests/test_billing.py`" in pull.body

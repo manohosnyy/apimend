@@ -38,7 +38,7 @@ _PUNCTUATION = frozenset({"(", ")", ",", "comment"})
 # Scanned repos may be untrusted (PR contents in CI): never read a file larger than this.
 MAX_SOURCE_BYTES = 2 * 1024 * 1024
 _MAX_LITERAL_CHARS = 256  # an HTTP method name is never longer
-_MAX_DOTTED_PARTS = 32  # no SDK symbol is deeper
+MAX_DOTTED_PARTS = 32  # no SDK symbol is deeper
 
 
 class HttpCall(BaseModel):
@@ -145,7 +145,7 @@ def find_sdk_calls_in_source(source: str, file: str, symbols: Sequence[str]) -> 
     if not any(package in source for package in packages):
         return []
     root = SgRoot(source, "python").root()
-    aliases = _import_aliases(root)
+    aliases = _aliases(root)
     if not aliases:
         return []
     calls: list[SdkCall] = []
@@ -164,8 +164,15 @@ def find_sdk_calls_in_source(source: str, file: str, symbols: Sequence[str]) -> 
     return calls
 
 
-def _import_aliases(root: SgNode) -> dict[str, str]:
-    """Local name -> the dotted path it stands for, from absolute imports."""
+def import_aliases(source: str) -> dict[str, str]:
+    """Local name -> the dotted path it stands for, from the module's absolute imports,
+    exactly as `find_sdk_calls_in_source` resolves a callee's first name (the
+    `rename_symbol` codemod resolves its sites with it, so the two always agree)."""
+    return _aliases(SgRoot(source, "python").root())
+
+
+def _aliases(root: SgNode) -> dict[str, str]:
+    """`import_aliases` of a parsed module."""
     aliases: dict[str, str] = {}
     for stmt in root.find_all(kind="import_statement"):
         for name, local in _imported_names(stmt, skip=None):
@@ -185,12 +192,12 @@ def _import_aliases(root: SgNode) -> dict[str, str]:
 
 def _dotted(node: SgNode) -> list[str] | None:
     """`a.b.c` -> ["a", "b", "c"]; None for anything but names and attributes, or for a
-    chain longer than `_MAX_DOTTED_PARTS` (hostile sources; walked without recursion)."""
+    chain longer than `MAX_DOTTED_PARTS` (hostile sources; walked without recursion)."""
     parts: list[str] = []
     current: SgNode | None = node
     while current is not None and current.kind() == "attribute":
         attr = current.field("attribute")
-        if attr is None or len(parts) >= _MAX_DOTTED_PARTS:
+        if attr is None or len(parts) >= MAX_DOTTED_PARTS:
             return None
         parts.append(attr.text())
         current = current.field("object")

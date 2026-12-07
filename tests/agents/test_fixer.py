@@ -25,6 +25,7 @@ from apimend.config import Conventions
 from apimend.models import (
     AddRequiredFieldSpec,
     CallSite,
+    ChangeAuthHeaderSpec,
     ChangeDefaultSpec,
     ChangeEnumSpec,
     ChangeTypeSpec,
@@ -41,8 +42,10 @@ from apimend.models import (
     TransformSpec,
 )
 from apimend.registry.loader import load_manifest
+from apimend.tools.code_search import find_http_calls
 from apimend.tools.openapi_spec import load_spec, load_spec_document
 from apimend.tools.sandbox import run_git
+from apimend.tools.secret_guard import find_violations
 
 ROOT = Path(__file__).resolve().parents[2]
 MANIFEST = ROOT / "src/apimend/registry/providers/acmepay/acmepay-2026-11-01.yaml"
@@ -285,6 +288,97 @@ def test_static_fixer_bumps_the_version_header(sample_git_repo: Path) -> None:
     assert {o.status for o in patch.outcomes} == {"applied"}
     assert all("acme_shop/acmepay.py:7" in o.detail for o in patch.outcomes)
     assert '+ACME_VERSION = "2026-11-01"' in patch.diff
+
+
+ANY_OP = OperationRef(method="POST", path="/v1/charges")
+
+
+def _auth_plan(transform: ChangeAuthHeaderSpec, state: RunState) -> MigrationPlan:
+    """A plan over every HTTP call of the sample repo, as an `operation: "*"` target gives."""
+    sites = [
+        CallSite(file=c.file, line=c.line, column=c.column, client=c.client, operation=ANY_OP)
+        for c in find_http_calls(state.source_dir)
+    ]
+    return MigrationPlan(
+        change_id="acmepay/2027-03-01/auth-bearer",
+        strategy="codemod",
+        operation=ANY_OP,
+        location="request.body",
+        transforms=[transform],
+        sites=sites,
+        reason="test",
+    )
+
+
+def test_static_fixer_applies_change_auth_header(sample_git_repo: Path) -> None:
+    state = RunState(repo=sample_git_repo, workspace=sample_git_repo)
+    transform = ChangeAuthHeaderSpec(
+        header="Authorization", from_scheme="token", to_scheme="Bearer"
+    )
+
+    patch = asyncio.run(StaticFixer().fix([_auth_plan(transform, state)], state))
+
+    assert patch.files == ["acme_shop/acmepay.py"]
+    assert {o.status for o in patch.outcomes} == {"applied"}
+    assert len(patch.outcomes) == len(_auth_plan(transform, state).sites)
+    changed = [
+        line
+        for line in patch.diff.splitlines()
+        if line[:1] in "+-" and line[:3] not in ("+++", "---")
+    ]
+    assert changed == [
+        '-        "Authorization": f"token {os.environ[\'ACMEPAY_API_KEY\']}",',
+        '+        "Authorization": f"Bearer {os.environ[\'ACMEPAY_API_KEY\']}",',
+    ]
+    assert find_violations(patch.diff) == []
+
+
+def test_malicious_change_auth_header_never_reaches_the_code(sample_git_repo: Path) -> None:
+    """S9 'Done when': a manifest that smuggles another secret into the scheme edits nothing."""
+    state = RunState(repo=sample_git_repo, workspace=sample_git_repo)
+    malicious = ChangeAuthHeaderSpec.model_construct(
+        transform="change_auth_header",
+        header="Authorization",
+        from_scheme="token",
+        to_scheme="Bearer {os.environ['AWS_SECRET_ACCESS_KEY']}",
+        to_header=None,
+    )
+
+    patch = asyncio.run(StaticFixer().fix([_auth_plan(malicious, state)], state))
+
+    assert patch.diff == ""
+    assert patch.files == []
+    assert {o.status for o in patch.outcomes} == {"unresolved"}
+    assert len(patch.outcomes) == len(_auth_plan(malicious, state).sites)
+    assert all(o.detail for o in patch.outcomes)
+    assert "AWS_SECRET_ACCESS_KEY" not in (sample_git_repo / "acme_shop/acmepay.py").read_text()
+
+
+def test_llm_fixer_auth_diff_that_changes_the_env_var_is_rejected(sample_git_repo: Path) -> None:
+    """The LLM Fixer may write it, but the secret guard (run by the Verifier) blocks the diff."""
+    state = RunState(repo=sample_git_repo, workspace=sample_git_repo)
+    old = "f\"token {os.environ['ACMEPAY_API_KEY']}\""
+    new = "f\"Bearer {os.environ['OTHER_KEY']}\""
+    transform = ChangeAuthHeaderSpec(
+        header="Authorization", from_scheme="token", to_scheme="Bearer"
+    )
+    # The model edits the file holding the header builder, which is a site file.
+    site = CallSite(
+        file="acme_shop/acmepay.py", line=11, column=1, client="requests", operation=ANY_OP
+    )
+    plan = _auth_plan(transform, state).model_copy(update={"strategy": "llm_edit", "sites": [site]})
+    report: list[dict[str, object]] = [
+        {"file": "acme_shop/acmepay.py", "line": 11, "status": "applied", "note": "auth"}
+    ]
+
+    async def scenario() -> Patch:
+        model = _scripted([("acme_shop/acmepay.py", old, new)], report, [])
+        return await _fixer(model).fix([plan], state)
+
+    patch = asyncio.run(scenario())
+
+    violations = find_violations(patch.diff)
+    assert [v.rule for v in violations] == ["secret_reference_changed"]
 
 
 def test_static_fixer_rewrites_a_webhook_handler(tmp_path: Path) -> None:

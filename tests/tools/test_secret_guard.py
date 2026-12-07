@@ -598,3 +598,19 @@ def test_worktree_guard_compares_changed_python_files_with_head(tmp_path: Path) 
         "app.py:secret_reference_changed",
         "bad.py:uninspectable_change",
     ]
+
+
+def test_secret_guard_blocks_an_auth_header_diff_that_swaps_the_secret() -> None:
+    swapped = _diff(
+        "acme_shop/acmepay.py",
+        ['        "Authorization": f"token {os.environ[\'ACMEPAY_API_KEY\']}",'],
+        ['        "Authorization": f"Bearer {os.environ[\'OTHER_KEY\']}",'],
+    )
+    literal = _diff(
+        "acme_shop/acmepay.py",
+        ['        "Authorization": f"token {os.environ[\'ACMEPAY_API_KEY\']}",'],
+        ['        "Authorization": "Bearer sk_live_abcdefghijklmnop",'],
+    )
+
+    assert "secret_reference_changed" in {v.rule for v in find_violations(swapped)}
+    assert "literal_credential" in {v.rule for v in find_violations(literal)}

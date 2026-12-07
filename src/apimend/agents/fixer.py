@@ -31,6 +31,7 @@ from apimend.log import get_logger
 from apimend.models import (
     BumpVersionSpec,
     CallSite,
+    ChangeAuthHeaderSpec,
     ChangeDefaultSpec,
     ChangeEnumSpec,
     ChangeEvent,
@@ -50,6 +51,7 @@ from apimend.models import (
     WebhookRef,
 )
 from apimend.tools import sandbox
+from apimend.tools.auth_transforms import apply_change_auth_header
 from apimend.tools.code_search import HTTP_CLIENTS
 from apimend.tools.openapi_spec import operation_excerpt
 from apimend.tools.operation_transforms import apply_bump_version, apply_replace_operation
@@ -134,6 +136,9 @@ class StaticFixer:
                 status, detail = self._bump(state, transform, transform.header)
                 for site in http_sites:
                     record((site.file, site.line, site.column), status, detail)
+            elif isinstance(transform, ChangeAuthHeaderSpec):
+                for key, status, detail in self._auth_header(state, http_sites, transform):
+                    record(key, status, detail)
             else:
                 for site in http_sites:
                     record(
@@ -292,6 +297,26 @@ class StaticFixer:
         except ToolError as exc:
             return [((file, s.line, s.column), "unresolved", str(exc)) for s in sites]
         return [((file, e.line, e.column), e.status, e.detail) for e in edits]
+
+    @staticmethod
+    def _auth_header(
+        state: RunState, sites: list[CallSite], transform: ChangeAuthHeaderSpec
+    ) -> list[tuple[Key, SiteStatus, str]]:
+        """One codemod call over every HTTP site of the plan; each site keeps its own edit."""
+        if not sites:
+            return []
+        try:
+            edits = apply_change_auth_header(
+                state.source_dir,
+                sites=[(s.file, s.line, s.column) for s in sites],
+                header=transform.header,
+                from_scheme=transform.from_scheme,
+                to_scheme=transform.to_scheme,
+                to_header=transform.to_header,
+            )
+        except ToolError as exc:
+            return [((s.file, s.line, s.column), "unresolved", str(exc)) for s in sites]
+        return [((file, e.line, e.column), e.status, e.detail) for file, e in edits]
 
     @staticmethod
     def _bump(state: RunState, transform: BumpVersionSpec, header: str) -> tuple[SiteStatus, str]:

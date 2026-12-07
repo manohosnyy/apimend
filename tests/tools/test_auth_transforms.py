@@ -675,3 +675,211 @@ def test_rewrites_the_charge_ledger_eval_repo(tmp_path: Path) -> None:
     assert after == before.replace(
         "f\"token {os.environ['ACMEPAY", "f\"Bearer {os.environ['ACMEPAY"
     )
+
+
+# Fix round 1: header sources shared with non-provider calls (Review Focus 1) ----------
+
+UTIL_HTTP = """
+    def token_headers(key: str) -> dict[str, str]:
+        return {"Authorization": f"token {key}"}
+    """
+UTIL_BILLING = """
+    import requests
+
+    from shop.util.http import token_headers
+
+
+    def charge(acme: str) -> None:
+        requests.post("https://api.acmepay.example/v1/charges", headers=token_headers(acme))
+    """
+
+
+@pytest.mark.parametrize(
+    ("github_file", "github", "util_init"),
+    [
+        (
+            "shop/github.py",
+            """
+            import requests
+
+            from shop.util import token_headers
+
+
+            def user(g: str) -> None:
+                requests.get("https://api.github.com/user", headers=token_headers(g))
+            """,
+            "from .http import token_headers\n",
+        ),
+        (
+            "shop/util/github.py",
+            """
+            import requests
+
+            from . import http
+
+
+            def user(g: str) -> None:
+                requests.get("https://api.github.com/user", headers=http.token_headers(g))
+            """,
+            "",
+        ),
+        (
+            "shop/github.py",
+            """
+            import requests
+
+            from shop.util import http as h
+
+
+            def user(g: str) -> None:
+                requests.get("https://api.github.com/user", headers=h.token_headers(g))
+            """,
+            "",
+        ),
+        (
+            "shop/github.py",
+            """
+            import requests
+
+
+            def user(g: str) -> None:
+                import shop.util.http as h
+
+                requests.get("https://api.github.com/user", headers=h.token_headers(g))
+            """,
+            "",
+        ),
+        (
+            "shop/github.py",
+            """
+            import requests
+
+            from shop.util import http as h
+
+
+            def user(g: str) -> None:
+                requests.get("https://api.github.com/user", headers=getattr(h, "token_headers")(g))
+            """,
+            "",
+        ),
+    ],
+    ids=["re-export", "relative-module", "aliased-module", "function-level-import", "getattr"],
+)
+def test_a_helper_reached_through_any_import_style_is_not_rewritten(
+    tmp_path: Path, github_file: str, github: str, util_init: str
+) -> None:
+    _write(
+        tmp_path,
+        {
+            "shop/__init__.py": "",
+            "shop/util/http.py": UTIL_HTTP,
+            "shop/billing.py": UTIL_BILLING,
+            github_file: github,
+        },
+    )
+    (tmp_path / "shop/util/__init__.py").write_text(util_init, encoding="utf-8")
+    billing = _src(UTIL_BILLING)
+
+    [(_, edit)] = apply_change_auth_header(
+        tmp_path,
+        sites=[("shop/billing.py", *at(billing, "requests.post("))],
+        header="Authorization",
+        from_scheme="token",
+        to_scheme="Bearer",
+        to_header=None,
+    )
+
+    assert edit.status == "unresolved"
+    assert "token_headers" in edit.detail
+    assert (tmp_path / "shop/util/http.py").read_text(encoding="utf-8") == _src(UTIL_HTTP)
+
+
+def test_a_file_that_names_the_helper_but_cannot_be_read_counts_as_a_use(
+    tmp_path: Path,
+) -> None:
+    _write(
+        tmp_path,
+        {"shop/__init__.py": "", "shop/util/http.py": UTIL_HTTP, "shop/billing.py": UTIL_BILLING},
+    )
+    (tmp_path / "shop/util/__init__.py").write_text("", encoding="utf-8")
+    (tmp_path / "shop/legacy.py").write_bytes(
+        b"# caf\xe9\nfrom shop.util.http import token_headers\ntoken_headers('g')\n"
+    )
+    billing = _src(UTIL_BILLING)
+
+    [(_, edit)] = apply_change_auth_header(
+        tmp_path,
+        sites=[("shop/billing.py", *at(billing, "requests.post("))],
+        header="Authorization",
+        from_scheme="token",
+        to_scheme="Bearer",
+        to_header=None,
+    )
+
+    assert edit.status == "unresolved"
+    assert (tmp_path / "shop/util/http.py").read_text(encoding="utf-8") == _src(UTIL_HTTP)
+
+
+def test_a_call_level_header_leaves_the_shared_client_alone() -> None:
+    source = _src(
+        """
+        import os
+
+        import requests
+
+        ACME = os.environ["ACMEPAY_API_KEY"]
+
+
+        def sync() -> None:
+            s = requests.Session()
+            s.headers["Authorization"] = f"token {os.environ['GITHUB_TOKEN']}"
+            s.get("https://api.github.com/user")
+            s.post("https://acme.example/v1/charges", headers={"Authorization": f"token {ACME}"})
+        """
+    )
+
+    new, edits, _ = run(source, [at(source, "s.post(")])
+
+    assert statuses(edits) == ["applied"]
+    assert new == source.replace('f"token {ACME}"', 'f"Bearer {ACME}"')
+    assert "f\"token {os.environ['GITHUB_TOKEN']}\"" in new
+
+
+def test_client_headers_shared_with_a_non_provider_call_are_unresolved() -> None:
+    source = _src(
+        """
+        import requests
+
+
+        def sync(key: str) -> None:
+            with requests.Session() as s:
+                s.headers.update({"Authorization": f"token {key}"})
+                s.get("https://api.github.com/user")
+                s.post("https://api.acmepay.example/v1/charges", json={})
+        """
+    )
+
+    new, edits, _ = run(source, [at(source, "s.post(")])
+
+    assert statuses(edits) == ["unresolved"]
+    assert new == source
+
+
+@pytest.mark.parametrize(
+    ("value", "expected", "credential"),
+    [
+        ('"""token """ + key', '"""Bearer """ + key', '""" + key'),
+        ('R"token " + key', 'R"Bearer " + key', '" + key'),
+        ('f"token {key!s:>10}"', 'f"Bearer {key!s:>10}"', "{key!s:>10}"),
+        ("f'''token {key!r}'''", "f'''Bearer {key!r}'''", "{key!r}'''"),
+    ],
+    ids=["triple-quoted", "upper-raw-prefix", "fstring-format-spec", "fstring-conversion"],
+)
+def test_pins_quoting_and_fstring_forms(value: str, expected: str, credential: str) -> None:
+    source = f'import requests\nrequests.get("https://x", headers={{"Authorization": {value}}})\n'
+
+    new, edits, _ = run(source, [at(source, "requests.get(")])
+
+    assert statuses(edits) == ["applied"]
+    assert new == source.replace(value, expected)
+    assert new.count(credential) == source.count(credential) == 1

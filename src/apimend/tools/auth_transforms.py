@@ -37,7 +37,7 @@ from apimend.models import (
     HEADER_NAME_PATTERN,
     SiteStatus,
 )
-from apimend.tools.code_search import iter_python_sources
+from apimend.tools.code_search import MAX_SOURCE_BYTES, iter_python_files
 from apimend.tools.transforms import (
     ApplyEdits,
     NodeEdits,
@@ -55,6 +55,9 @@ from apimend.tools.transforms import (
 
 _CLIENTS = frozenset({"requests.Session", "requests.session", "httpx.Client", "httpx.AsyncClient"})
 _SCOPES = (cst.FunctionDef, cst.ClassDef, cst.Lambda)
+_HTTP_METHODS = frozenset(
+    {"get", "post", "put", "patch", "delete", "head", "options", "request", "send", "stream"}
+)
 _RANK: dict[SiteStatus, int] = {"not_present": 0, "applied": 1, "unresolved": 2}
 _STORES = (ExpressionContext.STORE, ExpressionContext.DEL)
 Position = tuple[int, int]
@@ -82,6 +85,15 @@ class _Source:
 
     value: cst.BaseExpression
     key: cst.SimpleString | None = None
+
+
+@dataclass(frozen=True)
+class _Plan:
+    """A site's header sources: its own (`headers=`), and its client's. The client's are
+    None for a client we cannot see, or the reason its headers cannot be used."""
+
+    own: list[_Source]
+    client: list[_Source] | SiteDecision | None
 
 
 @dataclass
@@ -190,8 +202,8 @@ def _with_scheme(
     the literal, credential included, is kept as written."""
     rest = _leading_text(literal)[len(old) + 1 :]
     if isinstance(literal, cst.SimpleString):
-        quote = literal.quote
-        return literal.with_changes(value=f"{literal.prefix}{quote}{new} {rest}{quote}")
+        quote, prefix = literal.quote, literal.value[: len(literal.prefix)]  # .prefix is lowered
+        return literal.with_changes(value=f"{prefix}{quote}{new} {rest}{quote}")
     first = literal.parts[0]
     if not isinstance(first, cst.FormattedStringText):  # pragma: no cover - _leading_text
         raise SiteDecision("unresolved", "the f-string does not start with text")
@@ -215,60 +227,77 @@ class _HeaderAnalysis(PayloadAnalysis):
         self.helper_refs: set[Position] = set()  # `f` in each traced `f()` source
         self._functions: dict[str, _Outcome] = {}
         self._found = False
+        self._sites: set[Position] = set()
 
     # Sites -----------------------------------------------------------------------
 
     def trace(self, sites: Sequence[Position]) -> list[_Trace]:
         """Every site's sources first (so a name or function they share is known to be
         traced), then each source resolved."""
-        found: list[tuple[list[_Source], bool] | SiteDecision] = []
+        self._sites = set(sites)
+        found: list[_Plan | SiteDecision] = []
         for line, column in sites:
             call = self._calls.get((line, column))
             try:
                 if call is None:
                     raise SiteDecision("unresolved", f"no call at {line}:{column}")
-                sources, unknown_client = self._sources(call)
+                plan = self._sources(call)
             except SiteDecision as outcome:
                 found.append(outcome)
                 continue
-            for source in sources:
+            client = plan.client if isinstance(plan.client, list) else []
+            for source in (*plan.own, *client):
                 self._traced.add(id(source.value))
                 if isinstance(source.value, cst.Call) and isinstance(source.value.func, cst.Name):
                     self.helper_refs.add(self._start(source.value.func))
-            found.append((sources, unknown_client))
+            found.append(plan)
         return [self._resolve_site(item) for item in found]
 
-    def _resolve_site(self, item: tuple[list[_Source], bool] | SiteDecision) -> _Trace:
+    def _resolve_site(self, item: _Plan | SiteDecision) -> _Trace:
+        """The call's own sources first. When they set the header, the client's are not
+        consulted: a call-level header overrides the client's in `requests` and `httpx`,
+        and the client may also serve calls that are not the provider's."""
         if isinstance(item, SiteDecision):
             return _Trace(status=item.status, detail=item.detail)
-        sources, unknown_client = item
-        trace = _Trace(needs_entry=unknown_client)
+        trace = _Trace()
         try:
-            for source in sources:
-                self._found = False
-                trace.status = _worst(trace.status, self._resolve(source, trace))
-                trace.found = trace.found or self._found
+            self._resolve_all(item.own, trace)
+            if trace.found:
+                return trace
+            if isinstance(item.client, SiteDecision):
+                raise item.client
+            trace.needs_entry = item.client is None
+            self._resolve_all(item.client or [], trace)
         except SiteDecision as outcome:
             return _Trace(status="unresolved", detail=outcome.detail)
         return trace
 
-    def _sources(self, call: cst.Call) -> tuple[list[_Source], bool]:
-        """The call's header sources, and whether it is sent by a client we cannot see."""
+    def _resolve_all(self, sources: list[_Source], trace: _Trace) -> None:
+        for source in sources:
+            self._found = False
+            trace.status = _worst(trace.status, self._resolve(source, trace))
+            trace.found = trace.found or self._found
+
+    def _sources(self, call: cst.Call) -> _Plan:
+        """The call's header sources and its client's."""
         keywords = [a.keyword.value for a in call.args if a.keyword is not None]
         positional = sum(1 for a in call.args if a.keyword is None)
         if any(a.star for a in call.args) or (method_name(call) == "request" and positional > 4):
             raise SiteDecision("unresolved", f"{self._hidden}: arguments are passed indirectly")
         if "auth" in keywords:
             raise SiteDecision("unresolved", f"{self._hidden}: the call passes `auth=`")
-        sources = [
-            _Source(a.value) for a in call.args if a.keyword and a.keyword.value == "headers"
-        ]
-        func = call.func
-        client = self._client_sources(func.value, call) if isinstance(func, cst.Attribute) else []
-        sources.extend(client or [])
-        if not sources:
+        own = [_Source(a.value) for a in call.args if a.keyword and a.keyword.value == "headers"]
+        client: list[_Source] | SiteDecision | None = []
+        if isinstance(call.func, cst.Attribute):
+            try:
+                client = self._client_sources(call.func.value, call)
+            except SiteDecision as decision:
+                client = decision
+        if not own and isinstance(client, SiteDecision):
+            raise client
+        if not own and not client:
             raise SiteDecision("unresolved", self._hidden)
-        return sources, client is None
+        return _Plan(own, client)
 
     def _client_sources(self, receiver: cst.BaseExpression, call: cst.Call) -> list[_Source] | None:
         """The header sources of the client a `NAME.method(...)` call is made on: [] for
@@ -300,11 +329,22 @@ class _HeaderAnalysis(PayloadAnalysis):
                 raise SiteDecision("unresolved", f"{self._hidden}: `{name}` is used elsewhere")
             if attr.attr.value == "auth":
                 raise SiteDecision("unresolved", f"{self._hidden}: `{name}.auth` is set")
+            if attr.attr.value in _HTTP_METHODS and not self._is_site(attr):
+                raise SiteDecision(
+                    "unresolved", f"`{name}` also sends calls that are not the provider's"
+                )
             if attr.attr.value == "headers":
                 source = self._headers_use(attr, name)
                 if source is not None:
                     sources.append(source)
         return sources
+
+    def _is_site(self, func: cst.Attribute) -> bool:
+        call = self._parents[func]
+        if not isinstance(call, cst.Call) or call.func is not func:
+            return False
+        line, column = self._start(call)
+        return (line, column + 1) in self._sites
 
     def _client_ctor(self, store: cst.Name) -> cst.Call | None:
         """The client constructor `NAME = <Client>(...)` / `with <Client>(...) as NAME`."""
@@ -540,41 +580,23 @@ class _HeaderAnalysis(PayloadAnalysis):
     def module(self) -> cst.Module:
         return self._module
 
-    def references(
-        self, function: str, *, defined_here: bool, is_target: Callable[[str | None], bool]
-    ) -> list[Position]:
-        """Where this file uses `function`: by name in its own module, by a name that a
-        `from m import` binds (`is_target(m)`, None for a relative import), or as an
-        attribute of the module (reported as (0, 0), never a traced source)."""
-        names = {function} if defined_here else set[str]()
-        found: list[Position] = []
-        for node in self._parents:
-            if isinstance(node, cst.ImportFrom) and not defined_here:
-                dotted = None if node.relative else get_full_name_for_node(node.module or "")
-                if not is_target(dotted):
-                    continue
-                if isinstance(node.names, cst.ImportStar):
-                    names.add(function)
-                    continue
-                for alias in node.names:
-                    if isinstance(alias.name, cst.Name) and alias.name.value == function:
-                        local = alias.asname.name if alias.asname else alias.name
-                        names.add(local.value if isinstance(local, cst.Name) else function)
-            elif isinstance(node, cst.Attribute) and node.attr.value == function:
-                head, dot, rest = (get_full_name_for_node(node.value) or "").partition(".")
-                dotted = self._plain.get(head) or self._imports.get(head)
-                if dotted and is_target(f"{dotted}{dot}{rest}"):
-                    found.append((0, 0))
-        for node in self._parents:
-            if (
-                isinstance(node, cst.Name)
-                and node.value in names
-                and self._contexts.get(node) == ExpressionContext.LOAD
-                and self._is_reference(node)
-                and not isinstance(self._parents[node], cst.ImportAlias)
-            ):
-                found.append(self._start(node))
-        return found
+    def names_elsewhere(self, function: str, *, defines: bool) -> bool:
+        """Whether this file names `function` anywhere but a traced `function()` source:
+        any other name, attribute, import alias or string literal equal to it. An
+        unaliased `from m import function` and its definition (`defines`) don't count."""
+        for node, parent in self._parents.items():
+            if isinstance(node, cst.SimpleString) and node.evaluated_value == function:
+                return True
+            if not isinstance(node, cst.Name) or node.value != function:
+                continue
+            if self._start(node) in self.helper_refs:
+                continue
+            if defines and isinstance(parent, cst.FunctionDef) and parent.name is node:
+                continue
+            if isinstance(parent, cst.ImportAlias) and parent.name is node and not parent.asname:
+                continue
+            return True
+        return False
 
 
 _Loader = Callable[[str], "_HeaderAnalysis | None"]
@@ -636,8 +658,9 @@ def change_auth_header_in_source(
 
 
 def _local_helper(analysis: _HeaderAnalysis, name: str) -> _Outcome:
-    refs = analysis.references(name, defined_here=True, is_target=lambda _: False)
-    return analysis.function(name) if set(refs) <= analysis.helper_refs else _shared(name)
+    if analysis.names_elsewhere(name, defines=True):
+        return _shared(name)
+    return analysis.function(name)
 
 
 def apply_change_auth_header(
@@ -718,19 +741,20 @@ def apply_change_auth_header(
 
 
 def _is_shared(repo_dir: Path, target: str, function: str, load: _Loader) -> bool:
-    """Whether a file of the repo uses `function` (defined in `target`) anywhere but as
-    a header source traced from the provider's call sites."""
-    for file, text in iter_python_sources(repo_dir):
-        if function not in text:
-            continue
-        analysis = load(file)
-        if analysis is None:
+    """Whether a file of the repo names `function` (defined in `target`) anywhere but as
+    a header source traced from the provider's call sites. A file whose bytes hold the
+    name but that cannot be read or parsed counts as a use."""
+    needle = function.encode()
+    for path in iter_python_files(repo_dir):
+        file = path.relative_to(repo_dir).as_posix()
+        try:
+            if needle not in path.read_bytes():
+                continue
+            if path.stat().st_size > MAX_SOURCE_BYTES:
+                return True
+        except OSError:
             return True
-        refs = analysis.references(
-            function,
-            defined_here=file == target,
-            is_target=lambda dotted: dotted is None or module_file(repo_dir, dotted) == target,
-        )
-        if not set(refs) <= analysis.helper_refs:
+        analysis = load(file)
+        if analysis is None or analysis.names_elsewhere(function, defines=file == target):
             return True
     return False

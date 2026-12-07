@@ -54,8 +54,9 @@ from apimend.models import (
     WebhookRef,
 )
 from apimend.tools import sandbox
+from apimend.tools.auth_tests import update_auth_test_expectations
 from apimend.tools.auth_transforms import apply_change_auth_header_tracking_refusals
-from apimend.tools.code_search import HTTP_CLIENTS
+from apimend.tools.code_search import HTTP_CLIENTS, is_test_file
 from apimend.tools.openapi_spec import operation_excerpt
 from apimend.tools.operation_transforms import apply_bump_version, apply_replace_operation
 from apimend.tools.payload_transforms import apply_payload_shape_change
@@ -324,7 +325,9 @@ class StaticFixer:
         transform: ChangeAuthHeaderSpec,
         refused_files: set[str] | None = None,
     ) -> list[tuple[Key, SiteStatus, str]]:
-        """One codemod call over every HTTP site of the plan; each site keeps its own edit."""
+        """One codemod call over every HTTP site of the plan; each site keeps its own edit.
+        When it applied at least one site, test expectations that pin the old scheme are
+        updated too (they join the diff, not the outcomes): a wrong one fails the tests."""
         if not sites:
             return []
         try:
@@ -340,6 +343,20 @@ class StaticFixer:
             return [((s.file, s.line, s.column), "unresolved", str(exc)) for s in sites]
         if refused_files is not None:
             refused_files.update(refused)
+        if any(e.status == "applied" for _, e in edits):
+            try:
+                updated = update_auth_test_expectations(
+                    state.source_dir,
+                    header=transform.header,
+                    from_scheme=transform.from_scheme,
+                    to_scheme=transform.to_scheme,
+                    to_header=transform.to_header,
+                )
+            except ToolError as exc:
+                # The site edits stand; a test still pinning the old scheme fails them.
+                _log.warning("fixer.test_expectations_failed", error=str(exc))
+            else:
+                _log.info("fixer.test_expectations_updated", expectations=len(updated))
         return [((file, e.line, e.column), e.status, e.detail) for file, e in edits]
 
     @staticmethod
@@ -436,17 +453,6 @@ def edit_file(ctx: RunContext[FixerDeps], path: str, old_text: str, new_text: st
     except ToolError as exc:
         raise ModelRetry(str(exc)) from None
     return f"edited {result.path}: new text at lines {result.first_line}-{result.last_line}"
-
-
-def is_test_file(path: str) -> bool:
-    """A test module the Fixer may update. `conftest.py` is not one: it configures
-    the test run that verification depends on."""
-    parts = PurePosixPath(path).parts
-    name = parts[-1] if parts else ""
-    if name == "conftest.py":
-        return False
-    in_test_dir = any(p in ("tests", "test") for p in parts[:-1])
-    return in_test_dir or name.startswith("test_") or name.endswith("_test.py")
 
 
 _TOOLS: list[Tool[Any]] = [*READ_TOOLS, Tool(edit_file, takes_ctx=True)]

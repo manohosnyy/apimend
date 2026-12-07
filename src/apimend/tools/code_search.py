@@ -12,7 +12,7 @@ import ast
 import os
 from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 from ast_grep_py import SgNode, SgRoot
 from pydantic import BaseModel, ConfigDict
@@ -72,6 +72,18 @@ class _Binding:
     scope_start: int
     scope_end: int
     position: int
+
+
+def is_test_file(path: str) -> bool:
+    """A test module (a POSIX path relative to the repo): in a `tests` / `test` dir, or
+    named `test_*` / `*_test.py`. `conftest.py` is not one: it configures the test run
+    that verification depends on, so no Fixer or tool edits it as a test."""
+    parts = PurePosixPath(path).parts
+    name = parts[-1] if parts else ""
+    if name == "conftest.py":
+        return False
+    in_test_dir = any(p in ("tests", "test") for p in parts[:-1])
+    return in_test_dir or name.startswith("test_") or name.endswith("_test.py")
 
 
 def iter_python_files(root: Path) -> Iterator[Path]:

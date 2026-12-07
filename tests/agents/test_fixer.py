@@ -328,19 +328,142 @@ def test_static_fixer_applies_change_auth_header(sample_git_repo: Path) -> None:
 
     patch = asyncio.run(StaticFixer().fix([plan], state))
 
-    assert patch.files == ["acme_shop/acmepay.py"]
+    assert patch.files == ["acme_shop/acmepay.py", "tests/test_billing.py"]
     assert {o.status for o in patch.outcomes} == {"applied"}
     assert len(patch.outcomes) == len(plan.sites)
-    changed = [
-        line
-        for line in patch.diff.splitlines()
-        if line[:1] in "+-" and line[:3] not in ("+++", "---")
-    ]
-    assert changed == [
+    assert _changed(patch.diff) == [
         '-        "Authorization": f"token {os.environ[\'ACMEPAY_API_KEY\']}",',
         '+        "Authorization": f"Bearer {os.environ[\'ACMEPAY_API_KEY\']}",',
+        '-    assert sent.headers["Authorization"] == "token test-key-not-a-secret"',
+        '+    assert sent.headers["Authorization"] == "Bearer test-key-not-a-secret"',
     ]
     assert find_violations(patch.diff) == []
+
+
+def _changed(diff: str) -> list[str]:
+    return [
+        line for line in diff.splitlines() if line[:1] in "+-" and line[:3] not in ("+++", "---")
+    ]
+
+
+def test_static_fixer_updates_test_expectations_after_an_applied_auth_plan(
+    sample_git_repo: Path,
+) -> None:
+    state = RunState(repo=sample_git_repo, workspace=sample_git_repo)
+    transform = ChangeAuthHeaderSpec(
+        header="Authorization", from_scheme="token", to_scheme="Bearer"
+    )
+    plan = _auth_plan(transform, state)
+
+    outcomes = StaticFixer().apply(plan, state)
+
+    assert {o.status for o in outcomes} == {"applied"}
+    # The test expectation is not a call site: no outcome, but it is in the patch.
+    assert {o.file for o in outcomes} == {
+        "acme_shop/billing.py",
+        "acme_shop/checkout.py",
+        "acme_shop/refunds.py",
+    }
+    text = (sample_git_repo / "tests/test_billing.py").read_text(encoding="utf-8")
+    assert '== "Bearer test-key-not-a-secret"' in text
+    assert '"token ' not in text
+
+
+def test_static_fixer_leaves_test_expectations_when_no_auth_site_was_applied(
+    sample_git_repo: Path,
+) -> None:
+    state = RunState(repo=sample_git_repo, workspace=sample_git_repo)
+    acmepay = sample_git_repo / "acme_shop/acmepay.py"
+    # Already migrated: every site is `not_present`, so the codemod applied nothing.
+    acmepay.write_text(acmepay.read_text("utf-8").replace('f"token ', 'f"Bearer '), "utf-8")
+    asyncio.run(_commit_all(sample_git_repo))
+    transform = ChangeAuthHeaderSpec(
+        header="Authorization", from_scheme="token", to_scheme="Bearer"
+    )
+    plan = _auth_plan(transform, state)
+
+    patch = asyncio.run(StaticFixer().fix([plan], state))
+
+    assert {o.status for o in patch.outcomes} == {"not_present"}
+    assert (patch.diff, patch.files) == ("", [])
+
+
+GITHUB_MODULE = """\
+import os
+
+import requests
+
+
+def get_user() -> dict[str, object]:
+    response = requests.get(
+        "https://api.github.com/user",
+        headers={"Authorization": f"token {os.environ['GITHUB_TOKEN']}"},
+        timeout=10,
+    )
+    response.raise_for_status()
+    return response.json()
+"""
+GITHUB_TEST = """
+
+@responses.activate
+def test_get_user_sends_the_github_token(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("GITHUB_TOKEN", "gh-test-token-not-a-secret")
+    responses.get("https://api.github.com/user", json={"login": "octocat"})
+
+    from acme_shop import github
+
+    assert github.get_user() == {"login": "octocat"}
+    sent = responses.calls[0].request
+    assert sent.headers["Authorization"] == "token gh-test-token-not-a-secret"
+"""
+AUTH_MANIFEST = ROOT / "tests/fixtures/manifests/acmepay-auth.yaml"
+
+
+def test_a_wrong_expectation_rewrite_fails_verification(
+    sample_git_repo: Path, sample_python: Path
+) -> None:
+    """Review Focus 3: the test update can't tell a GitHub `token` assertion from an
+    AcmePay one, so it rewrites both. GitHub's code is unchanged, so that test fails,
+    the plan is not verified and the change goes to an issue."""
+    (sample_git_repo / "acme_shop/github.py").write_text(GITHUB_MODULE, encoding="utf-8")
+    billing_tests = sample_git_repo / "tests/test_billing.py"
+    billing_tests.write_text(billing_tests.read_text("utf-8") + GITHUB_TEST, encoding="utf-8")
+    asyncio.run(_commit_all(sample_git_repo))
+    state = RunState(repo=sample_git_repo, workspace=sample_git_repo)
+    [event, _scope] = asyncio.run(StaticWatcher(load_manifest(AUTH_MANIFEST)).watch(state))
+    [transform] = event.transforms
+    assert isinstance(transform, ChangeAuthHeaderSpec)
+    plan = _auth_plan(transform, state)
+    plan = plan.model_copy(
+        update={
+            "change_id": event.change_id,
+            "sites": [s for s in plan.sites if s.file != "acme_shop/github.py"],
+        }
+    )
+
+    patch = asyncio.run(StaticFixer().fix([plan], state))
+
+    assert patch.files == ["acme_shop/acmepay.py", "tests/test_billing.py"]
+    assert '+    assert sent.headers["Authorization"] == "Bearer gh-test-token-not-a-secret"' in (
+        patch.diff
+    )
+    assert "acme_shop/github.py" not in patch.diff
+    state = state.model_copy(update={"events": [event], "plans": [plan], "patch": patch})
+    verifier = StaticVerifier(load_spec_document(OLD_SPEC), python=sample_python)
+    report = asyncio.run(verifier.verify(patch, state))
+
+    guard, tests = report.check("secret_guard"), report.check("tests")
+    assert guard is not None
+    assert guard.status == "passed"
+    assert tests is not None
+    assert tests.status == "failed"
+    [failed] = tests.details
+    assert failed.startswith("FAILED tests/test_billing.py::test_get_user_sends_the_github_token")
+    assert not report.passed
+    decision = route(
+        event, call_sites=len(plan.sites), patch=patch, verification=report, autonomy="pr"
+    )
+    assert decision.action == "issue"
 
 
 def test_malicious_change_auth_header_never_reaches_the_code(sample_git_repo: Path) -> None:

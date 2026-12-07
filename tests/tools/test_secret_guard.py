@@ -614,3 +614,109 @@ def test_secret_guard_blocks_an_auth_header_diff_that_swaps_the_secret() -> None
 
     assert "secret_reference_changed" in {v.rule for v in find_violations(swapped)}
     assert "literal_credential" in {v.rule for v in find_violations(literal)}
+
+
+# --- A credential literal that only moved within one file ------------------------------
+
+PINNED = '    assert sent.headers["Authorization"] == "token test-key-not-a-secret"'
+REPINNED = '    assert sent.headers["Authorization"] == "Bearer test-key-not-a-secret"'
+LIVE_KEY = "sk_live_abcdefghijklmnop"
+
+
+def _files(*diffs: str) -> str:
+    return "".join(diffs)
+
+
+def test_moved_literal_is_not_a_violation() -> None:
+    scheme = _diff("tests/test_billing.py", [PINNED], [REPINNED])
+    moved = _diff(
+        "tests/test_keys.py",
+        [f'KEY = "{LIVE_KEY}"', "other = 1"],
+        ["other = 1", f'KEY = "{LIVE_KEY}"'],
+    )
+
+    assert find_violations(scheme) == []
+    assert find_violations(moved) == []
+    assert find_violations(_files(scheme, moved)) == []
+
+
+def test_cross_file_move_and_extra_copy_are_still_flagged() -> None:
+    """Review Focus 4: the exemption is per file and counts each copy."""
+    cross_file = _files(
+        _diff("tests/test_a.py", [PINNED], []),
+        _diff("tests/test_b.py", [], [REPINNED]),
+    )
+    extra_copy = _diff("tests/test_billing.py", [PINNED], [REPINNED, REPINNED])
+
+    assert [(v.file, v.rule) for v in find_violations(cross_file)] == [
+        ("tests/test_b.py", "literal_credential")
+    ]
+    [extra] = find_violations(extra_copy)
+    assert (extra.file, extra.rule) == ("tests/test_billing.py", "literal_credential")
+    assert extra.detail == "line 2: looks like a literal Authorization value"
+
+
+def test_moved_within_a_file_and_also_added_to_a_second_file_is_flagged() -> None:
+    diff = _files(
+        _diff("tests/test_a.py", [PINNED], [REPINNED]),
+        _diff("tests/test_b.py", [], [REPINNED]),
+    )
+
+    assert [(v.file, v.rule) for v in find_violations(diff)] == [
+        ("tests/test_b.py", "literal_credential")
+    ]
+
+
+def test_a_different_credential_after_the_scheme_is_flagged() -> None:
+    swapped = _diff(
+        "tests/test_billing.py",
+        ['    "Authorization": "token AAAAAAAAAAAAAAAAAAAA",'],
+        ['    "Authorization": "Bearer BBBBBBBBBBBBBBBBBBBB",'],
+    )
+    longer = _diff(
+        "tests/test_billing.py",
+        ['    "Authorization": "token AAAAAAAAAAAAAAAAAAAA",'],
+        ['    "Authorization": "Bearer AAAAAAAAAAAAAAAAAAAAB",'],
+    )
+
+    assert [v.rule for v in find_violations(swapped)] == ["literal_credential"]
+    assert [v.rule for v in find_violations(longer)] == ["literal_credential"]
+
+
+def test_a_moved_key_is_exempt_only_when_removed_from_the_same_file() -> None:
+    same_file = _diff(
+        "app/keys.py",
+        [f'    "Authorization": "token {LIVE_KEY}",'],
+        [f'    "Authorization": "Bearer {LIVE_KEY}",'],
+    )
+    from_elsewhere = _files(
+        _diff("app/old.py", [f'KEY = "{LIVE_KEY}"'], []),
+        _diff("app/keys.py", [], [f'    "Authorization": "Bearer {LIVE_KEY}",']),
+    )
+    # The key was in the file once (as the scheme's credential): adding it bare as well
+    # is a new copy, even though the removed line matched two patterns.
+    copied = _diff(
+        "app/keys.py",
+        [f'    "Authorization": "token {LIVE_KEY}",'],
+        [f'    "Authorization": "Bearer {LIVE_KEY}",', f'print("{LIVE_KEY}")'],
+    )
+
+    assert find_violations(same_file) == []
+    assert [(v.file, v.rule) for v in find_violations(from_elsewhere)] == [
+        ("app/keys.py", "literal_credential")
+    ]
+    assert [v.detail for v in find_violations(copied)] == [
+        "line 2: looks like a Stripe-style secret key"
+    ]
+
+
+def test_a_removed_line_elsewhere_in_the_diff_of_another_name_does_not_count() -> None:
+    """Two hunks for different files: only the file's own removed lines are its budget."""
+    diff = _files(
+        _diff("tests/test_billing.py", [PINNED], []),
+        _diff("tests/test_billing_copy.py", [], [PINNED]),
+    )
+
+    assert [(v.file, v.rule) for v in find_violations(diff)] == [
+        ("tests/test_billing_copy.py", "literal_credential")
+    ]

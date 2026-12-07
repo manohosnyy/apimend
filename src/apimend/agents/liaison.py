@@ -40,6 +40,7 @@ from apimend.models import (
 )
 from apimend.models.memory import MAX_RULES
 from apimend.registry.kinds import needs_admin
+from apimend.tools.code_search import is_test_file
 from apimend.tools.github import render_digest_meta, render_meta
 from apimend.tools.memory_text import REASON_LIMIT, RULE_LIMIT, WORD_JOINER, clean_text
 
@@ -239,8 +240,10 @@ def _scalar(value: object) -> str:
     return _code(json.dumps(value) if not isinstance(value, str) else value)
 
 
-def _transform_notes(event: ChangeEvent) -> list[str]:
-    """Reviewer notes for transforms whose effect a diff alone does not explain."""
+def _transform_notes(event: ChangeEvent, test_files: Sequence[str] = ()) -> list[str]:
+    """Reviewer notes for transforms whose effect a diff alone does not explain.
+    `test_files`: the test files the patch touched, named under an auth change (its
+    fix also updates test expectations that pinned the old scheme)."""
     notes: list[str] = []
     for spec in event.transforms:
         if isinstance(spec, ChangeDefaultSpec):
@@ -282,6 +285,9 @@ def _transform_notes(event: ChangeEvent) -> list[str]:
             if spec.to_header:
                 note += f" and is sent as `{_code(spec.to_header)}`"
             notes.append(note)
+            if test_files:
+                files = ", ".join(f"`{_code(f)}`" for f in test_files)
+                notes.append(f"Test expectations updated in: {files}")
     return notes
 
 
@@ -304,7 +310,8 @@ def _change_section(state: RunState, event: ChangeEvent, decision: Decision) -> 
         lines += ["**Admin action needed:** no code change in this repo fixes this.", ""]
     if event.guidance:
         lines += [f"> {_cell(event.guidance.strip())}", ""]
-    notes = _transform_notes(event)
+    test_files = [f for f in state.patch.files if is_test_file(f)] if state.patch else []
+    notes = _transform_notes(event, test_files)
     if notes:
         lines += [
             *(f"{note}  " if i < len(notes) - 1 else note for i, note in enumerate(notes)),

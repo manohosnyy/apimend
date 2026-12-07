@@ -2,7 +2,11 @@
 
 Code may change *how* a credential is sent, never its value or where it comes from.
 The guard reads a unified diff and rejects one that:
-- adds a literal credential (`literal_credential`),
+- adds a literal credential (`literal_credential`). A credential that only moved within
+  one file is not added: its text is on a removed line of the same file, which adds it
+  no more times than it removes it. For a literal `Authorization` value the text is the
+  part after the scheme word, so `"token <k>"` -> `"Bearer <k>"` moves `<k>`. A literal
+  removed from one file and added to another is always flagged,
 - changes which env var / secret is referenced (`secret_reference_changed`): per file,
   the names referenced on removed lines must equal those on added lines, so moving an
   unchanged `os.environ["K"]` into a new header format is fine,
@@ -74,7 +78,10 @@ _CREDENTIALS: tuple[tuple[str, re.Pattern[str]], ...] = tuple(
         ("Slack token", r"\bxox[abposr]-[0-9A-Za-z-]{10,}"),
         ("OpenAI-style key", r"\bsk-[A-Za-z0-9_-]{20,}"),
         ("private key", r"-----BEGIN [A-Z ]*PRIVATE KEY-----"),
-        ("literal Authorization value", r"""["'](?:Bearer|token|Basic) [A-Za-z0-9._~+/=-]{16,}"""),
+        (
+            "literal Authorization value",
+            r"""["'](?:Bearer|token|Basic) (?P<credential>[A-Za-z0-9._~+/=-]{16,})""",
+        ),
         (
             "credential assigned a literal",
             r"""(?i)(?:api_?key|secret|password|token)["']?\s*[:=]\s*["'][^"'{}\s]{8,}["']""",
@@ -326,17 +333,42 @@ def find_violations(diff: str) -> list[SecretViolation]:
                     detail=f"secret references removed: {gone}; added: {new}",
                 )
             )
-        for number, text in file.added:
-            for name, pattern in _CREDENTIALS:
-                if pattern.search(text):
-                    violations.append(
-                        SecretViolation(
-                            file=file.path,
-                            rule="literal_credential",
-                            detail=f"line {number}: looks like a {name}",
-                        )
-                    )
-                    break
+        violations += _added_credentials(file)
+    return violations
+
+
+def _credentials(text: str) -> list[tuple[str, str]]:
+    """Each credential match on a line as `(pattern name, credential text)`: the part
+    after the scheme word for a literal `Authorization` value, else the whole match."""
+    found: list[tuple[str, str]] = []
+    for name, pattern in _CREDENTIALS:
+        for match in pattern.finditer(text):
+            credential = "credential" in pattern.groupindex
+            found.append((name, match.group("credential") if credential else match.group(0)))
+    return found
+
+
+def _added_credentials(file: _FileDiff) -> list[SecretViolation]:
+    """`literal_credential` for each added line with a credential the file did not
+    remove. Each removed match moves one copy: a file that adds the same credential
+    more times than it removes it still adds one, and nothing moves across files."""
+    moved = Counter(c for text in file.removed for c in _credentials(text))
+    violations: list[SecretViolation] = []
+    for number, text in file.added:
+        new: list[str] = []
+        for credential in _credentials(text):
+            if moved[credential] > 0:
+                moved[credential] -= 1
+            else:
+                new.append(credential[0])
+        if new:
+            violations.append(
+                SecretViolation(
+                    file=file.path,
+                    rule="literal_credential",
+                    detail=f"line {number}: looks like a {new[0]}",
+                )
+            )
     return violations
 
 

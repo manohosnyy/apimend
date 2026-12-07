@@ -443,47 +443,44 @@ def test_fix_migrates_the_auth_scheme_and_reports_the_scope(
     assert issue.body.startswith("1 change in acmepay API 2026-11-01 needs action outside")
 
 
-def test_fix_auth_scheme_on_the_unmodified_sample_repo_is_not_verified(
+def test_fix_auth_scheme_on_the_unmodified_sample_repo_is_verified(
     sample_git_repo: Path, sample_python: Path, tmp_path: Path
 ) -> None:
-    """The honest outcome today: the codemod's one-line `token` -> `Bearer` fix breaks the
-    repo's own test, which pins `token test-key-...`. Nothing repairs it yet (the LLM
-    repairs only unresolved sites, and secret_guard flags the test token's scheme change
-    as a literal credential; design doc §13), so the run is not verified and both
-    changes go to one issue."""
+    """The repo's own test pins `token test-key-...`: the auth fix updates that
+    expectation too, `secret_guard` sees the test key only moved within its file, and
+    the run is verified. The auth change gets a PR, the scope change an issue."""
     report = tmp_path / "apimend-report.md"
     new_spec, to_spec = _auth_spec(tmp_path)
 
     result = _fix(sample_git_repo, sample_python, report, manifest=AUTH_MANIFEST, to_spec=to_spec)
 
-    assert result.exit_code == 1, result.stderr + result.stdout
-    assert result.stdout.startswith("Not verified: tests. No branch created.")
-    assert _git(sample_git_repo, "branch", "--list", BRANCH).strip() == ""
-    state, by_kind = _auth_deliveries(sample_git_repo, sample_python, new_spec)
-    assert state.patch is not None
-    added, removed = _changed_lines(state.patch.diff)
-    assert len(added) == 1
-    assert len(removed) == 1
-    assert "f\"Bearer {os.environ['ACMEPAY_API_KEY']}\"" in added[0]
-    assert state.verification is not None
-    tests = state.verification.check("tests")
-    assert tests is not None
-    assert tests.status == "failed"
-    assert tests.details == [
-        "FAILED tests/test_billing.py::test_create_charge_sends_auth_and_version_headers"
+    assert result.exit_code == 0, result.stderr + result.stdout
+    changed = _git(sample_git_repo, "diff", "--name-only", "main", BRANCH).split()
+    assert changed == ["acme_shop/acmepay.py", "tests/test_billing.py"]
+    added, removed = _changed_lines(_git(sample_git_repo, "diff", "main", BRANCH))
+    assert removed == [
+        '-        "Authorization": f"token {os.environ[\'ACMEPAY_API_KEY\']}",',
+        '-    assert sent.headers["Authorization"] == "token test-key-not-a-secret"',
     ]
-    guard = state.verification.check("secret_guard")
-    assert guard is not None
-    assert guard.status == "passed"
+    assert added == [
+        '+        "Authorization": f"Bearer {os.environ[\'ACMEPAY_API_KEY\']}",',
+        '+    assert sent.headers["Authorization"] == "Bearer test-key-not-a-secret"',
+    ]
+    text = report.read_text(encoding="utf-8")
+    assert "| secret_guard | passed |" in text
+    assert "| tests | passed |" in text
+    assert "| contract | passed |" in text
+    state, by_kind = _auth_deliveries(sample_git_repo, sample_python, new_spec)
     decisions = {d.change_id: d for d in state.decisions}
-    assert decisions[AUTH].action == "issue"
-    assert decisions[AUTH].reasons == ["fix not verified against the new spec"]
-    assert set(by_kind) == {"issue"}
+    assert decisions[AUTH].action == "pr"
+    assert set(by_kind) == {"pull_request", "issue"}
+    pull = by_kind["pull_request"]
+    assert pull.change_ids == [AUTH]
+    assert (
+        "**Auth header:** `Authorization` now uses the `Bearer` scheme  \n"
+        "Test expectations updated in: `tests/test_billing.py`\n"
+    ) in pull.body
     issue = by_kind["issue"]
-    assert issue.change_ids == [AUTH, SCOPE]
-    assert issue.body.startswith(
-        "2 changes in acmepay API 2026-11-01 affect this repo and could not be fixed"
-    )
-    assert issue.body.count("**Admin action needed:**") == 1
-    assert "| tests | failed | 1 failed, 12 passed |" in issue.body
-    assert "| contract | passed |" in issue.body
+    assert issue.change_ids == [SCOPE]
+    assert "**Admin action needed:**" in issue.body
+    assert "refunds:write" in issue.body

@@ -30,6 +30,7 @@ from apimend.models import (
     Patch,
     RemoveFieldSpec,
     RenameFieldSpec,
+    RenameSymbolSpec,
     ReplaceOperationSpec,
     RunState,
     SdkRef,
@@ -812,3 +813,53 @@ def test_verifier_needs_no_recordings_for_an_sdk_plan() -> None:
 
     assert required_operations([plan], patch) == set()
     assert transform_violations([], [plan], to_spec=_new_spec(), from_spec=None) == []
+
+
+OLD_CALL = "acmepay.Charge.create"
+NEW_CALL = "acmepay.Charges.create"
+SDK_OLD = f"import acmepay\n\n\ndef pay() -> object:\n    return {OLD_CALL}(amount=1)\n"
+SDK_NEW = SDK_OLD.replace(OLD_CALL, NEW_CALL)
+
+
+def _rename_state(repo: Path) -> RunState:
+    plan = MigrationPlan(
+        change_id="acmepay/2027-03-01/charge-renamed",
+        strategy="codemod",
+        operation=SdkRef(symbols=(OLD_CALL,)),
+        location="sdk",
+        transforms=[RenameSymbolSpec(from_symbol=OLD_CALL, to_symbol=NEW_CALL)],
+        reason="t",
+    )
+    patch = Patch(diff="", files=[], outcomes=[_applied(plan.change_id)])
+    return RunState(repo=repo, workspace=repo, plans=[plan], patch=patch)
+
+
+def test_stale_symbols_fails_when_an_old_call_remains(tmp_path: Path) -> None:
+    repo = _webhook_repo(tmp_path, {"shop/__init__.py": "", "shop/pay.py": SDK_OLD})
+
+    report = _verify_webhooks(_rename_state(repo))
+
+    check = report.check("stale_symbols")
+    assert check is not None
+    assert check.status == "failed"
+    assert check.details == [f"still calls {OLD_CALL} at shop/pay.py:5"]
+    assert not report.passed
+
+
+def test_stale_symbols_passes_after_the_rename(tmp_path: Path) -> None:
+    repo = _webhook_repo(tmp_path, {"shop/__init__.py": "", "shop/pay.py": SDK_NEW})
+
+    report = _verify_webhooks(_rename_state(repo))
+
+    check = report.check("stale_symbols")
+    assert check is not None
+    assert (check.status, check.details) == ("passed", [])
+
+
+def test_stale_symbols_is_skipped_without_a_rename_plan(tmp_path: Path) -> None:
+    repo = _webhook_repo(tmp_path, {"shop/__init__.py": "", "shop/pay.py": SDK_OLD})
+    state = _rename_state(repo).model_copy(update={"plans": []})
+
+    report = _verify_webhooks(state)
+
+    assert report.check("stale_symbols") is None

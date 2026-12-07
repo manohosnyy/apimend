@@ -29,22 +29,28 @@ from apimend.models import (
     ChangeAuthHeaderSpec,
     ChangeDefaultSpec,
     ChangeEnumSpec,
+    ChangeEvent,
     ChangeTypeSpec,
+    CheckResult,
     LearnedRule,
+    ManualSpec,
     MigrationPlan,
     MoveFieldSpec,
     OperationRef,
     Patch,
     RemoveFieldSpec,
     RenameFieldSpec,
+    RenameSymbolSpec,
     RepairFeedback,
     ReplaceOperationSpec,
     RunState,
     SdkRef,
     TransformSpec,
+    VerificationReport,
 )
+from apimend.orchestrator.policy import route
 from apimend.registry.loader import load_manifest
-from apimend.tools.code_search import find_http_calls
+from apimend.tools.code_search import find_http_calls, find_sdk_calls
 from apimend.tools.openapi_spec import load_spec, load_spec_document
 from apimend.tools.sandbox import run_git
 from apimend.tools.secret_guard import find_violations
@@ -874,3 +880,157 @@ def test_fixer_prompt_for_an_sdk_plan_has_no_contract_block() -> None:
     assert "Operation: acmepay.Charge.create" in prompt
     assert "New API contract" not in prompt
     assert "no API contract excerpt" in prompt
+
+
+WRAPPED = ROOT / "examples" / "sample-repo-wrapped"
+OLD_CALL = "acmepay.Charge.create"
+NEW_CALL = "acmepay.Charges.create"
+
+
+def _sdk_plan(
+    state: RunState, transform: TransformSpec, strategy: str = "codemod"
+) -> MigrationPlan:
+    ref = SdkRef(symbols=(OLD_CALL,))
+    sites = [
+        CallSite(file=c.file, line=c.line, column=c.column, client=c.symbol, operation=ref)
+        for c in find_sdk_calls(state.source_dir, [OLD_CALL])
+    ]
+    return MigrationPlan(
+        change_id="acmepay/2027-03-01/charge-renamed",
+        strategy=strategy,  # type: ignore[arg-type]
+        operation=ref,
+        location="sdk",
+        transforms=[transform],
+        sites=sites,
+        reason="test",
+    )
+
+
+def test_static_fixer_applies_rename_symbol(tmp_path: Path) -> None:
+    repo = tmp_path / "wrapped"
+    shutil.copytree(WRAPPED, repo, ignore=shutil.ignore_patterns("__pycache__"))
+    asyncio.run(run_git(["init", "-q"], cwd=repo))
+    asyncio.run(_commit_all(repo))
+    state = RunState(repo=repo, workspace=repo)
+    plan = _sdk_plan(state, RenameSymbolSpec(from_symbol=OLD_CALL, to_symbol=NEW_CALL))
+    assert len(plan.sites) == 2
+
+    patch = asyncio.run(StaticFixer().fix([plan], state))
+
+    assert [(o.file, o.status) for o in patch.outcomes] == [
+        ("acme_ops/sdk_billing.py", "applied")
+    ] * 2
+    assert patch.files == ["acme_ops/sdk_billing.py"]
+    assert find_sdk_calls(repo, [OLD_CALL]) == []
+    assert find_violations(patch.diff) == []
+
+
+def test_static_fixer_rename_symbol_tool_error_leaves_every_site_unresolved(
+    tmp_path: Path,
+) -> None:
+    repo = tmp_path / "wrapped"
+    shutil.copytree(WRAPPED, repo, ignore=shutil.ignore_patterns("__pycache__"))
+    asyncio.run(run_git(["init", "-q"], cwd=repo))
+    asyncio.run(_commit_all(repo))
+    state = RunState(repo=repo, workspace=repo)
+    plan = _sdk_plan(state, RenameSymbolSpec(from_symbol=OLD_CALL, to_symbol=NEW_CALL))
+    # The model validates the symbols; a plan built around it reaches the tool unchecked.
+    bad = RenameSymbolSpec.model_construct(
+        transform="rename_symbol", from_symbol=OLD_CALL, to_symbol="not a symbol"
+    )
+    plan = plan.model_copy(update={"transforms": [bad]})
+
+    patch = asyncio.run(StaticFixer().fix([plan], state))
+
+    assert {o.status for o in patch.outcomes} == {"unresolved"}
+    assert len(patch.outcomes) == 2
+    assert patch.diff == ""
+
+
+def test_llm_fixer_scope_excludes_a_refused_auth_helper_file(sample_git_repo: Path) -> None:
+    """The auth codemod refuses `auth_headers` (shared with a GitHub call). An SDK site
+    that lives in that very file is glued, but the model may not edit the file."""
+    helper = "acme_shop/acmepay.py"
+    (sample_git_repo / "acme_shop" / "github.py").write_text(GITHUB, encoding="utf-8")
+    path = sample_git_repo / helper
+    path.write_text(path.read_text(encoding="utf-8") + "\nSDK_MARK = 1\n", encoding="utf-8")
+    asyncio.run(_commit_all(sample_git_repo))
+    state = RunState(repo=sample_git_repo, workspace=sample_git_repo)
+    plan = _shared_helper_plan(state)
+    line = path.read_text(encoding="utf-8").splitlines().index("SDK_MARK = 1") + 1
+    sdk_site = CallSite(
+        file=helper, line=line, column=1, client="acmepay.Charge.create", operation=ANY_OP
+    )
+    plan = plan.model_copy(update={"sites": [*plan.sites, sdk_site]})
+    returns: list[str] = []
+
+    def script(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        returns.extend(
+            str(p.content)
+            for m in messages[-1:]
+            for p in m.parts
+            if isinstance(p, ToolReturnPart | RetryFeedbackPart)
+        )
+        if sum(isinstance(m, ModelResponse) for m in messages) == 0:
+            args = {"path": helper, "old_text": "SDK_MARK = 1", "new_text": "SDK_MARK = 2"}
+            return ModelResponse(parts=[ToolCallPart("edit_file", args)])
+        report = [{"file": helper, "line": line, "status": "unresolved", "note": "refused"}]
+        return ModelResponse(parts=[ToolCallPart(info.output_tools[0].name, {"sites": report})])
+
+    patch = asyncio.run(_fixer(FunctionModel(script)).fix([plan], state))
+
+    assert any("outside what this change may edit" in r for r in returns)
+    assert "SDK_MARK = 1" in path.read_text(encoding="utf-8")
+    assert patch.diff == ""
+
+
+def test_signature_change_plan_goes_to_the_llm_and_caps_at_draft_pr(tmp_path: Path) -> None:
+    repo = tmp_path / "sig"
+    (repo / "tests").mkdir(parents=True)
+    source = f"import acmepay\n\n\ndef pay() -> object:\n    return {OLD_CALL}(amount=1)\n"
+    (repo / "pay.py").write_text(source, encoding="utf-8")
+    asyncio.run(run_git(["init", "-q"], cwd=repo))
+    asyncio.run(_commit_all(repo))
+    state = RunState(repo=repo, workspace=repo)
+    plan = _sdk_plan(state, ManualSpec(guidance="amount is now amount_cents"), "llm_edit")
+    assert [s.file for s in plan.sites] == ["pay.py"]
+    prompts: list[str] = []
+    edit = ("pay.py", f"{OLD_CALL}(amount=1)", f"{OLD_CALL}(amount_cents=1)")
+    report: list[dict[str, object]] = [
+        {"file": "pay.py", "line": 5, "status": "applied", "note": "amount_cents"}
+    ]
+
+    patch = asyncio.run(_fixer(_scripted([edit], report, prompts)).fix([plan], state))
+
+    assert [(o.status, o.by) for o in patch.outcomes] == [("applied", "llm")]
+    assert f"Operation: {OLD_CALL}" in prompts[0]
+    event = ChangeEvent(
+        change_id=plan.change_id,
+        provider="acmepay",
+        release="acmepay-2027-03-01",
+        from_version="2026-11-01",
+        to_version="2027-03-01",
+        kind="sdk-signature-changed",
+        category="breaking",
+        severity="error",
+        operation=plan.operation,
+        location="sdk",
+        pointer="",
+        fixability="auto",
+        provenance="community",
+        summary="s",
+    )
+    checks = [
+        CheckResult(name=name, status="passed", summary="")
+        for name in ("secret_guard", "tests", "contract", "critic", "stale_symbols")
+    ]
+    decision = route(
+        event,
+        call_sites=1,
+        patch=patch,
+        verification=VerificationReport(checks=checks),
+        autonomy="pr",
+    )
+
+    assert decision.action == "draft_pr"
+    assert any("sdk-signature-changed" in reason for reason in decision.reasons)

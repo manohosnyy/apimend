@@ -703,6 +703,30 @@ def apply_change_auth_header(
     """Rewrite the auth header at every `(file, line, column)` site of a change across
     the repo in one call, following imported header functions one hop. A header
     function rewritten once counts as `applied` for every site that reaches it."""
+    results, _refused = apply_change_auth_header_tracking_refusals(
+        repo_dir,
+        sites=sites,
+        header=header,
+        from_scheme=from_scheme,
+        to_scheme=to_scheme,
+        to_header=to_header,
+    )
+    return results
+
+
+def apply_change_auth_header_tracking_refusals(
+    repo_dir: Path,
+    *,
+    sites: Sequence[tuple[str, int, int]],
+    header: str,
+    from_scheme: str,
+    to_scheme: str,
+    to_header: str | None,
+) -> tuple[list[tuple[str, SiteEdit]], set[str]]:
+    """`apply_change_auth_header`, also returning the files holding a header source the
+    codemod refused (a shared or unreadable helper): a model edit must not take those
+    either. The files come from the trace, so nothing parses the detail prose."""
+    refused: set[str] = set()
     change = _validated(header, from_scheme, to_scheme, to_header)
     sources: dict[str, str] = {}
     analyses: dict[str, _HeaderAnalysis | None] = {}
@@ -749,6 +773,7 @@ def apply_change_auth_header(
         reached = [helper(file, name) for name in trace.helpers]
         reached += [helper(module_file(repo_dir, i.module), i.function) for i in trace.imported]
         outcome = _settle(change, trace, [o for _, o in reached])
+        refused.update(t for t, o in reached if t and o.status == "unresolved")
         if outcome.status == "unresolved" and not outcome.detail:
             outcome.detail = f"cannot see where the {change.header} header comes from"
         if outcome.status != "unresolved":
@@ -765,7 +790,7 @@ def apply_change_auth_header(
         new = analysis.module.visit(ApplyEdits(file_edits)).code
         if new != sources[file]:
             safe_path(repo_dir, file).write_text(new, encoding="utf-8")
-    return results
+    return results, refused
 
 
 def _is_shared(repo_dir: Path, target: str, function: str, load: _Loader) -> bool:

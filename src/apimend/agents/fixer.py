@@ -44,6 +44,7 @@ from apimend.models import (
     PayloadShapeChangeSpec,
     RemoveFieldSpec,
     RenameFieldSpec,
+    RenameSymbolSpec,
     RepairFeedback,
     ReplaceOperationSpec,
     RunState,
@@ -53,12 +54,13 @@ from apimend.models import (
     WebhookRef,
 )
 from apimend.tools import sandbox
-from apimend.tools.auth_transforms import apply_change_auth_header
+from apimend.tools.auth_transforms import apply_change_auth_header_tracking_refusals
 from apimend.tools.code_search import HTTP_CLIENTS
 from apimend.tools.openapi_spec import operation_excerpt
 from apimend.tools.operation_transforms import apply_bump_version, apply_replace_operation
 from apimend.tools.payload_transforms import apply_payload_shape_change
 from apimend.tools.repo_files import RepoFiles
+from apimend.tools.sdk_transforms import apply_rename_symbol
 from apimend.tools.transforms import SiteEdit, apply_rename_field
 from apimend.tools.value_transforms import (
     apply_change_default,
@@ -104,8 +106,11 @@ class StaticFixer:
         _log.info("fixer.patched", files=len(files), sites=len(outcomes))
         return Patch(diff=await sandbox.diff(root), files=files, outcomes=outcomes)
 
-    def apply(self, plan: MigrationPlan, state: RunState) -> list[SiteOutcome]:
-        """Apply every transform of one plan; one outcome per site."""
+    def apply(
+        self, plan: MigrationPlan, state: RunState, refused_files: set[str] | None = None
+    ) -> list[SiteOutcome]:
+        """Apply every transform of one plan; one outcome per site. `refused_files`, when
+        given, receives the files holding a header source `change_auth_header` refused."""
         # `"*"` is not a webhook: it takes the operation path below.
         if isinstance(plan.operation, WebhookRef):
             return self._apply_webhook(plan, plan.operation, state)
@@ -117,12 +122,15 @@ class StaticFixer:
                 results[key] = (status, detail)
 
         by_file: dict[str, list[CallSite]] = defaultdict(list)
+        sdk_sites = [s for s in plan.sites if s.client not in HTTP_CLIENTS]
+        renames = any(isinstance(t, RenameSymbolSpec) for t in plan.transforms)
         for site in plan.sites:
             if site.client in HTTP_CLIENTS:
                 by_file[site.file].append(site)
-            else:
+            elif not renames:
                 # SDK calls send their arguments as the payload: the transforms only
                 # understand raw HTTP calls, so these need a human or the LLM Fixer.
+                # `rename_symbol` is the one transform that reads SDK sites.
                 record(
                     (site.file, site.line, site.column),
                     "unresolved",
@@ -139,7 +147,12 @@ class StaticFixer:
                 for site in http_sites:
                     record((site.file, site.line, site.column), status, detail)
             elif isinstance(transform, ChangeAuthHeaderSpec):
-                for key, status, detail in self._auth_header(state, http_sites, transform):
+                for key, status, detail in self._auth_header(
+                    state, http_sites, transform, refused_files
+                ):
+                    record(key, status, detail)
+            elif isinstance(transform, RenameSymbolSpec):
+                for key, status, detail in self._rename_symbol(state, sdk_sites, transform):
                     record(key, status, detail)
             else:
                 for site in http_sites:
@@ -306,19 +319,42 @@ class StaticFixer:
 
     @staticmethod
     def _auth_header(
-        state: RunState, sites: list[CallSite], transform: ChangeAuthHeaderSpec
+        state: RunState,
+        sites: list[CallSite],
+        transform: ChangeAuthHeaderSpec,
+        refused_files: set[str] | None = None,
     ) -> list[tuple[Key, SiteStatus, str]]:
         """One codemod call over every HTTP site of the plan; each site keeps its own edit."""
         if not sites:
             return []
         try:
-            edits = apply_change_auth_header(
+            edits, refused = apply_change_auth_header_tracking_refusals(
                 state.source_dir,
                 sites=[(s.file, s.line, s.column) for s in sites],
                 header=transform.header,
                 from_scheme=transform.from_scheme,
                 to_scheme=transform.to_scheme,
                 to_header=transform.to_header,
+            )
+        except ToolError as exc:
+            return [((s.file, s.line, s.column), "unresolved", str(exc)) for s in sites]
+        if refused_files is not None:
+            refused_files.update(refused)
+        return [((file, e.line, e.column), e.status, e.detail) for file, e in edits]
+
+    @staticmethod
+    def _rename_symbol(
+        state: RunState, sites: list[CallSite], transform: RenameSymbolSpec
+    ) -> list[tuple[Key, SiteStatus, str]]:
+        """One codemod call over every SDK site of the plan; each site keeps its own edit."""
+        if not sites:
+            return []
+        try:
+            edits = apply_rename_symbol(
+                state.source_dir,
+                sites=[(s.file, s.line, s.column) for s in sites],
+                from_symbol=transform.from_symbol,
+                to_symbol=transform.to_symbol,
             )
         except ToolError as exc:
             return [((s.file, s.line, s.column), "unresolved", str(exc)) for s in sites]
@@ -591,6 +627,8 @@ class LLMFixer:
         self._conventions = conventions
         self._workspaces: dict[Path, Workspace] = {}
         self._codemod: dict[Path, list[SiteOutcome]] = {}
+        # Per run and plan: files holding a header source `change_auth_header` refused.
+        self._refused: dict[Path, dict[str, set[str]]] = {}
         self._agent = make_agent(
             role="fixer",
             model=model,
@@ -610,10 +648,15 @@ class LLMFixer:
 
     async def fix(self, plans: Sequence[MigrationPlan], state: RunState) -> Patch:
         root = state.source_dir
+        refused: dict[str, set[str]] = {}
         codemod = [
-            o for p in plans if p.strategy == "codemod" for o in self._static.apply(p, state)
+            o
+            for p in plans
+            if p.strategy == "codemod"
+            for o in self._static.apply(p, state, refused.setdefault(p.change_id, set()))
         ]
         self._codemod[root] = codemod
+        self._refused[root] = refused
         self._workspaces.pop(root, None)  # files may have changed under a previous one
         return await self._llm_round(plans, state, codemod, feedback=None)
 
@@ -752,11 +795,15 @@ class LLMFixer:
             diff,
             state.learned_rules,
         )
+        # A glued SDK site never takes a file whose header source the codemod refused: the
+        # obvious model edit there is exactly what the codemod would not prove safe.
+        refused = self._refused.get(root, {}).get(plan.change_id, set())
+        editable = frozenset(s.file for s in sites) - refused
         try:
             report = await run_structured(
                 self._agent,
                 prompt,
-                deps=FixerDeps(workspace, frozenset(s.file for s in sites)),
+                deps=FixerDeps(workspace, editable),
                 budget=self._budget,
             )
         except AgentError as exc:

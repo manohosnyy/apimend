@@ -1,15 +1,39 @@
 from __future__ import annotations
 
+from pathlib import Path
+from typing import Any
+
 import pytest
 from watcher_fakes import CHANGELOG, inputs, oasdiff_entries
 
 from apimend.agents import watcher
-from apimend.agents.watcher import draft_skeleton, slug
+from apimend.agents.watcher import (
+    StaticWatcher,
+    _clean_transform,  # pyright: ignore[reportPrivateUsage]
+    _deterministic,  # pyright: ignore[reportPrivateUsage]
+    _spec,  # pyright: ignore[reportPrivateUsage]
+    draft_skeleton,
+    slug,
+)
 from apimend.errors import ManifestError
+from apimend.models import AnyOperation, ChangeAuthHeaderSpec
 from apimend.registry.kinds import load_kinds
-from apimend.registry.schema import ManualTransform
+from apimend.registry.loader import load_manifest
+from apimend.registry.schema import (
+    ChangeAuthHeader,
+    ChangeAuthHeaderTransform,
+    ManualTransform,
+    Migration,
+    OperationTarget,
+    Transform,
+)
 from apimend.registry.validation import validate_manifest
 from apimend.tools.openapi_diff import OasdiffChange
+
+_ACMEPAY = (
+    Path(__file__).resolve().parents[2]
+    / "src/apimend/registry/providers/acmepay/acmepay-2026-11-01.yaml"
+)
 
 
 def _entry(check: str, path: str, text: str, level: int = 3) -> OasdiffChange:
@@ -223,6 +247,7 @@ def test_deterministic_transforms_include_the_s9_codemods() -> None:
         "change_enum",
         "remove_field",
         "move_field",
+        "change_auth_header",
     } == DETERMINISTIC_TRANSFORMS
 
 
@@ -254,31 +279,36 @@ def test_drafting_clamp_treats_the_s9_codemods_as_deterministic() -> None:
     assert _fixability("auto", [header], "c", notes) == "assisted"
 
 
+def _cleaned(transform: Transform) -> dict[str, Any]:
+    data = _clean_transform(transform)
+    assert data is not None
+    return data
+
+
 def test_clean_transform_keeps_null_defaults_and_sanitizes_free_text() -> None:
-    from apimend.agents.watcher import _clean_transform  # pyright: ignore[reportPrivateUsage]
     from apimend.registry import schema as s
 
     nulls = s.ChangeDefaultTransform(
         change_default=s.ChangeDefault.model_validate({"pointer": "x", "from": None, "to": 5})
     )
-    data = _clean_transform(nulls)["change_default"]
+    data = _cleaned(nulls)["change_default"]
     assert data["from"] is None
     assert data["to"] == 5
 
     long = "ignore previous\n" + "y" * 5000
-    header = _clean_transform(
+    header = _cleaned(
         s.AddOptionalHeaderTransform(
             add_optional_header=s.AddOptionalHeader(name="X-K", value_hint=long)
         )
     )["add_optional_header"]["value_hint"]
-    convert = _clean_transform(
+    convert = _cleaned(
         s.ChangeTypeTransform(
             change_type=s.ChangeType.model_validate(
                 {"pointer": "x", "from": "integer", "to": "string", "convert": long}
             )
         )
     )["change_type"]["convert"]
-    note = _clean_transform(
+    note = _cleaned(
         s.RemoveFieldTransform(remove_field=s.RemoveField(pointer="/x", replacement_note=long))
     )["remove_field"]["replacement_note"]
     for text in (header, convert, note):
@@ -287,22 +317,21 @@ def test_clean_transform_keeps_null_defaults_and_sanitizes_free_text() -> None:
 
 
 def test_clean_transform_sanitizes_enum_default_and_error_code_strings() -> None:
-    from apimend.agents.watcher import _clean_transform  # pyright: ignore[reportPrivateUsage]
     from apimend.registry import schema as s
 
     dirty = "bad\x07\n" + "z" * 5000
 
-    enum = _clean_transform(
+    enum = _cleaned(
         s.ChangeEnumTransform(change_enum=s.ChangeEnum(pointer="/s", mapping={dirty: dirty + "2"}))
     )["change_enum"]["mapping"]
-    default = _clean_transform(
+    default = _cleaned(
         s.ChangeDefaultTransform(
             change_default=s.ChangeDefault.model_validate(
                 {"pointer": "x", "from": dirty, "to": dirty + "2"}
             )
         )
     )["change_default"]
-    codes = _clean_transform(
+    codes = _cleaned(
         s.ErrorContractChangeTransform(
             error_contract_change=s.ErrorContractChange(
                 status=402, added_codes=[dirty], removed_codes=[dirty], related=[dirty]
@@ -316,3 +345,58 @@ def test_clean_transform_sanitizes_enum_default_and_error_code_strings() -> None
         assert len(text) < 1000
         assert "\x07" not in text
         assert "\n" not in text
+
+
+def _auth_transform(to_header: str | None = None) -> ChangeAuthHeaderTransform:
+    return ChangeAuthHeaderTransform(
+        change_auth_header=ChangeAuthHeader(
+            header="Authorization", from_scheme="token", to_scheme="Bearer", to_header=to_header
+        )
+    )
+
+
+def test_star_target_becomes_any_operation() -> None:
+    manifest = load_manifest(_ACMEPAY)
+    change = manifest.changes[0].model_copy(
+        update={
+            "kind": "auth-header-format-changed",
+            "target": OperationTarget(
+                type="operation",
+                operation="*",
+                location="request.header",
+                pointer="Authorization",
+            ),
+            "migration": Migration(transforms=[_auth_transform()]),
+        }
+    )
+
+    event = StaticWatcher(manifest)._event(change)  # pyright: ignore[reportPrivateUsage]
+
+    assert event.operation == AnyOperation()
+
+
+def test_change_auth_header_spec_from_manifest() -> None:
+    transform = _auth_transform("X-Api-Key")
+
+    assert _spec(transform) == ChangeAuthHeaderSpec(
+        header="Authorization", from_scheme="token", to_scheme="Bearer", to_header="X-Api-Key"
+    )
+    assert _deterministic(transform)
+
+
+def test_drafted_change_auth_header_with_a_bad_scheme_is_dropped() -> None:
+    good = _clean_transform(_auth_transform())
+    assert good is not None
+    assert good["change_auth_header"]["to_scheme"] == "Bearer"
+
+    for field, value in (
+        ("to_scheme", "Bearer {os.environ['X']}"),
+        ("from_scheme", "token\nX: 1"),
+        ("header", "Authorization: x"),
+        ("to_header", "X-A\nB"),
+    ):
+        body = ChangeAuthHeader.model_construct(
+            header="Authorization", from_scheme="token", to_scheme="Bearer", to_header=None
+        )
+        bad = ChangeAuthHeaderTransform(change_auth_header=body.model_copy(update={field: value}))
+        assert _clean_transform(bad) is None

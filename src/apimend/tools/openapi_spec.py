@@ -11,7 +11,7 @@ import yaml
 from pydantic import BaseModel, ConfigDict
 
 from apimend.errors import ToolError
-from apimend.models import Location, OperationRef, WebhookRef
+from apimend.models import AnyOperation, Location, OperationRef, WebhookRef
 
 HTTP_METHODS = frozenset({"get", "put", "post", "delete", "options", "head", "patch", "trace"})
 
@@ -130,10 +130,16 @@ def _inline(node: object, document: Mapping[str, Any], depth: int, budget: list[
 
 
 def operation_excerpt(
-    document: Mapping[str, Any], operation: OperationRef | WebhookRef, *, limit: int = 4000
+    document: Mapping[str, Any],
+    operation: OperationRef | WebhookRef | AnyOperation,
+    *,
+    limit: int = 4000,
 ) -> str:
     """The operation's parameters and request body, in-document `$ref`s inlined (depth
-    at most 4), as compact JSON cut to `limit` characters. "" if the spec lacks it."""
+    at most 4), as compact JSON cut to `limit` characters. "" if the spec lacks it, and
+    for `"*"`, which is no one operation."""
+    if isinstance(operation, AnyOperation):
+        return ""
     if isinstance(operation, WebhookRef):
         hook = webhook_operation(document, operation.event)
         if hook is None or hook.get("requestBody") is None:

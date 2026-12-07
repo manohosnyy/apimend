@@ -24,6 +24,7 @@ from apimend.log import get_logger
 from apimend.models import (
     AddOptionalHeaderSpec,
     AddRequiredFieldSpec,
+    AnyOperation,
     BumpVersionSpec,
     ChangeDefaultSpec,
     ChangeEnumSpec,
@@ -89,7 +90,7 @@ def required_operations(plans: Sequence[MigrationPlan], patch: Patch) -> set[Ope
     required: set[OperationRef] = set()
     for plan in plans:
         operation = plan.operation
-        if isinstance(operation, WebhookRef):
+        if isinstance(operation, WebhookRef | AnyOperation):
             continue
         if plan.strategy == "codemod" or (
             plan.strategy == "llm_edit" and plan.change_id in applied

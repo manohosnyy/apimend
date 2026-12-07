@@ -56,7 +56,27 @@ class WebhookRef(BaseModel):
         return hash(("webhook", self.event))
 
 
-TargetRef = OperationRef | WebhookRef
+class AnyOperation(BaseModel):
+    """Every operation of the provider: a manifest target of `operation: "*"` (auth kinds only)."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    any: Literal["*"] = "*"
+
+    def __str__(self) -> str:
+        return "*"
+
+    def __hash__(self) -> int:
+        return hash("*")
+
+
+TargetRef = OperationRef | WebhookRef | AnyOperation
+# An auth scheme is an RFC 7235 token; a header name is `[A-Za-z0-9-]+`. The one place the
+# patterns live: the registry schema, the Watcher and the auth codemod all use them.
+AUTH_SCHEME_PATTERN = r"^[A-Za-z][A-Za-z0-9._~+-]*$"
+AUTH_SCHEME_MAX = 40
+HEADER_NAME_PATTERN = r"^[A-Za-z0-9-]+$"
+HEADER_NAME_MAX = 100
 WebhookLocation = Literal["payload", "header"]
 TargetLocation = Location | WebhookLocation
 
@@ -197,6 +217,19 @@ class AddOptionalHeaderSpec(BaseModel):
     value_hint: str
 
 
+class ChangeAuthHeaderSpec(BaseModel):
+    """`change_auth_header`: the credential in `header` is sent with scheme `to_scheme`
+    instead of `from_scheme`, and/or in header `to_header`. The credential is never touched."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    transform: Literal["change_auth_header"] = "change_auth_header"
+    header: str
+    from_scheme: str
+    to_scheme: str
+    to_header: str | None = None
+
+
 class ErrorContractChangeSpec(BaseModel):
     """`error_contract_change`: error responses with `status` gain/lose error codes."""
 
@@ -230,6 +263,7 @@ TransformSpec = Annotated[
     | MoveFieldSpec
     | ChangeTypeSpec
     | AddOptionalHeaderSpec
+    | ChangeAuthHeaderSpec
     | ErrorContractChangeSpec
     | ManualSpec,
     Field(discriminator="transform"),
@@ -244,6 +278,7 @@ DETERMINISTIC_TRANSFORMS: frozenset[str] = frozenset(
         "change_enum",
         "remove_field",
         "move_field",
+        "change_auth_header",
     }
 )
 # Transforms a codemod can apply to a webhook handler without a model.

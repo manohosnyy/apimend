@@ -493,3 +493,97 @@ def test_webhook_targets_still_take_only_payload_shape_change_and_manual() -> No
 
     with pytest.raises(ValidationError, match="webhook targets take only payload_shape_change"):
         Manifest.model_validate(_with_change(change))
+
+
+def _auth_change(
+    *, operation: str = "*", location: str = "request.header", pointer: str = "Authorization"
+) -> dict[str, Any]:
+    data = _valid()
+    change = _change(data)
+    change["kind"] = "auth-header-format-changed"
+    change["target"] = {
+        "type": "operation",
+        "operation": operation,
+        "location": location,
+        "pointer": pointer,
+    }
+    change["migration"] = {
+        "transforms": [
+            {
+                "change_auth_header": {
+                    "header": "Authorization",
+                    "from_scheme": "token",
+                    "to_scheme": "Bearer",
+                }
+            }
+        ]
+    }
+    return data
+
+
+def test_change_auth_header_round_trips() -> None:
+    from apimend.models import AnyOperation
+    from apimend.registry.schema import ChangeAuthHeaderTransform
+
+    manifest = Manifest.model_validate(_auth_change())
+    change = manifest.changes[0]
+
+    assert change.target.ref == AnyOperation()
+    [transform] = change.migration.transforms
+    assert isinstance(transform, ChangeAuthHeaderTransform)
+    assert transform.change_auth_header.to_header is None
+    dumped = manifest.model_dump(mode="json", by_alias=True, exclude_none=True)
+    assert Manifest.model_validate(dumped) == manifest
+
+
+@pytest.mark.parametrize(
+    "to_scheme",
+    ["Bearer {os.environ['X']}", "Bearer sk_live_abcdefghijklmnop", "Bearer\nX-Evil: 1", ""],
+)
+def test_change_auth_header_rejects_an_injected_scheme(to_scheme: str) -> None:
+    data = _auth_change()
+    _change(data)["migration"]["transforms"][0]["change_auth_header"]["to_scheme"] = to_scheme
+
+    with pytest.raises(ValidationError):
+        Manifest.model_validate(data)
+
+
+def test_change_auth_header_rejects_an_injected_header_name() -> None:
+    data = _auth_change()
+    _change(data)["migration"]["transforms"][0]["change_auth_header"]["to_header"] = "X-A\nB: 1"
+
+    with pytest.raises(ValidationError):
+        Manifest.model_validate(data)
+
+
+def test_star_operation_needs_a_header_location() -> None:
+    with pytest.raises(ValidationError, match=r"request\.header"):
+        Manifest.model_validate(_auth_change(location="request.body", pointer="/source"))
+
+    with pytest.raises(ValidationError):
+        Manifest.model_validate(_auth_change(operation="**"))
+
+
+def test_change_auth_header_header_matches_the_pointer() -> None:
+    Manifest.model_validate(_auth_change(pointer="authorization"))
+
+    with pytest.raises(ValidationError, match="pointer"):
+        Manifest.model_validate(_auth_change(pointer="X-Api-Key"))
+    with pytest.raises(ValidationError, match=r"request\.header"):
+        Manifest.model_validate(
+            _auth_change(
+                operation="POST /v1/charges", location="request.body", pointer="Authorization"
+            )
+        )
+
+
+def test_change_auth_header_must_change_something() -> None:
+    data = _auth_change()
+    body = _change(data)["migration"]["transforms"][0]["change_auth_header"]
+    body["to_scheme"] = "TOKEN"
+
+    with pytest.raises(ValidationError, match="changes nothing"):
+        Manifest.model_validate(data)
+
+    body["to_header"] = "X-Api-Key"
+    Manifest.model_validate(data)

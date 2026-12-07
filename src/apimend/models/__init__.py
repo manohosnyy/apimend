@@ -1,12 +1,18 @@
 """Shared typed state passed between pipeline stages. Imports nothing from apimend."""
 
 from apimend.models.change import (
+    AUTH_SCHEME_MAX,
+    AUTH_SCHEME_PATTERN,
     DETERMINISTIC_TRANSFORMS,
+    HEADER_NAME_MAX,
+    HEADER_NAME_PATTERN,
     WEBHOOK_CODEMODS,
     AddOptionalHeaderSpec,
     AddRequiredFieldSpec,
+    AnyOperation,
     BumpVersionSpec,
     Category,
+    ChangeAuthHeaderSpec,
     ChangeDefaultSpec,
     ChangeEnumSpec,
     ChangeEvent,
@@ -68,9 +74,13 @@ from apimend.models.verification import (
 )
 
 __all__ = [
+    "AUTH_SCHEME_MAX",
+    "AUTH_SCHEME_PATTERN",
     "DETERMINISTIC_TRANSFORMS",
     "DIGEST_SITE_LIMIT",
     "DIGEST_TEXT_LIMIT",
+    "HEADER_NAME_MAX",
+    "HEADER_NAME_PATTERN",
     "MAX_DIGEST_ENTRIES",
     "MAX_DIGEST_SITES",
     "MAX_INSTRUCTION_CHARS",
@@ -79,10 +89,12 @@ __all__ = [
     "Action",
     "AddOptionalHeaderSpec",
     "AddRequiredFieldSpec",
+    "AnyOperation",
     "Autonomy",
     "BumpVersionSpec",
     "CallSite",
     "Category",
+    "ChangeAuthHeaderSpec",
     "ChangeDefaultSpec",
     "ChangeEnumSpec",
     "ChangeEvent",

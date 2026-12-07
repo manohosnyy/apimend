@@ -13,7 +13,10 @@ leading `"<from_scheme> "` text of an f-string, a string literal, `"..." + expr`
 `"...".format(...)` or `"..." % expr`. The credential expression after it is never
 touched, and nothing but the validated `to_scheme` / `to_header` is ever written. A
 header function also called from code that is not a traced provider call is left alone.
-Anything it cannot see is `unresolved`, for the LLM Fixer or a human.
+A client that can send auth outside its headers (built with `auth=`, `transport=`,
+`mounts=`, `event_hooks=` or `*` / `**` arguments, or whose `.auth`, `.mount`, `.hooks`
+or `.event_hooks` is used) makes every site through it `unresolved`. Anything it cannot
+see is `unresolved`, for a human (the LLM Fixer never takes a site this codemod refused).
 """
 
 from __future__ import annotations
@@ -59,6 +62,10 @@ _HTTP_METHODS = frozenset(
     {"get", "post", "put", "patch", "delete", "head", "options", "request", "send", "stream"}
 )
 _RANK: dict[SiteStatus, int] = {"not_present": 0, "applied": 1, "unresolved": 2}
+# A client built with one of these, or whose attribute is used, can send auth that never
+# shows in its headers (an auth object, transport, adapter or hook).
+_HIDDEN_AUTH_KWARGS = ("auth", "transport", "mounts", "event_hooks")
+_HIDDEN_AUTH_ATTRS = frozenset({"auth", "mount", "hooks", "event_hooks"})
 _STORES = (ExpressionContext.STORE, ExpressionContext.DEL)
 Position = tuple[int, int]
 
@@ -85,6 +92,14 @@ class _Source:
 
     value: cst.BaseExpression
     key: cst.SimpleString | None = None
+
+
+class _HiddenAuth(SiteDecision):
+    """The client can send auth the codemod cannot see: every site through it is
+    `unresolved`, even one that sets the header itself (the client may override it)."""
+
+    def __init__(self, detail: str) -> None:
+        super().__init__("unresolved", detail)
 
 
 @dataclass(frozen=True)
@@ -259,6 +274,8 @@ class _HeaderAnalysis(PayloadAnalysis):
         and the client may also serve calls that are not the provider's."""
         if isinstance(item, SiteDecision):
             return _Trace(status=item.status, detail=item.detail)
+        if isinstance(item.client, _HiddenAuth):
+            return _Trace(status="unresolved", detail=item.client.detail)
         trace = _Trace()
         try:
             self._resolve_all(item.own, trace)
@@ -312,23 +329,34 @@ class _HeaderAnalysis(PayloadAnalysis):
         ctor = self._client_ctor(stores[0]) if len(stores) == 1 else None
         if ctor is None or self._declared(name, nodes) or self._used_in_nested(name, nodes):
             return None
-        if any(a.star for a in ctor.args) or any(
-            a.keyword and a.keyword.value == "auth" for a in ctor.args
-        ):
-            raise SiteDecision("unresolved", f"{self._hidden}: `{name}` is built with `auth=`")
+        keywords = {a.keyword.value for a in ctor.args if a.keyword is not None}
+        for keyword in _HIDDEN_AUTH_KWARGS:
+            if keyword in keywords:
+                raise _HiddenAuth(f"{self._hidden}: `{name}` is built with `{keyword}=`")
+        if any(a.star for a in ctor.args):
+            raise _HiddenAuth(f"{self._hidden}: `{name}` is built with `*` / `**` arguments")
         sources = [
             _Source(a.value) for a in ctor.args if a.keyword and a.keyword.value == "headers"
         ]
-        for node in nodes:
-            if not (
-                self._is_name(node, name) and self._contexts.get(node) == ExpressionContext.LOAD
+        uses = [
+            n
+            for n in nodes
+            if self._is_name(n, name) and self._contexts.get(n) == ExpressionContext.LOAD
+        ]
+        for node in uses:
+            attr = self._parents[node]
+            if (
+                isinstance(attr, cst.Attribute)
+                and attr.value is node
+                and attr.attr.value in _HIDDEN_AUTH_ATTRS
             ):
-                continue
+                raise _HiddenAuth(
+                    f"{self._hidden}: `{name}.{attr.attr.value}` can add auth outside the headers"
+                )
+        for node in uses:
             attr = self._parents[node]
             if not isinstance(attr, cst.Attribute) or attr.value is not node:
                 raise SiteDecision("unresolved", f"{self._hidden}: `{name}` is used elsewhere")
-            if attr.attr.value == "auth":
-                raise SiteDecision("unresolved", f"{self._hidden}: `{name}.auth` is set")
             if attr.attr.value in _HTTP_METHODS and not self._is_site(attr):
                 raise SiteDecision(
                     "unresolved", f"`{name}` also sends calls that are not the provider's"

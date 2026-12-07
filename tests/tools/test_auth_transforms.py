@@ -883,3 +883,120 @@ def test_pins_quoting_and_fstring_forms(value: str, expected: str, credential: s
     assert statuses(edits) == ["applied"]
     assert new == source.replace(value, expected)
     assert new.count(credential) == source.count(credential) == 1
+
+
+@pytest.mark.parametrize(
+    ("setup", "hidden"),
+    [
+        (
+            's = requests.Session(); s.headers.update({"Accept": "json"}); '
+            's.mount("https://", AuthAdapter())',
+            "`s.mount`",
+        ),
+        (
+            's = httpx.Client(transport=AuthTransport(), headers={"Accept": "x"})',
+            "`transport=`",
+        ),
+        (
+            's = httpx.Client(event_hooks={"request": [sign]}, headers={"Accept": "x"})',
+            "`event_hooks=`",
+        ),
+        (
+            's = httpx.Client(mounts={"https://": AuthTransport()}, headers={"Accept": "x"})',
+            "`mounts=`",
+        ),
+        (
+            's = requests.Session(); s.headers.update({"Accept": "json"}); '
+            's.hooks["response"].append(sign)',
+            "`s.hooks`",
+        ),
+        (
+            's = requests.Session(); s.headers.update({"Accept": "json"}); s.auth = AcmeAuth()',
+            "`s.auth`",
+        ),
+        ('s = httpx.Client(auth=AcmeAuth(), headers={"Accept": "x"})', "`auth=`"),
+        (
+            's = httpx.Client(headers={"Accept": "x"}); s.event_hooks["request"] = [sign]',
+            "`s.event_hooks`",
+        ),
+        ('s = httpx.Client(headers={"Accept": "x"}, **options)', "`**`"),
+    ],
+    ids=[
+        "mount",
+        "transport",
+        "event-hooks",
+        "mounts",
+        "hooks",
+        "auth-attr",
+        "auth-kwarg",
+        "event-hooks-attr",
+        "kwargs",
+    ],
+)
+def test_a_client_with_hidden_auth_is_unresolved(setup: str, hidden: str) -> None:
+    """Auth added by an adapter, transport, hook or auth object never shows in the
+    headers, and the recorder can't see it either: never `not_present`."""
+    source = _src(
+        f"""
+        import httpx
+        import requests
+        from vendor.auth import AcmeAuth, AuthAdapter, AuthTransport, options, sign
+
+        def sync() -> None:
+            {setup}
+            s.get("https://api.acmepay.example/v1/charges")
+        """
+    )
+
+    new, edits, _ = run(source, [at(source, "s.get(")])
+
+    assert statuses(edits) == ["unresolved"]
+    assert hidden in edits[0].detail
+    assert "Authorization" in edits[0].detail
+    assert new == source
+
+
+def test_hidden_client_auth_beats_a_call_level_header() -> None:
+    """The transport may rewrite the header the call sets: the site is unresolved."""
+    source = _src(
+        """
+        import httpx
+        from vendor.auth import AuthTransport
+
+        def sync(key: str) -> None:
+            s = httpx.Client(transport=AuthTransport())
+            s.get("https://acme.example/v1/charges", headers={"Authorization": f"token {key}"})
+        """
+    )
+
+    new, edits, _ = run(source, [at(source, "s.get(")])
+
+    assert statuses(edits) == ["unresolved"]
+    assert "`transport=`" in edits[0].detail
+    assert new == source
+
+
+@pytest.mark.parametrize(
+    "setup",
+    [
+        's = httpx.Client(headers={"Accept": "x"}, timeout=10)',
+        's = requests.Session(); s.headers.update({"Accept": "json"}); s.verify = False',
+    ],
+    ids=["httpx-headers", "session-settings"],
+)
+def test_an_unauthenticated_client_stays_not_present(setup: str) -> None:
+    source = _src(
+        f"""
+        import httpx
+        import requests
+
+        def sync() -> None:
+            {setup}
+            s.get("https://api.acmepay.example/v1/charges")
+        """
+    )
+
+    new, edits, _ = run(source, [at(source, "s.get(")])
+
+    assert statuses(edits) == ["not_present"]
+    assert new == source

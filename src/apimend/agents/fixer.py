@@ -102,6 +102,7 @@ class StaticFixer:
 
     def apply(self, plan: MigrationPlan, state: RunState) -> list[SiteOutcome]:
         """Apply every transform of one plan; one outcome per site."""
+        # `"*"` is not a webhook: it takes the operation path below.
         if isinstance(plan.operation, WebhookRef):
             return self._apply_webhook(plan, plan.operation, state)
         results: dict[Key, tuple[SiteStatus, str]] = {}

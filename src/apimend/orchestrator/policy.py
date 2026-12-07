@@ -150,6 +150,7 @@ def _decision(event: ChangeEvent, caps: Sequence[tuple[Action, str]]) -> Decisio
 def unfollowed_notes(event: ChangeEvent, impact: ImpactReport | None) -> list[str]:
     """The notes of a webhook change's analysis: handler references the resolver saw
     but could not follow. Other changes' notes (an LLM pass that stopped) don't count."""
+    # `"*"` is no webhook, so its notes (LLM pass stopped) don't count here either.
     if impact is None or not isinstance(event.operation, WebhookRef):
         return []
     return list(impact.notes)

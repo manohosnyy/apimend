@@ -9,9 +9,10 @@ from typing import Any
 import pytest
 
 from apimend.errors import ToolError
-from apimend.models import OperationRef
+from apimend.models import AnyOperation, OperationRef
 from apimend.tools.contract_check import (
     RecordedRequest,
+    _requests_to,  # pyright: ignore[reportPrivateUsage]
     find_missing_fields,
     find_missing_header,
     find_stale_fields,
@@ -422,3 +423,12 @@ def test_change_type_before_after_is_caught_by_validate_requests(spec: dict[str,
 
     assert len(before.violations) >= 1
     assert after.violations == []
+
+
+def test_requests_to_any_operation_yields_every_spec_request(spec: dict[str, Any]) -> None:
+    inside = [_post({}), _get(f"{API}/v1/charges")]
+    outside = _get(f"{API}/v1/nope")
+
+    yielded = [r for r, _ in _requests_to([*inside, outside], spec, AnyOperation())]
+
+    assert yielded == inside

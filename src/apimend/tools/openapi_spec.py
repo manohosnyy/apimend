@@ -136,10 +136,21 @@ def operation_excerpt(
     limit: int = 4000,
 ) -> str:
     """The operation's parameters and request body, in-document `$ref`s inlined (depth
-    at most 4), as compact JSON cut to `limit` characters. "" if the spec lacks it, and
-    for `"*"`, which is no one operation."""
+    at most 4), as compact JSON cut to `limit` characters. "" if the spec lacks it. For
+    `"*"`, which is no one operation, the security schemes and top-level `security`."""
     if isinstance(operation, AnyOperation):
-        return ""
+        components = document.get("components")
+        schemes = (
+            cast(Mapping[str, Any], components).get("securitySchemes")
+            if isinstance(components, Mapping)
+            else None
+        )
+        excerpt = {
+            k: v
+            for k, v in (("securitySchemes", schemes), ("security", document.get("security")))
+            if v
+        }
+        return _compact(_inline(excerpt, document, 0, [_MAX_NODES]), limit) if excerpt else ""
     if isinstance(operation, WebhookRef):
         hook = webhook_operation(document, operation.event)
         if hook is None or hook.get("requestBody") is None:

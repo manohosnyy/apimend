@@ -28,7 +28,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from werkzeug.datastructures import Headers, ImmutableMultiDict
 
 from apimend.errors import ToolError
-from apimend.models import CheckResult, ContractViolation, OperationRef
+from apimend.models import AnyOperation, CheckResult, ContractViolation, OperationRef
 from apimend.tools.checks import TEST_TIMEOUT, run_tests
 from apimend.tools.http_resolver import match_path, strip_server
 from apimend.tools.openapi_spec import SpecIndex
@@ -345,14 +345,20 @@ def find_missing_header(
 
 
 def _requests_to(
-    recordings: Sequence[RecordedRequest], spec: Mapping[str, Any], operation: OperationRef
+    recordings: Sequence[RecordedRequest],
+    spec: Mapping[str, Any],
+    operation: OperationRef | AnyOperation,
 ) -> Iterator[tuple[RecordedRequest, str]]:
-    """The recorded requests that `spec` maps to `operation`, with their paths."""
+    """The recorded requests that `spec` maps to `operation`, with their paths. For
+    `"*"`, every request that maps to some operation of `spec`."""
     index = SpecIndex.from_document(spec)
     for request in recordings:
         path = strip_server(request.url, index.servers)
         method = request.method.upper()
-        if path is not None and _operation_of(method, path, index) == operation:
+        if path is None:
+            continue
+        found = _operation_of(method, path, index)
+        if found is not None and (isinstance(operation, AnyOperation) or found == operation):
             yield request, path
 
 

@@ -9,7 +9,7 @@ import pytest
 import yaml
 
 from apimend.errors import ToolError
-from apimend.models import Location, OperationRef, WebhookRef
+from apimend.models import AnyOperation, Location, OperationRef, WebhookRef
 from apimend.tools.openapi_spec import (
     SpecIndex,
     load_spec,
@@ -351,3 +351,20 @@ def test_operation_excerpt_for_a_webhook(fixtures_dir: Path) -> None:
     new = json.loads((fixtures_dir / "acmepay" / "openapi-2026-11-01.json").read_text())
     assert "payment_method" in operation_excerpt(new, WebhookRef(event="charge.succeeded"))
     assert operation_excerpt(new, WebhookRef(event="nope")) == ""
+
+
+def test_operation_excerpt_for_any_operation_shows_security_schemes() -> None:
+    doc: dict[str, Any] = {
+        "components": {"securitySchemes": {"key": {"type": "http", "scheme": "bearer"}}},
+        "security": [{"key": []}],
+        "paths": {"/a": {"get": {}}},
+    }
+
+    excerpt = json.loads(operation_excerpt(doc, AnyOperation()))
+
+    assert excerpt == {
+        "securitySchemes": {"key": {"type": "http", "scheme": "bearer"}},
+        "security": [{"key": []}],
+    }
+    assert operation_excerpt({"paths": {}}, AnyOperation()) == ""
+    assert len(operation_excerpt(doc, AnyOperation(), limit=20)) <= 20

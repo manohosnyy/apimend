@@ -26,6 +26,7 @@ from apimend.models import (
     VerificationReport,
     WebhookRef,
 )
+from apimend.registry.kinds import load_kinds
 
 ACTION_ORDER: tuple[Action, ...] = ("skip", "report", "digest", "issue", "draft_pr", "pr")
 
@@ -40,6 +41,26 @@ def _fixability_cap(event: ChangeEvent) -> tuple[Action, str]:
     if event.fixability == "assisted":
         return "draft_pr", "fixability `assisted`: at most a draft PR"
     return "issue", "fixability `report_only`: no code fix exists"
+
+
+AUTH_FLOW_REASON = "auth flow change: draft PR at most, human review required (manifest spec §11)"
+
+
+def _kind_cap(event: ChangeEvent) -> tuple[Action, str] | None:
+    """The cap of a registry kind's `max_fixability` (`kinds.yaml`), whatever the manifest
+    says: manifest spec §11 holds for a manifest that never ran registry CI. oasdiff kinds,
+    unknown kinds and kinds with no ceiling have none."""
+    kind = load_kinds().registry_kind(event.kind)
+    if kind is None or kind.max_fixability is None or kind.max_fixability == "auto":
+        return None
+    if kind.max_fixability == "assisted":
+        reason = (
+            AUTH_FLOW_REASON
+            if kind.kind == "auth-flow-changed"
+            else f"kind `{kind.kind}`: at most a draft PR"
+        )
+        return "draft_pr", reason
+    return "issue", f"kind `{kind.kind}`: no code fix exists"
 
 
 def _trust_cap(event: ChangeEvent) -> tuple[Action, str]:
@@ -111,8 +132,10 @@ def route(
         return Decision(
             change_id=event.change_id, action="skip", reasons=["no affected call sites"]
         )
+    kind_cap = _kind_cap(event)
     caps: list[tuple[Action, str]] = [
         _fixability_cap(event),
+        *([kind_cap] if kind_cap else []),
         _trust_cap(event),
         _llm_cap(event, patch, llm_found),
         _verifier_cap(event, patch, verification),

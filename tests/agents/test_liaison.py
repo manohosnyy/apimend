@@ -12,6 +12,7 @@ from apimend.errors import GitHubError
 from apimend.models import (
     Action,
     CallSite,
+    ChangeAuthHeaderSpec,
     ChangeDefaultSpec,
     ChangeEvent,
     ChangeRequest,
@@ -510,3 +511,59 @@ def test_pr_body_lists_error_contract_codes() -> None:
 
     assert "**Errors:** HTTP 402: added card_declined; removed declined" in pr.body
     assert "related" not in pr.body.split("**Errors:**")[1].splitlines()[0]
+
+
+def test_report_only_change_shows_admin_action() -> None:
+    state = _state({A: "issue"})
+    event = state.events[0].model_copy(
+        update={"fixability": "report_only", "guidance": "Add `refunds:write` | now."}
+    )
+    state = state.model_copy(update={"events": [event], "patch": None})
+
+    (issue,) = _compose(state)
+
+    assert "**Admin action needed:** no code change in this repo fixes this.\n" in issue.body
+    assert "> Add `refunds:write` \\| now." in issue.body
+    assert "| not changed |" in issue.body
+    assert "\n> Exchange" not in issue.body
+
+
+def test_all_report_only_issue_intro() -> None:
+    state = _state({A: "issue", B: "issue"})
+    events = [e.model_copy(update={"fixability": "report_only"}) for e in state.events]
+    state = state.model_copy(update={"events": events, "patch": None})
+
+    (issue,) = _compose(state)
+
+    assert issue.body.startswith(
+        "2 changes in acmepay API 2026-11-01 need action outside this repo's code."
+    )
+
+
+def test_issue_intro_unchanged_when_not_all_report_only() -> None:
+    state = _state({A: "issue", B: "issue"})
+    events = [state.events[0].model_copy(update={"fixability": "report_only"}), state.events[1]]
+    state = state.model_copy(update={"events": events})
+
+    (issue,) = _compose(state)
+
+    assert "could not be fixed and verified automatically" in issue.body
+
+
+def test_pr_body_notes_an_auth_header_change() -> None:
+    state = _with_transforms(
+        ChangeAuthHeaderSpec(header="Authorization", from_scheme="token", to_scheme="Bearer"),
+    )
+
+    (pr,) = _compose(state)
+
+    assert "**Auth header:** `Authorization` now uses the `Bearer` scheme" in pr.body
+    assert "is sent as" not in pr.body
+
+    renamed = _with_transforms(
+        ChangeAuthHeaderSpec(
+            header="Authorization", from_scheme="token", to_scheme="Bearer", to_header="X-Auth"
+        ),
+    )
+    (pr2,) = _compose(renamed)
+    assert "scheme and is sent as `X-Auth`" in pr2.body

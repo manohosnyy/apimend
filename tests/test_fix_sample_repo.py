@@ -9,7 +9,12 @@ from pathlib import Path
 import pytest
 from typer.testing import CliRunner, Result
 
+from apimend.agents.liaison import StaticLiaison
 from apimend.cli import app
+from apimend.orchestrator.pipeline import fix as run_pipeline_fix
+from apimend.orchestrator.policy import route_all
+from apimend.registry.loader import load_manifest
+from apimend.tools.openapi_spec import SpecIndex, load_spec_document
 from apimend.tools.sandbox import run_git
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -348,3 +353,65 @@ def test_fix_pins_the_old_default_and_verifies(
     diff = _git(sample_git_repo, "diff", "main", BRANCH, "--", "acme_shop/billing.py")
     assert '{"customer": customer, "limit": 10} if customer else {"limit": 10}' in diff
     assert "| contract | passed |" in report.read_text(encoding="utf-8")
+
+
+def test_fix_migrates_the_auth_scheme_and_reports_the_scope(
+    sample_git_repo: Path, sample_python: Path, tmp_path: Path
+) -> None:
+    manifest = ROOT / "tests/fixtures/manifests/acmepay-auth.yaml"
+    report = tmp_path / "apimend-report.md"
+    # The auth manifest changes no payload, so the new spec is the old one at the new version.
+    new_spec = json.loads(OLD_SPEC.read_text(encoding="utf-8"))
+    new_spec["info"]["version"] = "2026-11-01"
+    to_spec = tmp_path / "openapi-auth.json"
+    to_spec.write_text(json.dumps(new_spec), encoding="utf-8")
+    # The repo's own test pins the old scheme; a team adopting Bearer updates it first.
+    pinned = sample_git_repo / "tests" / "test_billing.py"
+    pinned.write_text(
+        pinned.read_text(encoding="utf-8").replace('== "token test-key', '== "Bearer test-key'),
+        encoding="utf-8",
+    )
+    _git(sample_git_repo, "add", "-A")
+    _git(sample_git_repo, "-c", "user.name=t", "-c", "user.email=t@e", "commit", "-qm", "bearer")
+
+    result = _fix(sample_git_repo, sample_python, report, manifest=manifest, to_spec=to_spec)
+
+    assert result.exit_code == 0, result.stderr + result.stdout
+    changed = _git(sample_git_repo, "diff", "--name-only", "main", BRANCH).split()
+    assert changed == ["acme_shop/acmepay.py"]
+    diff = _git(sample_git_repo, "diff", "main", BRANCH)
+    added = [ln for ln in diff.splitlines() if ln.startswith("+") and not ln.startswith("+++")]
+    removed = [ln for ln in diff.splitlines() if ln.startswith("-") and not ln.startswith("---")]
+    assert len(added) == 1
+    assert len(removed) == 1
+    assert "f\"token {os.environ['ACMEPAY_API_KEY']}\"" in removed[0]
+    assert "f\"Bearer {os.environ['ACMEPAY_API_KEY']}\"" in added[0]
+    text = report.read_text(encoding="utf-8")
+    assert "| contract | passed |" in text
+    assert "refunds:write" in text
+    # `fix --local` renders no deliveries, so route and compose the same run directly.
+    old_doc = load_spec_document(OLD_SPEC)
+    state = asyncio.run(
+        run_pipeline_fix(
+            sample_git_repo,
+            load_manifest(manifest),
+            SpecIndex.from_document(old_doc),
+            new_spec,
+            python=sample_python,
+            branch="apimend/auth-deliveries",
+            from_document=old_doc,
+        )
+    ).state
+    routed = state.model_copy(update={"decisions": route_all(state, "pr")})
+    deliveries = asyncio.run(StaticLiaison().compose(routed))
+    by_kind = {d.kind: d for d in deliveries}
+    assert set(by_kind) == {"pull_request", "issue"}
+    assert by_kind["pull_request"].change_ids == ["acmepay/2026-11-01/auth-bearer"]
+    assert "**Auth header:** `Authorization` now uses the `Bearer` scheme" in (
+        by_kind["pull_request"].body
+    )
+    issue = by_kind["issue"]
+    assert issue.change_ids == ["acmepay/2026-11-01/refunds-scope"]
+    assert "**Admin action needed:**" in issue.body
+    assert "refunds:write" in issue.body
+    assert issue.body.startswith("1 change in acmepay API 2026-11-01 need action outside")

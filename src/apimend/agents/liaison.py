@@ -19,6 +19,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from apimend.agents.base import ModelSpec, RunBudget, load_prompt, make_agent, run_structured
 from apimend.agents.repo_tools import repo_data
 from apimend.models import (
+    ChangeAuthHeaderSpec,
     ChangeDefaultSpec,
     ChangeEvent,
     ChangeRequest,
@@ -272,6 +273,14 @@ def _transform_notes(event: ChangeEvent) -> list[str]:
                 if codes
             ]
             notes.append(f"**Errors:** HTTP {spec.status}: " + "; ".join(parts))
+        elif isinstance(spec, ChangeAuthHeaderSpec):
+            note = (
+                f"**Auth header:** `{_code(spec.header)}` now uses the "
+                f"`{_code(spec.to_scheme)}` scheme"
+            )
+            if spec.to_header:
+                note += f" and is sent as `{_code(spec.to_header)}`"
+            notes.append(note)
     return notes
 
 
@@ -290,7 +299,11 @@ def _change_section(state: RunState, event: ChangeEvent, decision: Decision) -> 
     lines = [f"### `{event.change_id}`", "", _text(event.summary.strip()), "", meta, ""]
     lines += [f"**Routing:** {_cell('; '.join(decision.reasons))}", ""]
     lines += [f"**Edited by:** {edited_by(list(outcomes.values()))}", ""]
-    if event.guidance:
+    if event.fixability == "report_only":
+        lines += ["**Admin action needed:** no code change in this repo fixes this.", ""]
+        if event.guidance:
+            lines += [f"> {_cell(event.guidance.strip())}", ""]
+    elif event.guidance:
         lines += [f"> {_cell(event.guidance.strip())}", ""]
     notes = _transform_notes(event)
     if notes:
@@ -453,10 +466,13 @@ class StaticLiaison:
             action = "draft_pr" if draft else "pr"
         else:
             title = f"{provider} API {new}: action needed"
-            intro = (
-                f"{n} {noun} in {provider} API {new} affect this repo "
-                "and could not be fixed and verified automatically."
-            )
+            if all(events[i].fixability == "report_only" for i in ids):
+                intro = f"{n} {noun} in {provider} API {new} need action outside this repo's code."
+            else:
+                intro = (
+                    f"{n} {noun} in {provider} API {new} affect this repo "
+                    "and could not be fixed and verified automatically."
+                )
             action = "issue"
         lines = [intro, "", "## Changes", ""]
         for decision in decisions:

@@ -395,7 +395,8 @@ def test_llm_fixer_auth_diff_that_changes_the_env_var_is_rejected(sample_git_rep
     guard = result.check("secret_guard")
     assert guard is not None
     assert guard.status == "failed"
-    assert any("OTHER_KEY" in d or "ACMEPAY_API_KEY" in d for d in guard.details)
+    assert any("OTHER_KEY" in d for d in guard.details)
+    assert any("ACMEPAY_API_KEY" in d for d in guard.details)
     assert not result.passed
 
 

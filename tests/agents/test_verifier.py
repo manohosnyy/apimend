@@ -846,6 +846,24 @@ def test_stale_symbols_fails_when_an_old_call_remains(tmp_path: Path) -> None:
     assert not report.passed
 
 
+def test_sdk_outcomes_are_not_unreached(tmp_path: Path) -> None:
+    """An SDK call sends no HTTP request, so no recording can be required from its site."""
+    repo = _webhook_repo(tmp_path, {"shop/__init__.py": "", "shop/pay.py": SDK_NEW})
+    state = _rename_state(repo)
+    outcome = SiteOutcome(
+        change_id=state.plans[0].change_id,
+        file="shop/pay.py",
+        line=5,
+        column=12,
+        status="applied",
+    )
+    patch = Patch(diff="d", files=["shop/pay.py"], outcomes=[outcome])
+
+    unreached = StaticVerifier._unreached([], patch, repo, plans=state.plans)  # pyright: ignore[reportPrivateUsage]
+
+    assert unreached == []
+
+
 def test_stale_symbols_passes_after_the_rename(tmp_path: Path) -> None:
     repo = _webhook_repo(tmp_path, {"shop/__init__.py": "", "shop/pay.py": SDK_NEW})
 

@@ -346,8 +346,9 @@ class StaticVerifier:
         A request reaching the same operation from elsewhere proves nothing about
         these sites, and frames outside the worktree (e.g. an editable install of
         the original checkout) never count. Webhook handler sites send no request:
-        the `webhooks` check covers them."""
-        hooks = {p.change_id for p in plans if isinstance(p.operation, WebhookRef)}
+        the `webhooks` check covers them. SDK call sites send none either: the
+        `stale_symbols` check covers them."""
+        hooks = {p.change_id for p in plans if isinstance(p.operation, WebhookRef | SdkRef)}
         unreached: list[str] = []
         for outcome in patch.outcomes:
             if outcome.status != "applied" or outcome.change_id in hooks:

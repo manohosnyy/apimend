@@ -11,6 +11,7 @@ from typer.testing import CliRunner, Result
 
 from apimend.agents.liaison import StaticLiaison
 from apimend.cli import app
+from apimend.models import Delivery, RunState
 from apimend.orchestrator.pipeline import fix as run_pipeline_fix
 from apimend.orchestrator.policy import route_all
 from apimend.registry.loader import load_manifest
@@ -355,17 +356,59 @@ def test_fix_pins_the_old_default_and_verifies(
     assert "| contract | passed |" in report.read_text(encoding="utf-8")
 
 
-def test_fix_migrates_the_auth_scheme_and_reports_the_scope(
-    sample_git_repo: Path, sample_python: Path, tmp_path: Path
-) -> None:
-    manifest = ROOT / "tests/fixtures/manifests/acmepay-auth.yaml"
-    report = tmp_path / "apimend-report.md"
-    # The auth manifest changes no payload, so the new spec is the old one at the new version.
+AUTH_MANIFEST = ROOT / "tests/fixtures/manifests/acmepay-auth.yaml"
+AUTH = "acmepay/2026-11-01/auth-bearer"
+SCOPE = "acmepay/2026-11-01/refunds-scope"
+
+
+def _auth_spec(tmp_path: Path) -> tuple[dict[str, object], Path]:
+    """The auth manifest changes no payload, so the new spec is the old one at the new
+    version."""
     new_spec = json.loads(OLD_SPEC.read_text(encoding="utf-8"))
     new_spec["info"]["version"] = "2026-11-01"
     to_spec = tmp_path / "openapi-auth.json"
     to_spec.write_text(json.dumps(new_spec), encoding="utf-8")
-    # The repo's own test pins the old scheme; a team adopting Bearer updates it first.
+    return new_spec, to_spec
+
+
+def _auth_deliveries(
+    repo: Path, python: Path, new_spec: dict[str, object]
+) -> tuple[RunState, dict[str, Delivery]]:
+    """`fix --local` renders no deliveries, so run the same pipeline, route it with
+    autonomy `pr` and compose; one delivery per kind."""
+    old_doc = load_spec_document(OLD_SPEC)
+    state = asyncio.run(
+        run_pipeline_fix(
+            repo,
+            load_manifest(AUTH_MANIFEST),
+            SpecIndex.from_document(old_doc),
+            new_spec,
+            python=python,
+            branch="apimend/auth-deliveries",
+            from_document=old_doc,
+        )
+    ).state
+    routed = state.model_copy(update={"decisions": route_all(state, "pr")})
+    deliveries = asyncio.run(StaticLiaison().compose(routed))
+    by_kind = {d.kind: d for d in deliveries}
+    assert len(by_kind) == len(deliveries)
+    return routed, by_kind
+
+
+def _changed_lines(diff: str) -> tuple[list[str], list[str]]:
+    added = [ln for ln in diff.splitlines() if ln.startswith("+") and not ln.startswith("+++")]
+    removed = [ln for ln in diff.splitlines() if ln.startswith("-") and not ln.startswith("---")]
+    return added, removed
+
+
+def test_fix_migrates_the_auth_scheme_and_reports_the_scope(
+    sample_git_repo: Path, sample_python: Path, tmp_path: Path
+) -> None:
+    report = tmp_path / "apimend-report.md"
+    new_spec, to_spec = _auth_spec(tmp_path)
+    # This simulates a repo whose tests don't pin the auth scheme: the sample repo's
+    # `test_billing.py` asserts `token test-key-...`, so it is rewritten to the new
+    # scheme here. The unmodified repo is the next test, which is not verified.
     pinned = sample_git_repo / "tests" / "test_billing.py"
     pinned.write_text(
         pinned.read_text(encoding="utf-8").replace('== "token test-key', '== "Bearer test-key'),
@@ -374,14 +417,12 @@ def test_fix_migrates_the_auth_scheme_and_reports_the_scope(
     _git(sample_git_repo, "add", "-A")
     _git(sample_git_repo, "-c", "user.name=t", "-c", "user.email=t@e", "commit", "-qm", "bearer")
 
-    result = _fix(sample_git_repo, sample_python, report, manifest=manifest, to_spec=to_spec)
+    result = _fix(sample_git_repo, sample_python, report, manifest=AUTH_MANIFEST, to_spec=to_spec)
 
     assert result.exit_code == 0, result.stderr + result.stdout
     changed = _git(sample_git_repo, "diff", "--name-only", "main", BRANCH).split()
     assert changed == ["acme_shop/acmepay.py"]
-    diff = _git(sample_git_repo, "diff", "main", BRANCH)
-    added = [ln for ln in diff.splitlines() if ln.startswith("+") and not ln.startswith("+++")]
-    removed = [ln for ln in diff.splitlines() if ln.startswith("-") and not ln.startswith("---")]
+    added, removed = _changed_lines(_git(sample_git_repo, "diff", "main", BRANCH))
     assert len(added) == 1
     assert len(removed) == 1
     assert "f\"token {os.environ['ACMEPAY_API_KEY']}\"" in removed[0]
@@ -389,29 +430,60 @@ def test_fix_migrates_the_auth_scheme_and_reports_the_scope(
     text = report.read_text(encoding="utf-8")
     assert "| contract | passed |" in text
     assert "refunds:write" in text
-    # `fix --local` renders no deliveries, so route and compose the same run directly.
-    old_doc = load_spec_document(OLD_SPEC)
-    state = asyncio.run(
-        run_pipeline_fix(
-            sample_git_repo,
-            load_manifest(manifest),
-            SpecIndex.from_document(old_doc),
-            new_spec,
-            python=sample_python,
-            branch="apimend/auth-deliveries",
-            from_document=old_doc,
-        )
-    ).state
-    routed = state.model_copy(update={"decisions": route_all(state, "pr")})
-    deliveries = asyncio.run(StaticLiaison().compose(routed))
-    by_kind = {d.kind: d for d in deliveries}
+    _state, by_kind = _auth_deliveries(sample_git_repo, sample_python, new_spec)
     assert set(by_kind) == {"pull_request", "issue"}
-    assert by_kind["pull_request"].change_ids == ["acmepay/2026-11-01/auth-bearer"]
+    assert by_kind["pull_request"].change_ids == [AUTH]
     assert "**Auth header:** `Authorization` now uses the `Bearer` scheme" in (
         by_kind["pull_request"].body
     )
     issue = by_kind["issue"]
-    assert issue.change_ids == ["acmepay/2026-11-01/refunds-scope"]
+    assert issue.change_ids == [SCOPE]
     assert "**Admin action needed:**" in issue.body
     assert "refunds:write" in issue.body
     assert issue.body.startswith("1 change in acmepay API 2026-11-01 needs action outside")
+
+
+def test_fix_auth_scheme_on_the_unmodified_sample_repo_is_not_verified(
+    sample_git_repo: Path, sample_python: Path, tmp_path: Path
+) -> None:
+    """The honest outcome today: the codemod's one-line `token` -> `Bearer` fix breaks the
+    repo's own test, which pins `token test-key-...`. Nothing repairs it yet (the LLM
+    repairs only unresolved sites, and secret_guard flags the test token's scheme change
+    as a literal credential; design doc §13), so the run is not verified and both
+    changes go to one issue."""
+    report = tmp_path / "apimend-report.md"
+    new_spec, to_spec = _auth_spec(tmp_path)
+
+    result = _fix(sample_git_repo, sample_python, report, manifest=AUTH_MANIFEST, to_spec=to_spec)
+
+    assert result.exit_code == 1, result.stderr + result.stdout
+    assert result.stdout.startswith("Not verified: tests. No branch created.")
+    assert _git(sample_git_repo, "branch", "--list", BRANCH).strip() == ""
+    state, by_kind = _auth_deliveries(sample_git_repo, sample_python, new_spec)
+    assert state.patch is not None
+    added, removed = _changed_lines(state.patch.diff)
+    assert len(added) == 1
+    assert len(removed) == 1
+    assert "f\"Bearer {os.environ['ACMEPAY_API_KEY']}\"" in added[0]
+    assert state.verification is not None
+    tests = state.verification.check("tests")
+    assert tests is not None
+    assert tests.status == "failed"
+    assert tests.details == [
+        "FAILED tests/test_billing.py::test_create_charge_sends_auth_and_version_headers"
+    ]
+    guard = state.verification.check("secret_guard")
+    assert guard is not None
+    assert guard.status == "passed"
+    decisions = {d.change_id: d for d in state.decisions}
+    assert decisions[AUTH].action == "issue"
+    assert decisions[AUTH].reasons == ["fix not verified against the new spec"]
+    assert set(by_kind) == {"issue"}
+    issue = by_kind["issue"]
+    assert issue.change_ids == [AUTH, SCOPE]
+    assert issue.body.startswith(
+        "2 changes in acmepay API 2026-11-01 affect this repo and could not be fixed"
+    )
+    assert issue.body.count("**Admin action needed:**") == 1
+    assert "| tests | failed | 1 failed, 12 passed |" in issue.body
+    assert "| contract | passed |" in issue.body

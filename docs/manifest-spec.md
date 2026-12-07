@@ -266,7 +266,8 @@ changes:
 - `change_auth_header` changes only the scheme/header name around a credential reference; the credential expression itself (env var, secret manager call) is moved unchanged (§11).
 - `change_auth_header` (S9 PR 2) in practice:
   - The codemod edits only header sources traced from the provider's own call sites (`headers=`, a local dict, a same-module or one-hop imported helper, a `requests.Session` / `httpx.Client` header store). It rewrites the scheme prefix or the key, never the credential expression.
-  - A helper or client that something else also uses (a reference outside the traced sites, or a client that also serves a non-provider HTTP call) is not edited: the site is `unresolved`. A call-level header overrides the client's.
+  - A helper or client that something else also uses (a reference outside the traced sites, or a client that also serves a non-provider HTTP call) is not edited: the site is `unresolved`. A call-level header overrides the client's, unless the client adds auth the codemod can't see (`auth=`, `transport=`, `mounts=`, `event_hooks=`, `.mount()`, `.hooks`, `.auth`): then every site through that client is `unresolved`, since that auth runs after the headers merge.
+  - When the codemod refuses a raw HTTP site, the LLM Fixer is not given it either; the site stays `unresolved` for a human.
   - `from_scheme` / `to_scheme` are RFC 7235 tokens (`^[A-Za-z][A-Za-z0-9._~+-]*$`, at most 40 characters); `header` / `to_header` match `^[A-Za-z0-9-]+$` (at most 100). The schema and the codemod both check them.
   - Known limit: the Verifier checks that no request still sends the old scheme, but the recorder keeps only a letters-only scheme word. A scheme with digits or dots is recorded fully redacted, so a stale one can't be detected.
 

@@ -17,13 +17,12 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 import libcst as cst
-from libcst.helpers import get_full_name_for_node
 from libcst.metadata import MetadataWrapper, PositionProvider
 
 from apimend.errors import ToolError
 from apimend.models import OperationRef
 from apimend.tools.code_search import iter_python_sources
-from apimend.tools.transforms import SiteEdit, safe_path
+from apimend.tools.transforms import SiteEdit, from_imports, module_file, safe_path
 
 _PARAM = re.compile(r"\{[^{}]*\}")
 # What may be written into a source literal from a manifest: nothing that can end the
@@ -320,26 +319,6 @@ def _rewrite_constant(wrapper: MetadataWrapper, bump: _Bump, name: str) -> bool:
     return True
 
 
-def _imports(module: cst.Module) -> dict[str, str]:
-    """Local name -> dotted module, for `from m import NAME [as X]` at module level."""
-    found: dict[str, str] = {}
-    for stmt in module.body:
-        if not isinstance(stmt, cst.SimpleStatementLine):
-            continue
-        for small in stmt.body:
-            if not isinstance(small, cst.ImportFrom) or small.relative:
-                continue
-            if small.module is None or isinstance(small.names, cst.ImportStar):
-                continue
-            dotted = get_full_name_for_node(small.module)
-            for alias in small.names:
-                if isinstance(alias.name, cst.Name) and dotted:
-                    local = alias.asname.name if alias.asname else alias.name
-                    if isinstance(local, cst.Name) and local.value == alias.name.value:
-                        found[local.value] = f"{dotted}.{alias.name.value}"
-    return found
-
-
 def _bump_source(source: str, bump: _Bump) -> tuple[str, list[str]]:
     """Rewrite one file; return it and the `module.NAME` imports to follow."""
     wrapper = _parse(source)
@@ -353,7 +332,7 @@ def _bump_source(source: str, bump: _Bump) -> tuple[str, list[str]]:
                 index = target.slice[0].slice
                 if isinstance(index, cst.Index) and _is_header(index.value, bump.header):
                     _versioned(node.value, bump, positions[node.value].start.line)
-    imports = _imports(wrapper.module)
+    imports = from_imports(wrapper.module)
     follow: list[str] = []
     for name in sorted(bump.names):
         if not _rewrite_constant(wrapper, bump, name) and name in imports:
@@ -368,14 +347,6 @@ def bump_version_in_source(
     bump = _Bump(header, from_version, to_version)
     new, _follow = _bump_source(source, bump)
     return new, sorted(bump.lines)
-
-
-def _module_file(repo_dir: Path, dotted: str) -> str | None:
-    parts = dotted.split(".")
-    for candidate in ("/".join(parts) + ".py", "/".join([*parts, "__init__.py"])):
-        if (repo_dir / candidate).is_file():
-            return candidate
-    return None
 
 
 def apply_bump_version(
@@ -393,7 +364,7 @@ def apply_bump_version(
             edits += [(file, line) for line in bump.lines]
     for target in sorted(follows):
         module, name = target.rsplit(".", 1)
-        file = _module_file(repo_dir, module)
+        file = module_file(repo_dir, module)
         if file is None:
             continue
         path = safe_path(repo_dir, file)

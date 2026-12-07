@@ -6,7 +6,8 @@ The guard reads a unified diff and rejects one that:
   one file is not added: its text is on a removed line of the same file, which adds it
   no more times than it removes it. For a literal `Authorization` value the text is the
   part after the scheme word, so `"token <k>"` -> `"Bearer <k>"` moves `<k>`. A literal
-  removed from one file and added to another is always flagged,
+  removed from one file and added to another is always flagged, including within one
+  renamed or copied file section,
 - changes which env var / secret is referenced (`secret_reference_changed`): per file,
   the names referenced on removed lines must equal those on added lines, so moving an
   unchanged `os.environ["K"]` into a new header format is fine,
@@ -351,8 +352,12 @@ def _credentials(text: str) -> list[tuple[str, str]]:
 def _added_credentials(file: _FileDiff) -> list[SecretViolation]:
     """`literal_credential` for each added line with a credential the file did not
     remove. Each removed match moves one copy: a file that adds the same credential
-    more times than it removes it still adds one, and nothing moves across files."""
-    moved = Counter(c for text in file.removed for c in _credentials(text))
+    more times than it removes it still adds one, and nothing moves across files. A
+    section naming more than one path (a rename, a copy, or `---` / `+++` naming
+    different files) gives no budget: a copy keeps the old file and adds the new one."""
+    moved: Counter[tuple[str, str]] = Counter()
+    if len(file.paths) == 1:
+        moved.update(c for text in file.removed for c in _credentials(text))
     violations: list[SecretViolation] = []
     for number, text in file.added:
         new: list[str] = []

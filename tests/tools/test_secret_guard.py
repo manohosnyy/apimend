@@ -710,8 +710,8 @@ def test_a_moved_key_is_exempt_only_when_removed_from_the_same_file() -> None:
     ]
 
 
-def test_a_removed_line_elsewhere_in_the_diff_of_another_name_does_not_count() -> None:
-    """Two hunks for different files: only the file's own removed lines are its budget."""
+def test_a_literal_removed_from_another_file_section_does_not_count() -> None:
+    """Two sections for different files: only the file's own removed lines are its budget."""
     diff = _files(
         _diff("tests/test_billing.py", [PINNED], []),
         _diff("tests/test_billing_copy.py", [], [PINNED]),
@@ -720,3 +720,56 @@ def test_a_removed_line_elsewhere_in_the_diff_of_another_name_does_not_count() -
     assert [(v.file, v.rule) for v in find_violations(diff)] == [
         ("tests/test_billing_copy.py", "literal_credential")
     ]
+
+
+KEY_LINE = "AAAAAAAAAAAAAAAAAAAAAAAA"
+
+
+def _one_section(header: list[str]) -> str:
+    """One file section moving a key from `a.py` to `b.py` under `header`."""
+    lines = [
+        *header,
+        "@@ -1,1 +1,1 @@",
+        f'-H = "token {KEY_LINE}"',
+        f'+H = "Bearer {KEY_LINE}"',
+    ]
+    return "\n".join(lines) + "\n"
+
+
+@pytest.mark.parametrize(
+    "header",
+    [
+        [
+            "diff --git a/a.py b/b.py",
+            "similarity index 90%",
+            "copy from a.py",
+            "copy to b.py",
+            "--- a/a.py",
+            "+++ b/b.py",
+        ],
+        [
+            "diff --git a/a.py b/b.py",
+            "similarity index 90%",
+            "rename from a.py",
+            "rename to b.py",
+            "--- a/a.py",
+            "+++ b/b.py",
+        ],
+        ["--- a/a.py", "+++ b/b.py"],
+        ["diff --git a/x.py b/x.py", "--- a/a.py", "+++ b/b.py"],
+    ],
+    ids=["copy", "rename", "plain", "mismatched-headers"],
+)
+def test_no_exemption_across_file_names_within_one_section(header: list[str]) -> None:
+    """Review Focus 4: a copy keeps the key in `a.py` and adds it to `b.py`."""
+    violations = find_violations(_one_section(header))
+
+    assert [(v.file, v.rule, v.detail) for v in violations] == [
+        ("b.py", "literal_credential", "line 1: looks like a literal Authorization value")
+    ]
+
+
+def test_same_path_on_both_sides_keeps_the_exemption() -> None:
+    header = ["diff --git a/a.py b/a.py", "--- a/a.py", "+++ b/a.py"]
+
+    assert find_violations(_one_section(header)) == []

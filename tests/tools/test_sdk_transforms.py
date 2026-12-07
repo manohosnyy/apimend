@@ -222,6 +222,43 @@ def test_a_shorter_target_than_the_import_is_unresolved() -> None:
     assert statuses(edits) == ["unresolved"]
 
 
+@pytest.mark.parametrize(
+    ("source", "from_symbol", "to_symbol"),
+    [
+        ("import acmepay.Charge as C\nC.create(1)\n", FROM, "acmepay.create"),
+        (
+            "import acmepay.v1 as v\nv.Charge.create(1)\n",
+            "acmepay.v1.Charge.create",
+            "acmepay.Charge.create",
+        ),
+        (
+            "from acmepay.v1 import Charge\nCharge.create(1)\n",
+            "acmepay.v1.Charge.create",
+            "acmepay.Charge.create",
+        ),
+    ],
+)
+def test_an_import_rewrite_that_changes_depth_is_unresolved(
+    source: str, from_symbol: str, to_symbol: str
+) -> None:
+    """`to[:len(P)]` at another depth may not be a module (`acmepay.Charge` is a class)."""
+    new, edits = run(source, from_symbol=from_symbol, to_symbol=to_symbol)
+
+    assert new == source
+    assert statuses(edits) == ["unresolved"]
+    assert "would change depth" in edits[0].detail
+
+
+def test_a_depth_change_keeping_the_from_module_is_rewritten() -> None:
+    source = "from acmepay import Charge\nCharge.create(1)\n"
+    new, edits = run(source, to_symbol="acmepay.billing.Charge.create")
+
+    assert new == "from acmepay import billing as Charge\nCharge.Charge.create(1)\n"
+    assert statuses(edits) == ["applied"]
+    compile(new, "m.py", "exec")
+    assert sites_of(new, "acmepay.billing.Charge.create") == [(2, 1)]
+
+
 def test_non_call_reference_in_a_site_module_is_rewritten() -> None:
     source = _src(
         """

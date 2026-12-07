@@ -15,7 +15,10 @@ With `F` / `T` the segments of `from` / `to`, `k` the first index where they dif
   import `T[:len(P)]` as `L` (the local name is kept, so no use of it is renamed), and
   the chain tail after `L` becomes `T[len(P):]`. Only when every use of `L` in the
   module is a reference to `F`, and `L` is bound by exactly one import, of the form
-  `import a.b as L` / `import a` / `from a.b import c [as L]`.
+  `import a.b as L` / `import a` / `from a.b import c [as L]`. When `to` has a different
+  depth than `from`, nothing shows that `T[:len(P)]` is importable as a module, so only
+  a `from` import whose module part stays the same is rewritten (`from a import c as L`
+  -> `from a import d as L`); any other import is left `unresolved`.
 
 In a module with a site, every other attribute reference to `F` through the same names
 is rewritten too; a module without a site is never touched. Anything else (a dynamic
@@ -285,10 +288,16 @@ class _Module:
         if binding.path != path:
             return f"cannot rewrite the import of `{local}`"
         new = self.rename.to[: len(path)]
+        statement = binding.statement
+        if len(self.rename.to) != len(self.rename.from_) and (
+            isinstance(statement, cst.Import) or new[:-1] != path[:-1]
+        ):
+            # The old import proves `from[:len(P)]` (or its module part) importable;
+            # at another depth nothing proves the same of `to[:len(P)]`.
+            return f"the import of `{local}` would change depth"
         asname = binding.alias.asname or (
             cst.AsName(name=cst.Name(local)) if new[-1] != local else None
         )
-        statement = binding.statement
         if isinstance(statement, cst.Import):
             edits.nodes[id(binding.alias)] = binding.alias.with_changes(
                 name=_dotted_node(new), asname=asname

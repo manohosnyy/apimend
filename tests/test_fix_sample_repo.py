@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 from pathlib import Path
+from typing import Any
 
 import pytest
 from typer.testing import CliRunner, Result
@@ -401,14 +402,13 @@ def _changed_lines(diff: str) -> tuple[list[str], list[str]]:
     return added, removed
 
 
-def test_fix_migrates_the_auth_scheme_and_reports_the_scope(
+def test_fix_leaves_tests_alone_when_they_do_not_pin_the_old_scheme(
     sample_git_repo: Path, sample_python: Path, tmp_path: Path
 ) -> None:
     report = tmp_path / "apimend-report.md"
     new_spec, to_spec = _auth_spec(tmp_path)
-    # This simulates a repo whose tests don't pin the auth scheme: the sample repo's
-    # `test_billing.py` asserts `token test-key-...`, so it is rewritten to the new
-    # scheme here. The unmodified repo is the next test, which is not verified.
+    # A repo whose tests already expect the new scheme: only the source file changes and
+    # no test-expectation line is reported. (The unmodified repo is the next test.)
     pinned = sample_git_repo / "tests" / "test_billing.py"
     pinned.write_text(
         pinned.read_text(encoding="utf-8").replace('== "token test-key', '== "Bearer test-key'),
@@ -436,6 +436,7 @@ def test_fix_migrates_the_auth_scheme_and_reports_the_scope(
     assert "**Auth header:** `Authorization` now uses the `Bearer` scheme" in (
         by_kind["pull_request"].body
     )
+    assert "Test expectations updated" not in by_kind["pull_request"].body
     issue = by_kind["issue"]
     assert issue.change_ids == [SCOPE]
     assert "**Admin action needed:**" in issue.body
@@ -480,6 +481,70 @@ def test_fix_auth_scheme_on_the_unmodified_sample_repo_is_verified(
         "**Auth header:** `Authorization` now uses the `Bearer` scheme  \n"
         "Test expectations updated in: `tests/test_billing.py`\n"
     ) in pull.body
+    issue = by_kind["issue"]
+    assert issue.change_ids == [SCOPE]
+    assert "**Admin action needed:**" in issue.body
+    assert "refunds:write" in issue.body
+
+
+S9_MANIFEST = ROOT / "tests/fixtures/manifests/acmepay-s9-demo.yaml"
+DEFAULT_LIMIT = "acmepay/2026-11-01/list-charges-default-limit"
+
+
+def test_s9_demo_one_release_three_outcomes(
+    sample_git_repo: Path, sample_python: Path, tmp_path: Path
+) -> None:
+    """One release, three changes, on the unmodified sample repo: the auth format change
+    is migrated (test expectation included) and the old `limit` default is pinned in the
+    same PR; the new required scope becomes an issue."""
+    report = tmp_path / "apimend-report.md"
+    new_spec: dict[str, Any] = json.loads(OLD_SPEC.read_text(encoding="utf-8"))
+    new_spec["info"]["version"] = "2026-11-01"
+    for param in new_spec["paths"]["/v1/charges"]["get"]["parameters"]:
+        if param.get("name") == "limit":
+            param["schema"]["default"] = 100
+    to_spec = tmp_path / "openapi-s9.json"
+    to_spec.write_text(json.dumps(new_spec), encoding="utf-8")
+
+    result = _fix(sample_git_repo, sample_python, report, manifest=S9_MANIFEST, to_spec=to_spec)
+
+    assert result.exit_code == 0, result.stderr + result.stdout
+    diff = _git(sample_git_repo, "diff", "main", BRANCH)
+    changed = _git(sample_git_repo, "diff", "--name-only", "main", BRANCH).split()
+    assert "acme_shop/acmepay.py" in changed
+    assert "tests/test_billing.py" in changed
+    assert "acme_shop/billing.py" in changed
+    added, removed = _changed_lines(diff)
+    assert any("token {os.environ" in ln for ln in removed)
+    assert any("Bearer {os.environ" in ln for ln in added)
+    assert any('"limit": 10' in ln for ln in added)
+    assert any('== "Bearer test-key' in ln for ln in added)
+    text = report.read_text(encoding="utf-8")
+    assert "| tests | passed" in text
+    assert "| contract | passed |" in text
+
+    old_doc = load_spec_document(OLD_SPEC)
+    state = asyncio.run(
+        run_pipeline_fix(
+            sample_git_repo,
+            load_manifest(S9_MANIFEST),
+            SpecIndex.from_document(old_doc),
+            new_spec,
+            python=sample_python,
+            branch="apimend/s9-demo",
+            from_document=old_doc,
+        )
+    ).state
+    routed = state.model_copy(update={"decisions": route_all(state, "pr")})
+    deliveries = asyncio.run(StaticLiaison().compose(routed))
+    by_kind = {d.kind: d for d in deliveries}
+    assert len(by_kind) == len(deliveries) == 2
+    assert {d.change_id: d.action for d in routed.decisions}[AUTH] == "pr"
+    pull = by_kind["pull_request"]
+    assert sorted(pull.change_ids) == sorted([AUTH, DEFAULT_LIMIT])
+    assert "**Auth header:** `Authorization` now uses the `Bearer` scheme" in pull.body
+    assert "Test expectations updated in: `tests/test_billing.py`" in pull.body
+    assert "this PR sends `10` explicitly" in pull.body
     issue = by_kind["issue"]
     assert issue.change_ids == [SCOPE]
     assert "**Admin action needed:**" in issue.body

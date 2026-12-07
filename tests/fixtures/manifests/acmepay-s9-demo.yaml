@@ -1,0 +1,60 @@
+# Test-only manifest: the S9 demo. One AcmePay release with an auth header-format change,
+# a new required scope and a default-value change.
+manifest: 0.3.0
+provider:
+  id: acmepay
+  name: AcmePay
+  spec: https://api.acmepay.example/openapi.json
+  versioning:
+    scheme: header
+    header: Acme-Version
+release:
+  id: acmepay-2026-11-01
+  from_version: "2026-05-01"
+  to_version: "2026-11-01"
+  published: 2026-10-15
+  provenance: community
+  sources: [https://docs.acmepay.example/changelog#2026-11-01]
+changes:
+  # 6. Auth: header format changed — automatable, secrets untouched
+  - id: acmepay/2026-11-01/auth-bearer
+    kind: auth-header-format-changed        # registry
+    category: breaking
+    severity: error
+    target: { type: operation, operation: "*", location: request.header, pointer: Authorization }
+    lifecycle: { deprecated_at: 2026-11-01, sunset_at: 2027-11-01 }
+    fixability: auto
+    summary: "`Authorization: token <key>` is deprecated; use `Authorization: Bearer <key>`."
+    migration:
+      transforms:
+        - change_auth_header: { header: Authorization, from_scheme: token, to_scheme: Bearer }
+
+  # 7. Auth: new scope required — admin action, report only
+  - id: acmepay/2026-11-01/refunds-scope
+    kind: auth-scope-required               # registry
+    category: breaking
+    severity: error
+    target: { type: operation, operation: POST /v1/refunds, location: request.header, pointer: Authorization }
+    fixability: report_only
+    summary: "Restricted keys need the new `refunds:write` scope."
+    migration:
+      transforms:
+        - manual: { guidance: "An account admin must add `refunds:write` to the restricted key used by this service." }
+
+  - id: acmepay/2026-11-01/list-charges-default-limit
+    kind: default-value-changed
+    category: behavioral
+    severity: warn
+    target:
+      type: operation
+      operation: GET /v1/charges
+      operation_id: ListCharges
+      location: request.query
+      pointer: limit
+    fixability: auto
+    summary: "The default page size of `limit` grows from 10 to 100."
+    migration:
+      transforms:
+        - change_default: { pointer: limit, from: 10, to: 100, preserve: explicit_old_value }
+    verification: { contract: true }
+    evidence: [https://docs.acmepay.example/changelog#2026-11-01]

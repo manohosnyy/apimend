@@ -19,7 +19,7 @@ import yaml
 from pydantic import BaseModel, ConfigDict, ValidationError, model_validator
 
 from apimend.errors import ManifestError
-from apimend.models import Category, Fixability
+from apimend.models import Category, ChangeEvent, Fixability
 
 _T = TypeVar("_T")
 
@@ -126,3 +126,23 @@ def load_kinds() -> KindRegistry:
 def collisions(registry: KindRegistry) -> list[str]:
     """Registry kinds that are also oasdiff check ids (must be none)."""
     return sorted(set(registry.registry_kinds) & set(registry.oasdiff_checks))
+
+
+def is_report_only(event: ChangeEvent) -> bool:
+    """Whether no code change can fix `event`: the manifest says `report_only`, or the
+    kind's ceiling does (manifest spec §11: the ceiling beats the manifest's `fixability`)."""
+    if event.fixability == "report_only":
+        return True
+    kind = load_kinds().registry_kind(event.kind)
+    return kind is not None and kind.max_fixability == "report_only"
+
+
+def needs_admin(event: ChangeEvent) -> bool:
+    """Whether `event` needs an admin outside the repo (manifest spec §11): a
+    `report_only` change of a registry kind in group `auth`, such as a new credential
+    scope. Other `report_only` changes (a rate limit, a manifest's "no code changes
+    needed") need no admin."""
+    if not is_report_only(event):
+        return False
+    kind = load_kinds().registry_kind(event.kind)
+    return kind is not None and kind.group == "auth"

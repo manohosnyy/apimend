@@ -69,6 +69,27 @@ Notes:
 - `ledger-card-velocity` was slow: the first run was killed after about 40 minutes with no result (the endpoint was slow during the Fixer step; nothing was logged, so the cause is unknown) and re-run once; the second took about 20 minutes.
 - Cost is not priced for this endpoint.
 
+## 2026-12-07, S9 auth (`ledger-auth-bearer`, `ledger-refunds-scope`), Mistral Large 4 (NVIDIA free endpoint): 2/2 as expected, 0 bad PRs
+
+Branch `feat/s9-auth` (base `7fd4fd3`), model `openai-chat:mistralai/mistral-large-4-1t-a52b` through NVIDIA's endpoint, one process per case, run one after the other, no retries:
+
+```bash
+set -a; . ~/.config/apimend/eval-nvidia.env; set +a
+uv run python -m evals.run --suite fix --model openai-chat:mistralai/mistral-large-4-1t-a52b --case ledger-<case> --reports <dir>
+```
+
+| case | change | route | outcome | repair rounds | notes |
+|---|---|---|---|---:|---|
+| ledger-auth-bearer | `change_auth_header` (`"*"` target) | `pr` | **verified** | 0 | codemod, no LLM Fixer ("no LLM involvement"); tests and contract passed. Evidence is deterministic: the `to_spec` allows only `bearerAuth`, and `tests/evals` shows the unfixed repo fails the contract |
+| ledger-refunds-scope | `manual` (`auth-scope-required`, `report_only`) | `issue` | **issue** (as expected) | 0 | "no code fix exists; kind `auth-scope-required`" |
+
+**Verified: 1/1 expected fix; issues: 1/1 expected; bad PRs: 0.** Both runs exit 0 and meet the target. One run per case, a single sample; the cost is not priced for this endpoint (3 model requests each, all the Analyst's).
+
+Notes:
+- `ledger-auth-bearer` is deterministic end to end except the Analyst, so it says little about the model and a lot about the codemod, the `"*"` mapping and the Verifier's contract and stale-scheme checks.
+- `ledger-refunds-scope` can't fail its contract unfixed (a key scope is not a request shape), so it sets `contract_fails_unfixed: false`; its only check is that the change is routed to an issue and not to a PR.
+- There is no eval for `auth-flow-changed`: it has only `manual` transforms, and its draft-PR cap is policy, pinned by unit tests.
+
 ## Earlier attempts on free tiers (Groq, Gemini)
 
 These runs did not finish the suite. Groq's free tier allows 200K tokens per model per day (a rolling window); one fix case uses about 75–80K tokens, so the daily limit, not the per-minute one, ended them (Groq's 429 message: `tokens per day (TPD): Limit 200000, Used 198628`).

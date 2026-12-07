@@ -30,6 +30,7 @@ from apimend.agents.repo_tools import READ_TOOLS, repo_data, sanitize
 from apimend.errors import AgentError, BudgetExceededError
 from apimend.log import get_logger
 from apimend.models import (
+    AnyOperation,
     CallSite,
     ChangeEvent,
     ImpactReport,
@@ -63,6 +64,9 @@ class StaticAnalyst:
         if isinstance(event.operation, WebhookRef):
             return await self._analyze_webhook(event, event.operation, state.source_dir)
         resolved = await self._resolved_calls(state.source_dir)
+        # "*" (auth kinds): every resolved provider call is affected, each keeping its own
+        # operation. SDK calls resolve to no operation, so they keep "*" (see below).
+        star = isinstance(event.operation, AnyOperation)
         sites = [
             CallSite(
                 file=r.call.file,
@@ -75,7 +79,7 @@ class StaticAnalyst:
                 found_by="static",
             )
             for r in resolved
-            if r.operation == event.operation
+            if star or r.operation == event.operation
         ]
         sites.extend(
             CallSite(
@@ -240,8 +244,11 @@ def build_prompt(
             for c in unresolved
         ]
     )
+    operation = (
+        "* (every operation)" if isinstance(event.operation, AnyOperation) else event.operation
+    )
     lines = [
-        f"Changed operation: {event.operation} (change {event.change_id})",
+        f"Changed operation: {operation} (change {event.change_id})",
         f"Summary: {event.summary}",
         f"Changed part: {event.location} {event.pointer}",
         f"API servers: {', '.join(servers) or 'none'}",

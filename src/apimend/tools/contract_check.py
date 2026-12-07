@@ -28,7 +28,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from werkzeug.datastructures import Headers, ImmutableMultiDict
 
 from apimend.errors import ToolError
-from apimend.models import CheckResult, ContractViolation, OperationRef
+from apimend.models import AnyOperation, CheckResult, ContractViolation, OperationRef
 from apimend.tools.checks import TEST_TIMEOUT, run_tests
 from apimend.tools.http_resolver import match_path, strip_server
 from apimend.tools.openapi_spec import SpecIndex
@@ -345,14 +345,20 @@ def find_missing_header(
 
 
 def _requests_to(
-    recordings: Sequence[RecordedRequest], spec: Mapping[str, Any], operation: OperationRef
+    recordings: Sequence[RecordedRequest],
+    spec: Mapping[str, Any],
+    operation: OperationRef | AnyOperation,
 ) -> Iterator[tuple[RecordedRequest, str]]:
-    """The recorded requests that `spec` maps to `operation`, with their paths."""
+    """The recorded requests that `spec` maps to `operation`, with their paths. For
+    `"*"`, every request that maps to some operation of `spec`."""
     index = SpecIndex.from_document(spec)
     for request in recordings:
         path = strip_server(request.url, index.servers)
         method = request.method.upper()
-        if path is not None and _operation_of(method, path, index) == operation:
+        if path is None:
+            continue
+        found = _operation_of(method, path, index)
+        if found is not None and (isinstance(operation, AnyOperation) or found == operation):
             yield request, path
 
 
@@ -431,6 +437,49 @@ def find_stale_header(
                     message=f"still sends {header} {from_value}, which this migration replaces",
                 )
             )
+    return stale
+
+
+def find_stale_auth(
+    recordings: Sequence[RecordedRequest],
+    spec: Mapping[str, Any],
+    *,
+    operation: OperationRef | AnyOperation,
+    header: str,
+    from_scheme: str,
+    to_header: str | None,
+) -> list[ContractViolation]:
+    """Requests to `operation` that still send `header` with scheme `from_scheme`, and,
+    with `to_header`, requests that don't send it (`change_auth_header`). The recorder
+    keeps only the scheme word of a credential (`token <redacted>`), so the scheme is the
+    first whitespace-separated token of the value; a fully redacted value is its own
+    first token and never matches. The check never sees a credential."""
+    index = SpecIndex.from_document(spec)
+    stale: list[ContractViolation] = []
+    for request, path in _requests_to(recordings, spec, operation):
+        # A violation names one operation; for "*" it is the one the request maps to.
+        resolved = _operation_of(request.method.upper(), path, index)
+        if resolved is None:
+            continue
+        names = {name.lower() for name in request.headers}
+        schemes = [
+            value.split(maxsplit=1)[0].lower()
+            for name, value in request.headers.items()
+            if name.lower() == header.lower() and value.strip()
+        ]
+        messages: list[str] = []
+        if from_scheme.lower() in schemes:
+            messages.append(
+                f"still sends {header}: {from_scheme} \u2026, which this migration replaces"
+            )
+        if to_header is not None and to_header.lower() not in names:
+            messages.append(f"does not send {to_header}")
+        stale += [
+            ContractViolation(
+                method=request.method.upper(), path=path, operation=resolved, message=message
+            )
+            for message in messages
+        ]
     return stale
 
 

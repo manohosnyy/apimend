@@ -8,6 +8,7 @@ from apimend.agents.analyst import StaticAnalyst
 from apimend.agents.watcher import StaticWatcher
 from apimend.models import (
     AddRequiredFieldSpec,
+    AnyOperation,
     BumpVersionSpec,
     ChangeEvent,
     ManualSpec,
@@ -214,3 +215,42 @@ def test_static_analyst_finds_webhook_handlers(tmp_path: Path) -> None:
     [site] = report.call_sites
     assert (site.file, site.line, site.client) == ("hooks.py", 1, "webhook:table")
     assert (site.operation, site.confidence, site.found_by) == (event.operation, 1.0, "static")
+
+
+def test_star_change_reaches_every_resolved_call(tmp_path: Path) -> None:
+    (tmp_path / "app.py").write_text(
+        "import requests\n"
+        'requests.post("https://api.acmepay.example/v1/charges")\n'
+        'requests.get("https://api.acmepay.example/v1/charges")\n'
+        'requests.post(f"{BASE}/v1/charges")\n',
+        encoding="utf-8",
+    )
+    state = RunState(repo=tmp_path)
+    [event, _webhook] = asyncio.run(StaticWatcher(load_manifest(MANIFEST)).watch(state))
+    star = event.model_copy(update={"operation": AnyOperation(), "sdk_symbols": []})
+
+    report = asyncio.run(StaticAnalyst(load_spec(OLD_SPEC)).analyze(star, state))
+
+    assert [(s.line, s.operation) for s in report.call_sites] == [
+        (2, OperationRef(method="POST", path="/v1/charges")),
+        (3, OperationRef(method="GET", path="/v1/charges")),
+    ]
+
+
+def test_star_change_keeps_any_operation_on_sdk_sites(tmp_path: Path) -> None:
+    (tmp_path / "app.py").write_text(
+        "import acmepay\nimport requests\n"
+        'acmepay.Charge.create(amount=1, source="tok")\n'
+        'requests.get("https://api.acmepay.example/v1/charges")\n',
+        encoding="utf-8",
+    )
+    state = RunState(repo=tmp_path)
+    [event, _webhook] = asyncio.run(StaticWatcher(load_manifest(MANIFEST)).watch(state))
+    star = event.model_copy(update={"operation": AnyOperation()})
+
+    report = asyncio.run(StaticAnalyst(load_spec(OLD_SPEC)).analyze(star, state))
+
+    by_line = {s.line: s for s in report.call_sites}
+    assert by_line[3].client == "acmepay.Charge.create"
+    assert by_line[3].operation == AnyOperation()
+    assert by_line[4].operation == OperationRef(method="GET", path="/v1/charges")

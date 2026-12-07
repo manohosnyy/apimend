@@ -3,7 +3,7 @@
 Supported so far: `operation` and `webhook` targets; the transforms `rename_field`,
 `add_required_field`, `replace_operation`, `bump_version`, `payload_shape_change`,
 `change_default`, `change_enum`, `remove_field`, `move_field`, `change_type`,
-`add_optional_header`, `error_contract_change` and `manual`;
+`add_optional_header`, `change_auth_header`, `error_contract_change` and `manual`;
 spec pins (`release.from_spec` / `to_spec`) and `adoption` on feature changes.
 Later slices widen `Transform`. Unknown keys are rejected, so a
 manifest using a feature this version doesn't support fails loudly instead of being
@@ -31,6 +31,11 @@ from pydantic import (
 )
 
 from apimend.models import (
+    AUTH_SCHEME_MAX,
+    AUTH_SCHEME_PATTERN,
+    HEADER_NAME_MAX,
+    HEADER_NAME_PATTERN,
+    AnyOperation,
     Category,
     Fixability,
     Location,
@@ -45,6 +50,7 @@ _JSON_POINTER = r"^(/[^/]+)+$"
 _FIELD_POINTER = r"^/?[^/\s]+(/[^/\s]+)*$"
 _CHANGE_ID = r"^[a-z0-9][a-z0-9-]*/[A-Za-z0-9._-]+/[a-z0-9][a-z0-9-]*$"
 _OPERATION = r"^(GET|PUT|POST|DELETE|OPTIONS|HEAD|PATCH|TRACE) /\S*$"
+_OPERATION_OR_ANY = r"^((GET|PUT|POST|DELETE|OPTIONS|HEAD|PATCH|TRACE) /\S*|\*)$"
 
 
 class _Strict(BaseModel):
@@ -103,15 +109,15 @@ class OperationTarget(_Strict):
     """The consumer *sends* a request to this operation (manifest spec §4.1)."""
 
     type: Literal["operation"]
-    operation: str = Field(pattern=_OPERATION)
+    operation: str = Field(pattern=_OPERATION_OR_ANY)
     operation_id: str | None = None
     location: Location
     pointer: str
     sdk_symbols: dict[str, list[str]] = Field(default_factory=dict[str, list[str]])
 
     @property
-    def ref(self) -> OperationRef:
-        return _operation_ref(self.operation)
+    def ref(self) -> OperationRef | AnyOperation:
+        return AnyOperation() if self.operation == "*" else _operation_ref(self.operation)
 
 
 class WebhookTarget(_Strict):
@@ -307,12 +313,36 @@ class ChangeTypeTransform(_Strict):
 
 
 class AddOptionalHeader(_Strict):
-    name: str = Field(pattern=r"^[A-Za-z0-9-]+$")
+    name: str = Field(pattern=HEADER_NAME_PATTERN, max_length=HEADER_NAME_MAX)
     value_hint: str = Field(min_length=1)
 
 
 class AddOptionalHeaderTransform(_Strict):
     add_optional_header: AddOptionalHeader
+
+
+_HeaderName = Annotated[str, Field(pattern=HEADER_NAME_PATTERN, max_length=HEADER_NAME_MAX)]
+_AuthScheme = Annotated[str, Field(pattern=AUTH_SCHEME_PATTERN, max_length=AUTH_SCHEME_MAX)]
+
+
+class ChangeAuthHeader(_Strict):
+    """Only the scheme word or the header name changes; the credential is carried over."""
+
+    header: _HeaderName
+    from_scheme: _AuthScheme
+    to_scheme: _AuthScheme
+    to_header: _HeaderName | None = None
+
+    @model_validator(mode="after")
+    def _changes_something(self) -> Self:
+        same_scheme = self.from_scheme.lower() == self.to_scheme.lower()
+        if same_scheme and self.to_header is None:
+            raise ValueError("change_auth_header changes nothing")
+        return self
+
+
+class ChangeAuthHeaderTransform(_Strict):
+    change_auth_header: ChangeAuthHeader
 
 
 class ErrorContractChange(_Strict):
@@ -352,6 +382,7 @@ Transform = (
     | MoveFieldTransform
     | ChangeTypeTransform
     | AddOptionalHeaderTransform
+    | ChangeAuthHeaderTransform
     | ErrorContractChangeTransform
     | ManualTransform
 )
@@ -363,6 +394,7 @@ _REQUEST_TRANSFORMS = (
     | MoveFieldTransform
     | ChangeTypeTransform
     | AddOptionalHeaderTransform
+    | ChangeAuthHeaderTransform
 )
 
 
@@ -422,6 +454,20 @@ class Change(_Strict):
                 "payload_shape_change applies only to webhook payloads and response bodies"
             )
         if isinstance(target, OperationTarget):
+            if target.operation == "*" and target.location != "request.header":
+                raise ValueError('operation "*" needs location request.header')
+            for t in transforms:
+                if not isinstance(t, ChangeAuthHeaderTransform):
+                    continue
+                if target.location != "request.header":
+                    raise ValueError(
+                        f"change_auth_header needs location request.header, not {target.location}"
+                    )
+                if t.change_auth_header.header.lower() != target.pointer.lower():
+                    raise ValueError(
+                        f"change_auth_header.header {t.change_auth_header.header!r} "
+                        f"must match the target pointer {target.pointer!r}"
+                    )
             response = target.location.startswith("response.")
             if response and any(isinstance(t, _REQUEST_TRANSFORMS) for t in transforms):
                 raise ValueError(

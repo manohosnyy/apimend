@@ -12,6 +12,7 @@ from apimend.models import (
     AddRequiredFieldSpec,
     BumpVersionSpec,
     CallSite,
+    ChangeAuthHeaderSpec,
     ChangeDefaultSpec,
     ChangeEnumSpec,
     ChangeEvent,
@@ -247,6 +248,7 @@ def test_transform_spec_round_trips_by_discriminator() -> None:
         ),
         ChangeTypeSpec(pointer="/amount", from_type="integer", to_type="string"),
         AddOptionalHeaderSpec(name="X-Key", value_hint="uuid"),
+        ChangeAuthHeaderSpec(header="Authorization", from_scheme="token", to_scheme="Bearer"),
         ErrorContractChangeSpec(status=402, added_codes=["x"]),
         ManualSpec(guidance="Paginate."),
     ]
@@ -295,3 +297,13 @@ def test_payload_shape_change_paths() -> None:
 
     assert spec.old_path == "/data/object/source"
     assert spec.new_path == "/data/object/payment_method"
+
+
+def test_any_operation_str_and_hash() -> None:
+    from apimend.models import AnyOperation
+
+    star = AnyOperation()
+
+    assert str(star) == "*"
+    assert {star: 1}[AnyOperation()] == 1
+    assert star != OperationRef(method="POST", path="/v1/charges")

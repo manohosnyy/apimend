@@ -27,14 +27,18 @@ from apimend.orchestrator.policy import most_conservative, route, route_all, rou
 CHANGE = "acmepay/2026-11-01/charges-source-renamed"
 
 
-def _event(fixability: Fixability = "auto", provenance: Provenance = "community") -> ChangeEvent:
+def _event(
+    fixability: Fixability = "auto",
+    provenance: Provenance = "community",
+    kind: str = "request-property-removed",
+) -> ChangeEvent:
     return ChangeEvent(
         change_id=CHANGE,
         provider="acmepay",
         release="acmepay-2026-11-01",
         from_version="2026-05-01",
         to_version="2026-11-01",
-        kind="request-property-removed",
+        kind=kind,
         category="breaking",
         severity="error",
         operation=OperationRef(method="POST", path="/v1/charges"),
@@ -81,6 +85,30 @@ def _verified(event: ChangeEvent, autonomy: Autonomy) -> Decision:
 @pytest.mark.parametrize("autonomy", ["report", "issue", "draft_pr", "pr"])
 def test_verified_auto_change_follows_autonomy(autonomy: Autonomy) -> None:
     assert _verified(_event(), autonomy).action == autonomy
+
+
+def test_auth_flow_change_is_capped_at_draft_pr_even_when_verified_and_auto() -> None:
+    decision = _verified(_event(kind="auth-flow-changed"), "pr")
+
+    assert decision.action == "draft_pr"
+    assert (
+        "auth flow change: draft PR at most, human review required (manifest spec §11)"
+        in decision.reasons
+    )
+
+
+def test_scope_required_routes_to_an_issue_even_if_marked_auto() -> None:
+    decision = _verified(_event(kind="auth-scope-required"), "pr")
+
+    assert decision.action == "issue"
+    assert "kind `auth-scope-required`: no code fix exists" in decision.reasons
+
+
+def test_oasdiff_kind_has_no_kind_cap() -> None:
+    decision = _verified(_event(), "pr")
+
+    assert decision.action == "pr"
+    assert not any(r.startswith("kind `") for r in decision.reasons)
 
 
 def test_no_call_sites_is_skip() -> None:

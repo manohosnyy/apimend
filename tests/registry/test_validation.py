@@ -450,3 +450,43 @@ def test_add_optional_header_must_be_a_to_version_header(
         f"{CHANGE_ID}: add_optional_header.name X-Nope is not a request.header field of "
         "POST /v1/charges in the to_version spec"
     ]
+
+
+def _star_change(manifest: Manifest, kind: str) -> Manifest:
+    from apimend.registry.schema import ChangeAuthHeader, ChangeAuthHeaderTransform, OperationTarget
+
+    target = OperationTarget(
+        type="operation", operation="*", location="request.header", pointer="Authorization"
+    )
+    migration = Migration(
+        transforms=[
+            ChangeAuthHeaderTransform(
+                change_auth_header=ChangeAuthHeader(
+                    header="Authorization", from_scheme="token", to_scheme="Bearer"
+                )
+            )
+        ]
+    )
+    return _with_change(manifest, kind=kind, target=target, migration=migration)
+
+
+def test_star_only_for_auth_kinds(manifest: Manifest) -> None:
+    assert _problems(_star_change(manifest, "auth-header-format-changed"), None) == []
+    assert _problems(_star_change(manifest, "request-property-removed"), None) == [
+        f'{CHANGE_ID}: operation "*" is only for auth kinds'
+    ]
+
+
+def test_star_skips_the_operation_exists_check(manifest: Manifest, specs: SpecPair) -> None:
+    from apimend.registry.validation import (
+        missing_operation_targets,
+        missing_to_version_targets,
+        removed_targets,
+    )
+
+    star = _star_change(manifest, "auth-header-format-changed")
+
+    assert _problems(star, specs) == []
+    assert missing_operation_targets(star, frozenset()) == []
+    assert missing_to_version_targets(star, frozenset()) == []
+    assert removed_targets(star, frozenset()) == set()

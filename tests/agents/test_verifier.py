@@ -18,6 +18,8 @@ from apimend.agents.watcher import StaticWatcher
 from apimend.models import (
     AddOptionalHeaderSpec,
     AddRequiredFieldSpec,
+    AnyOperation,
+    ChangeAuthHeaderSpec,
     ChangeDefaultSpec,
     ChangeEnumSpec,
     ChangeTypeSpec,
@@ -728,5 +730,61 @@ def test_transform_violations_adds_no_check_for_llm_only_transforms(
 
     assert (
         transform_violations([_charge({"amount": 1})], [plan], to_spec=_new_spec(), from_spec=None)
+        == []
+    )
+
+
+def _auth_plan(operation: OperationRef | AnyOperation, transform: TransformSpec) -> MigrationPlan:
+    return MigrationPlan.model_validate(
+        {
+            "change_id": "c/1/auth",
+            "strategy": "llm_edit",
+            "operation": operation.model_dump(),
+            "location": "request.header",
+            "transforms": [transform.model_dump()],
+            "reason": "t",
+        }
+    )
+
+
+def _sent(auth: str) -> RecordedRequest:
+    return RecordedRequest(
+        client="requests",
+        method="GET",
+        url="https://api.acmepay.example/v2/charges/ch_1",
+        headers={"Authorization": auth},
+        body=None,
+        body_captured=True,
+    )
+
+
+def test_transform_violations_checks_change_auth_header_on_any_operation() -> None:
+    spec = ChangeAuthHeaderSpec(header="Authorization", from_scheme="token", to_scheme="Bearer")
+    plans = [_auth_plan(AnyOperation(), spec)]
+    kwargs: dict[str, Any] = {"to_spec": load_spec_document(SPEC_2027), "from_spec": None}
+
+    before = transform_violations([_sent("token <redacted>")], plans, **kwargs)
+    after = transform_violations([_sent("Bearer <redacted>")], plans, **kwargs)
+
+    assert [v.message for v in before] == [
+        "still sends Authorization: token \u2026, which this migration replaces"
+    ]
+    assert after == []
+
+
+def test_transform_violations_still_skips_any_operation_for_other_transforms() -> None:
+    plans = [
+        _auth_plan(
+            AnyOperation(), AddRequiredFieldSpec(pointer="/reason", type="string", value_hint="h")
+        )
+    ]
+
+    assert (
+        transform_violations(
+            [_sent("token <redacted>")],
+            plans,
+            to_spec=load_spec_document(SPEC_2027),
+            from_spec=None,
+        )
         == []
     )

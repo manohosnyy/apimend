@@ -9,6 +9,7 @@ and left untouched.
 `LLMFixer` runs the codemods first, then has a model edit the `llm_edit` plans' sites
 and the sites a `llm_glue` codemod plan left unresolved, only through the workspace
 edit tool. Its claims are checked against the files before they become outcomes.
+A raw HTTP site the `change_auth_header` codemod refused is never glued.
 """
 
 from __future__ import annotations
@@ -31,6 +32,7 @@ from apimend.log import get_logger
 from apimend.models import (
     BumpVersionSpec,
     CallSite,
+    ChangeAuthHeaderSpec,
     ChangeDefaultSpec,
     ChangeEnumSpec,
     ChangeEvent,
@@ -50,6 +52,7 @@ from apimend.models import (
     WebhookRef,
 )
 from apimend.tools import sandbox
+from apimend.tools.auth_transforms import apply_change_auth_header
 from apimend.tools.code_search import HTTP_CLIENTS
 from apimend.tools.openapi_spec import operation_excerpt
 from apimend.tools.operation_transforms import apply_bump_version, apply_replace_operation
@@ -102,6 +105,7 @@ class StaticFixer:
 
     def apply(self, plan: MigrationPlan, state: RunState) -> list[SiteOutcome]:
         """Apply every transform of one plan; one outcome per site."""
+        # `"*"` is not a webhook: it takes the operation path below.
         if isinstance(plan.operation, WebhookRef):
             return self._apply_webhook(plan, plan.operation, state)
         results: dict[Key, tuple[SiteStatus, str]] = {}
@@ -133,6 +137,9 @@ class StaticFixer:
                 status, detail = self._bump(state, transform, transform.header)
                 for site in http_sites:
                     record((site.file, site.line, site.column), status, detail)
+            elif isinstance(transform, ChangeAuthHeaderSpec):
+                for key, status, detail in self._auth_header(state, http_sites, transform):
+                    record(key, status, detail)
             else:
                 for site in http_sites:
                     record(
@@ -291,6 +298,26 @@ class StaticFixer:
         except ToolError as exc:
             return [((file, s.line, s.column), "unresolved", str(exc)) for s in sites]
         return [((file, e.line, e.column), e.status, e.detail) for e in edits]
+
+    @staticmethod
+    def _auth_header(
+        state: RunState, sites: list[CallSite], transform: ChangeAuthHeaderSpec
+    ) -> list[tuple[Key, SiteStatus, str]]:
+        """One codemod call over every HTTP site of the plan; each site keeps its own edit."""
+        if not sites:
+            return []
+        try:
+            edits = apply_change_auth_header(
+                state.source_dir,
+                sites=[(s.file, s.line, s.column) for s in sites],
+                header=transform.header,
+                from_scheme=transform.from_scheme,
+                to_scheme=transform.to_scheme,
+                to_header=transform.to_header,
+            )
+        except ToolError as exc:
+            return [((s.file, s.line, s.column), "unresolved", str(exc)) for s in sites]
+        return [((file, e.line, e.column), e.status, e.detail) for file, e in edits]
 
     @staticmethod
     def _bump(state: RunState, transform: BumpVersionSpec, header: str) -> tuple[SiteStatus, str]:
@@ -662,6 +689,11 @@ class LLMFixer:
 
     @staticmethod
     def _llm_sites(plan: MigrationPlan, codemod: list[SiteOutcome]) -> list[CallSite]:
+        """An `llm_edit` plan's sites; a glued codemod plan's unresolved ones. A raw HTTP
+        site the `change_auth_header` codemod left unresolved is never glued: it refuses
+        what it cannot prove is the provider's alone (e.g. a header helper shared with
+        GitHub calls), and the obvious model edit is exactly that. A human takes it.
+        SDK sites, which the codemod never examines, are still glued."""
         if plan.strategy == "llm_edit":
             return list(plan.sites)
         if plan.strategy == "codemod" and plan.llm_glue:
@@ -670,7 +702,13 @@ class LLMFixer:
                 for o in codemod
                 if o.change_id == plan.change_id and o.status == "unresolved"
             }
-            return [s for s in plan.sites if _key((plan.change_id, s)) in unresolved]
+            auth = any(isinstance(t, ChangeAuthHeaderSpec) for t in plan.transforms)
+            return [
+                s
+                for s in plan.sites
+                if _key((plan.change_id, s)) in unresolved
+                and not (auth and s.client in HTTP_CLIENTS)
+            ]
         return []
 
     def _workspace(self, root: Path) -> Workspace:

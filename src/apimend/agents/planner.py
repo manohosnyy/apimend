@@ -36,6 +36,7 @@ from apimend.models import (
     RunState,
     WebhookRef,
 )
+from apimend.registry.kinds import is_report_only
 from apimend.tools.repo_files import RepoFiles
 
 _log = get_logger("apimend.agents.planner")
@@ -50,7 +51,10 @@ def route(event: ChangeEvent, *, llm: bool) -> tuple[FixStrategy, str]:
     """The strategy for `event` and why; `llm` says whether a fixer model is configured."""
     if event.fixability == "report_only":
         return "report_only", "report_only: no code fix exists"
+    if is_report_only(event):
+        return "report_only", f"kind `{event.kind}`: no code fix exists"
     names = {t.transform for t in event.transforms}
+    # Only a webhook is routed as one; `"*"` (auth kinds) follows the operation branch.
     if isinstance(event.operation, WebhookRef):
         # Decision 8: no LLM edits a webhook handler, so only codemods apply.
         if event.fixability == "auto" and names and names <= WEBHOOK_CODEMODS:

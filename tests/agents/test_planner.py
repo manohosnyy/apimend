@@ -39,14 +39,18 @@ OP = OperationRef(method="POST", path="/v1/charges")
 RENAME = RenameFieldSpec(from_pointer="/source", to_pointer="/payment_method")
 
 
-def _event(fixability: Fixability, transforms: list[TransformSpec] | None = None) -> ChangeEvent:
+def _event(
+    fixability: Fixability,
+    transforms: list[TransformSpec] | None = None,
+    kind: str = "request-property-removed",
+) -> ChangeEvent:
     return ChangeEvent(
         change_id="acmepay/2026-11-01/charges-source-renamed",
         provider="acmepay",
         release="acmepay-2026-11-01",
         from_version="2026-05-01",
         to_version="2026-11-01",
-        kind="request-property-removed",
+        kind=kind,
         category="breaking",
         severity="error",
         operation=OP,
@@ -57,6 +61,13 @@ def _event(fixability: Fixability, transforms: list[TransformSpec] | None = None
         summary="s",
         transforms=[RENAME] if transforms is None else transforms,
     )
+
+
+def test_report_only_kind_never_gets_a_fix_strategy() -> None:
+    """Manifest spec §11, enforced even for a manifest that never ran registry CI."""
+    for llm in (False, True):
+        strategy, _ = route(_event("auto", kind="auth-scope-required"), llm=llm)
+        assert strategy == "report_only"
 
 
 @pytest.mark.parametrize(

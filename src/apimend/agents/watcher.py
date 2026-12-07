@@ -25,10 +25,15 @@ from apimend.agents.repo_tools import sanitize
 from apimend.errors import AgentError, BudgetExceededError, ManifestError
 from apimend.log import get_logger
 from apimend.models import (
+    AUTH_SCHEME_MAX,
+    AUTH_SCHEME_PATTERN,
+    HEADER_NAME_MAX,
+    HEADER_NAME_PATTERN,
     AddOptionalHeaderSpec,
     AddRequiredFieldSpec,
     BumpVersionSpec,
     Category,
+    ChangeAuthHeaderSpec,
     ChangeDefaultSpec,
     ChangeEnumSpec,
     ChangeEvent,
@@ -54,6 +59,7 @@ from apimend.registry.schema import (
     AddRequiredFieldTransform,
     BumpVersionTransform,
     Change,
+    ChangeAuthHeaderTransform,
     ChangeDefaultTransform,
     ChangeEnumTransform,
     ChangeTypeTransform,
@@ -176,6 +182,14 @@ def _spec(transform: Transform) -> TransformSpec:
     if isinstance(transform, AddOptionalHeaderTransform):
         h = transform.add_optional_header
         return AddOptionalHeaderSpec(name=h.name, value_hint=h.value_hint)
+    if isinstance(transform, ChangeAuthHeaderTransform):
+        a = transform.change_auth_header
+        return ChangeAuthHeaderSpec(
+            header=a.header,
+            from_scheme=a.from_scheme,
+            to_scheme=a.to_scheme,
+            to_header=a.to_header,
+        )
     if isinstance(transform, ErrorContractChangeTransform):
         x = transform.error_contract_change
         return ErrorContractChangeSpec(
@@ -416,7 +430,11 @@ def _deterministic(transform: Transform) -> bool:
         return True
     if isinstance(
         transform,
-        ChangeDefaultTransform | ChangeEnumTransform | RemoveFieldTransform | MoveFieldTransform,
+        ChangeDefaultTransform
+        | ChangeEnumTransform
+        | RemoveFieldTransform
+        | MoveFieldTransform
+        | ChangeAuthHeaderTransform,
     ):
         return True
     return isinstance(transform, BumpVersionTransform) and transform.bump_version.header is not None
@@ -426,7 +444,21 @@ def _clean_scalar(value: bool | int | float | str | None) -> bool | int | float 
     return sanitize(value, SUMMARY_CHARS) if isinstance(value, str) else value
 
 
-def _clean_transform(transform: Transform) -> dict[str, Any]:
+def _valid_auth_header(transform: ChangeAuthHeaderTransform) -> bool:
+    """Defense in depth: a scheme or header name that is not a plain token never reaches a
+    codemod, whatever the schema let through (the credential must not be reachable)."""
+    a = transform.change_auth_header
+    names = [a.header] + ([a.to_header] if a.to_header is not None else [])
+    schemes = [a.from_scheme, a.to_scheme]
+    return all(
+        len(n) <= HEADER_NAME_MAX and re.fullmatch(HEADER_NAME_PATTERN, n) for n in names
+    ) and all(len(x) <= AUTH_SCHEME_MAX and re.fullmatch(AUTH_SCHEME_PATTERN, x) for x in schemes)
+
+
+def _clean_transform(transform: Transform) -> dict[str, Any] | None:
+    """A transform as manifest data, or None when it must not be kept."""
+    if isinstance(transform, ChangeAuthHeaderTransform) and not _valid_auth_header(transform):
+        return None
     data = transform.model_dump(mode="json", by_alias=True, exclude_none=True)
     if isinstance(transform, ManualTransform):
         data["manual"]["guidance"] = sanitize(transform.manual.guidance, GUIDANCE_CHARS)
@@ -467,8 +499,12 @@ def _migration(
     transforms: Sequence[Transform], guidance: str | None, hint: str | None
 ) -> dict[str, Any]:
     clean = sanitize(guidance, GUIDANCE_CHARS) if guidance else None
+    cleaned = [_clean_transform(t) for t in transforms]
+    kept = [c for c in cleaned if c is not None]
+    # One unusable transform voids the migration: the change fails validation and the
+    # manual skeleton stays, rather than a half-applied migration.
     return {
-        "transforms": [_clean_transform(t) for t in transforms],
+        "transforms": kept if len(kept) == len(cleaned) else [],
         "guidance": clean or None,
         "confidence_hint": hint,
     }

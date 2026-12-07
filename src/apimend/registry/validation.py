@@ -11,7 +11,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from apimend.models import Fixability, Location, OperationRef
+from apimend.models import AnyOperation, Fixability, Location, OperationRef
 from apimend.registry.kinds import KindRegistry
 from apimend.registry.schema import (
     AddOptionalHeaderTransform,
@@ -49,9 +49,12 @@ class SpecPair:
 
 
 def _missing_from(change: Change, operations: Collection[OperationRef]) -> list[str]:
-    if not isinstance(change.target, OperationTarget) or change.target.ref in operations:
+    target = change.target
+    if not isinstance(target, OperationTarget) or isinstance(target.ref, AnyOperation):
         return []
-    return [f"{change.id}: {change.target.ref} not in spec"]
+    if target.ref in operations:
+        return []
+    return [f"{change.id}: {target.ref} not in spec"]
 
 
 def _missing_webhook(change: Change, webhooks: frozenset[str] | None) -> list[str]:
@@ -123,6 +126,7 @@ def removed_targets(manifest: Manifest, operations: Collection[OperationRef]) ->
         change.id
         for change in manifest.changes
         if isinstance(change.target, OperationTarget)
+        and not isinstance(change.target.ref, AnyOperation)
         and change.target.ref not in operations
         and not any(r.from_ref == change.target.ref for r in _replacements(change))
     }
@@ -180,9 +184,9 @@ def _target_problems(change: Change, specs: SpecPair) -> list[str]:
         and t.replace_operation.to_ref not in to_operations
     ]
     location = target.location
-    if location.startswith("response."):
-        return problems
     op = target.ref
+    if location.startswith("response.") or isinstance(op, AnyOperation):
+        return problems
     from_fields = request_fields(specs.from_document, op, location)
     to_fields = request_fields(specs.to_document, op, location)
 
@@ -262,6 +266,11 @@ def change_problems(
     """Every problem with one change of `manifest`, each `"<change id>: <problem>"`.
     Spec checks are skipped when `specs` is None."""
     problems = _kind_problems(change, kinds)
+    target = change.target
+    if isinstance(target, OperationTarget) and target.operation == "*":
+        kind = kinds.registry_kind(change.kind)
+        if kind is None or kind.group != "auth":
+            problems.append(f'{change.id}: operation "*" is only for auth kinds')
     replaces = change.adoption.replaces if change.adoption else None
     own_ids = {c.id for c in manifest.changes}
     if replaces and replaces not in own_ids and replaces not in known_change_ids:

@@ -1,0 +1,10 @@
+# auth-scope-required: report_only with manual guidance; an admin adds the scope outside the repo,
+# so the expected delivery is an issue. A scope change can't make an unfixed request violate the
+# spec (the scope is a key permission, not a request shape), so the contract passes unfixed.
+repo: evals/repos/charge-ledger
+manifest: evals/manifests/acmepay-ledger-refunds-scope.yaml
+spec: evals/specs/acmepay-ledger-from.json
+to_spec: evals/specs/acmepay-ledger-to-refunds-scope.json
+contract_fails_unfixed: false  # the spec cannot reject a request for a missing key scope
+expect:
+  acmepay/2027-03-01/ledger-refunds-scope: issue

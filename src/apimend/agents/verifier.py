@@ -24,7 +24,9 @@ from apimend.log import get_logger
 from apimend.models import (
     AddOptionalHeaderSpec,
     AddRequiredFieldSpec,
+    AnyOperation,
     BumpVersionSpec,
+    ChangeAuthHeaderSpec,
     ChangeDefaultSpec,
     ChangeEnumSpec,
     ChangeEvent,
@@ -49,6 +51,7 @@ from apimend.tools.contract_check import (
     RecordedRequest,
     find_missing_fields,
     find_missing_header,
+    find_stale_auth,
     find_stale_fields,
     find_stale_header,
     find_stale_operations,
@@ -89,7 +92,7 @@ def required_operations(plans: Sequence[MigrationPlan], patch: Patch) -> set[Ope
     required: set[OperationRef] = set()
     for plan in plans:
         operation = plan.operation
-        if isinstance(operation, WebhookRef):
+        if isinstance(operation, WebhookRef | AnyOperation):
             continue
         if plan.strategy == "codemod" or (
             plan.strategy == "llm_edit" and plan.change_id in applied
@@ -139,11 +142,27 @@ def transform_violations(
     """What the spec alone can't catch, per transform of every edited plan: a renamed,
     removed or moved field still sent; a required field, pinned default or moved field
     missing; an old enum value still sent; an added optional header missing; the
-    replaced operation still called; the old version header still sent."""
+    replaced operation still called; the old version header still sent; the old auth
+    scheme still sent or the new auth header missing."""
     found: list[ContractViolation] = []
     for plan in plans:
         operation = plan.operation
-        if plan.strategy not in _EDITED or not isinstance(operation, OperationRef):
+        if plan.strategy not in _EDITED:
+            continue
+        if isinstance(operation, AnyOperation):
+            # "*" targets are auth-only: only `change_auth_header` is checked against them.
+            for t in plan.transforms:
+                if isinstance(t, ChangeAuthHeaderSpec):
+                    found += find_stale_auth(
+                        recordings,
+                        to_spec,
+                        operation=operation,
+                        header=t.header,
+                        from_scheme=t.from_scheme,
+                        to_header=t.to_header,
+                    )
+            continue
+        if not isinstance(operation, OperationRef):
             continue
         location = plan.location
         if location == "payload" or location == "header":
@@ -211,6 +230,15 @@ def transform_violations(
                     from_spec,
                     from_operation=t.from_operation,
                     to_operation=t.to_operation,
+                )
+            elif isinstance(t, ChangeAuthHeaderSpec):
+                found += find_stale_auth(
+                    recordings,
+                    to_spec,
+                    operation=operation,
+                    header=t.header,
+                    from_scheme=t.from_scheme,
+                    to_header=t.to_header,
                 )
             elif isinstance(t, BumpVersionSpec) and t.header is not None:
                 found += find_stale_header(

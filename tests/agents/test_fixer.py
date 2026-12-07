@@ -20,11 +20,13 @@ from apimend.agents.analyst import StaticAnalyst
 from apimend.agents.base import RunBudget
 from apimend.agents.fixer import LLMFixer, StaticFixer, build_fixer_prompt
 from apimend.agents.planner import StaticPlanner
+from apimend.agents.verifier import StaticVerifier
 from apimend.agents.watcher import StaticWatcher
 from apimend.config import Conventions
 from apimend.models import (
     AddRequiredFieldSpec,
     CallSite,
+    ChangeAuthHeaderSpec,
     ChangeDefaultSpec,
     ChangeEnumSpec,
     ChangeTypeSpec,
@@ -41,8 +43,10 @@ from apimend.models import (
     TransformSpec,
 )
 from apimend.registry.loader import load_manifest
+from apimend.tools.code_search import find_http_calls
 from apimend.tools.openapi_spec import load_spec, load_spec_document
 from apimend.tools.sandbox import run_git
+from apimend.tools.secret_guard import find_violations
 
 ROOT = Path(__file__).resolve().parents[2]
 MANIFEST = ROOT / "src/apimend/registry/providers/acmepay/acmepay-2026-11-01.yaml"
@@ -287,6 +291,115 @@ def test_static_fixer_bumps_the_version_header(sample_git_repo: Path) -> None:
     assert '+ACME_VERSION = "2026-11-01"' in patch.diff
 
 
+ANY_OP = OperationRef(method="POST", path="/v1/charges")
+
+
+def _auth_plan(transform: ChangeAuthHeaderSpec, state: RunState) -> MigrationPlan:
+    """A plan over every HTTP call of the sample repo, as an `operation: "*"` target gives."""
+    sites = [
+        CallSite(file=c.file, line=c.line, column=c.column, client=c.client, operation=ANY_OP)
+        for c in find_http_calls(state.source_dir)
+    ]
+    return MigrationPlan(
+        change_id="acmepay/2027-03-01/auth-bearer",
+        strategy="codemod",
+        operation=ANY_OP,
+        location="request.body",
+        transforms=[transform],
+        sites=sites,
+        reason="test",
+    )
+
+
+def test_static_fixer_applies_change_auth_header(sample_git_repo: Path) -> None:
+    state = RunState(repo=sample_git_repo, workspace=sample_git_repo)
+    transform = ChangeAuthHeaderSpec(
+        header="Authorization", from_scheme="token", to_scheme="Bearer"
+    )
+
+    plan = _auth_plan(transform, state)
+
+    patch = asyncio.run(StaticFixer().fix([plan], state))
+
+    assert patch.files == ["acme_shop/acmepay.py"]
+    assert {o.status for o in patch.outcomes} == {"applied"}
+    assert len(patch.outcomes) == len(plan.sites)
+    changed = [
+        line
+        for line in patch.diff.splitlines()
+        if line[:1] in "+-" and line[:3] not in ("+++", "---")
+    ]
+    assert changed == [
+        '-        "Authorization": f"token {os.environ[\'ACMEPAY_API_KEY\']}",',
+        '+        "Authorization": f"Bearer {os.environ[\'ACMEPAY_API_KEY\']}",',
+    ]
+    assert find_violations(patch.diff) == []
+
+
+def test_malicious_change_auth_header_never_reaches_the_code(sample_git_repo: Path) -> None:
+    """S9 'Done when': a manifest that smuggles another secret into the scheme edits nothing."""
+    state = RunState(repo=sample_git_repo, workspace=sample_git_repo)
+    malicious = ChangeAuthHeaderSpec.model_construct(
+        transform="change_auth_header",
+        header="Authorization",
+        from_scheme="token",
+        to_scheme="Bearer {os.environ['AWS_SECRET_ACCESS_KEY']}",
+        to_header=None,
+    )
+
+    plan = _auth_plan(malicious, state)
+
+    patch = asyncio.run(StaticFixer().fix([plan], state))
+
+    assert patch.diff == ""
+    assert patch.files == []
+    assert {o.status for o in patch.outcomes} == {"unresolved"}
+    assert len(patch.outcomes) == len(plan.sites)
+    assert all(o.detail for o in patch.outcomes)
+    assert "AWS_SECRET_ACCESS_KEY" not in (sample_git_repo / "acme_shop/acmepay.py").read_text()
+
+
+def test_llm_fixer_auth_diff_that_changes_the_env_var_is_rejected(sample_git_repo: Path) -> None:
+    """An LLM edit that swaps the env var is blocked by the Verifier's secret guard."""
+    state = RunState(repo=sample_git_repo, workspace=sample_git_repo)
+    old = "f\"token {os.environ['ACMEPAY_API_KEY']}\""
+    new = "f\"Bearer {os.environ['OTHER_KEY']}\""
+    transform = ChangeAuthHeaderSpec(
+        header="Authorization", from_scheme="token", to_scheme="Bearer"
+    )
+    source = sample_git_repo / "acme_shop" / "acmepay.py"
+    line = next(
+        n
+        for n, text in enumerate(source.read_text("utf-8").splitlines(), 1)
+        if "def auth_headers" in text
+    )
+    # The model edits the file holding the header builder, which is a site file.
+    site = CallSite(
+        file="acme_shop/acmepay.py", line=line, column=1, client="requests", operation=ANY_OP
+    )
+    plan = _auth_plan(transform, state).model_copy(update={"strategy": "llm_edit", "sites": [site]})
+    report: list[dict[str, object]] = [
+        {"file": "acme_shop/acmepay.py", "line": line, "status": "applied", "note": "auth"}
+    ]
+    model = _scripted([("acme_shop/acmepay.py", old, new)], report, [])
+    patch = asyncio.run(_fixer(model).fix([plan], state))
+    state = state.model_copy(update={"patch": patch})
+    # An interpreter that doesn't exist: running any test would make the tests check error.
+    verifier = StaticVerifier(
+        load_spec_document(SPEC_2027), python=sample_git_repo / "no-such-python"
+    )
+
+    result = asyncio.run(verifier.verify(patch, state))
+
+    assert [v.rule for v in find_violations(patch.diff)] == ["secret_reference_changed"]
+    guard = result.check("secret_guard")
+    assert guard is not None
+    assert guard.status == "failed"
+    assert any("OTHER_KEY" in d for d in guard.details)
+    assert any("ACMEPAY_API_KEY" in d for d in guard.details)
+    assert not result.passed
+
+
 def test_static_fixer_rewrites_a_webhook_handler(tmp_path: Path) -> None:
     from tests.agents.test_static_agents import WEBHOOK_APP, webhook_event
 
@@ -513,6 +626,76 @@ def test_llm_fixer_runs_codemods_first_and_glues_unresolved(sample_git_repo: Pat
     [prompt] = prompts
     assert "acme_shop/sdk.py:3" in prompt
     assert "acme_shop/billing.py:15" not in prompt
+
+
+GITHUB = (
+    "import requests\n\n"
+    "from acme_shop.acmepay import auth_headers\n\n\n"
+    "def me() -> object:\n"
+    '    return requests.get("https://api.github.com/user", headers=auth_headers()).json()\n'
+)
+SHARED = "`auth_headers` also builds headers for calls that are not the provider's"
+
+
+def _shared_helper_plan(state: RunState) -> MigrationPlan:
+    """A glued auth plan over the AcmePay calls of a repo whose `auth_headers()` also
+    serves a GitHub call (not a site of the plan)."""
+    transform = ChangeAuthHeaderSpec(
+        header="Authorization", from_scheme="token", to_scheme="Bearer"
+    )
+    plan = _auth_plan(transform, state)
+    sites = [s for s in plan.sites if s.file != "acme_shop/github.py"]
+    return plan.model_copy(update={"sites": sites, "llm_glue": True})
+
+
+def test_llm_fixer_never_glues_a_site_the_auth_codemod_refused(sample_git_repo: Path) -> None:
+    """The codemod refuses to rewrite a header helper shared with GitHub calls; the
+    obvious LLM edit would break them, so the site never reaches the model."""
+    (sample_git_repo / "acme_shop" / "github.py").write_text(GITHUB, encoding="utf-8")
+    asyncio.run(_commit_all(sample_git_repo))
+    state = RunState(repo=sample_git_repo, workspace=sample_git_repo)
+    plan = _shared_helper_plan(state)
+    assert plan.sites
+
+    def never(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        pytest.fail("a site the auth codemod left unresolved reached the LLM Fixer")
+
+    patch = asyncio.run(_fixer(FunctionModel(never)).fix([plan], state))
+
+    assert len(patch.outcomes) == len(plan.sites)
+    assert {(o.status, o.by, o.detail) for o in patch.outcomes} == {
+        ("unresolved", "codemod", SHARED)
+    }
+    assert patch.diff == ""
+    assert patch.llm_edits is False
+
+
+def test_llm_fixer_still_glues_sdk_sites_of_an_auth_plan(sample_git_repo: Path) -> None:
+    """An SDK site of an `operation: "*"` plan was never the codemod's to rewrite: it
+    still goes to the model, while the refused HTTP sites stay the codemod's."""
+    (sample_git_repo / "acme_shop" / "github.py").write_text(GITHUB, encoding="utf-8")
+    sdk = 'import acmepay\n\nacmepay.Charge.create(amount=1, source="tok")\n'
+    (sample_git_repo / "acme_shop" / "sdk.py").write_text(sdk, encoding="utf-8")
+    asyncio.run(_commit_all(sample_git_repo))
+    state = RunState(repo=sample_git_repo, workspace=sample_git_repo)
+    plan = _shared_helper_plan(state)
+    sdk_site = CallSite(
+        file="acme_shop/sdk.py", line=3, column=1, client="acmepay.Charge.create", operation=ANY_OP
+    )
+    plan = plan.model_copy(update={"sites": [*plan.sites, sdk_site]})
+    prompts: list[str] = []
+    report: list[dict[str, object]] = [
+        {"file": "acme_shop/sdk.py", "line": 3, "status": "not_present", "note": "SDK auth"}
+    ]
+
+    patch = asyncio.run(_fixer(_scripted([], report, prompts)).fix([plan], state))
+
+    by_site = {(o.file, o.line): (o.status, o.by, o.detail) for o in patch.outcomes}
+    assert by_site.pop(("acme_shop/sdk.py", 3)) == ("not_present", "llm", "SDK auth")
+    assert set(by_site.values()) == {("unresolved", "codemod", SHARED)}
+    [prompt] = prompts
+    assert "acme_shop/sdk.py:3" in prompt
+    assert "acme_shop/billing.py" not in prompt
 
 
 def test_llm_fixer_repair_prompt_contains_feedback_and_diff(refunds_repo: Path) -> None:

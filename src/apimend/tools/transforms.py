@@ -19,6 +19,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 import libcst as cst
+from libcst.helpers import get_full_name_for_node
 from libcst.metadata import (
     ExpressionContext,
     ExpressionContextProvider,
@@ -734,6 +735,36 @@ def safe_path(repo_dir: Path, file: str) -> Path:
     if not path.resolve().is_relative_to(repo_dir.resolve()):
         raise ToolError(f"refusing to edit {file}: outside the repository")
     return path
+
+
+def from_imports(module: cst.Module) -> dict[str, str]:
+    """Local name -> `m.NAME`, for each absolute `from m import NAME` at module level
+    (an alias is skipped unless it keeps the name)."""
+    found: dict[str, str] = {}
+    for stmt in module.body:
+        if not isinstance(stmt, cst.SimpleStatementLine):
+            continue
+        for small in stmt.body:
+            if not isinstance(small, cst.ImportFrom) or small.relative:
+                continue
+            if small.module is None or isinstance(small.names, cst.ImportStar):
+                continue
+            dotted = get_full_name_for_node(small.module)
+            for alias in small.names:
+                if isinstance(alias.name, cst.Name) and dotted:
+                    local = alias.asname.name if alias.asname else alias.name
+                    if isinstance(local, cst.Name) and local.value == alias.name.value:
+                        found[local.value] = f"{dotted}.{alias.name.value}"
+    return found
+
+
+def module_file(repo_dir: Path, dotted: str) -> str | None:
+    """The repo file defining the dotted module, if it is in `repo_dir`."""
+    parts = dotted.split(".")
+    for candidate in ("/".join(parts) + ".py", "/".join([*parts, "__init__.py"])):
+        if (repo_dir / candidate).is_file():
+            return candidate
+    return None
 
 
 def apply_rename_field(

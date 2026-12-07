@@ -12,6 +12,7 @@ from apimend.errors import GitHubError
 from apimend.models import (
     Action,
     CallSite,
+    ChangeAuthHeaderSpec,
     ChangeDefaultSpec,
     ChangeEvent,
     ChangeRequest,
@@ -510,3 +511,121 @@ def test_pr_body_lists_error_contract_codes() -> None:
 
     assert "**Errors:** HTTP 402: added card_declined; removed declined" in pr.body
     assert "related" not in pr.body.split("**Errors:**")[1].splitlines()[0]
+
+
+def test_report_only_change_shows_admin_action() -> None:
+    state = _state({A: "issue"})
+    event = state.events[0].model_copy(
+        update={
+            "kind": "credential-format-changed",
+            "fixability": "report_only",
+            "guidance": "Add `refunds:write` | now.",
+        }
+    )
+    state = state.model_copy(update={"events": [event], "patch": None})
+
+    (issue,) = _compose(state)
+
+    assert "**Admin action needed:** no code change in this repo fixes this.\n" in issue.body
+    assert "> Add `refunds:write` \\| now." in issue.body
+    assert "| not changed |" in issue.body
+    assert "\n> Exchange" not in issue.body
+
+
+def test_all_report_only_issue_intro() -> None:
+    state = _state({A: "issue", B: "issue"})
+    events = [
+        e.model_copy(update={"kind": "auth-scope-required", "fixability": "report_only"})
+        for e in state.events
+    ]
+    state = state.model_copy(update={"events": events, "patch": None})
+
+    (issue,) = _compose(state)
+
+    assert issue.body.startswith(
+        "2 changes in acmepay API 2026-11-01 need action outside this repo's code."
+    )
+
+
+def test_issue_intro_unchanged_when_not_all_report_only() -> None:
+    state = _state({A: "issue", B: "issue"})
+    events = [state.events[0].model_copy(update={"fixability": "report_only"}), state.events[1]]
+    state = state.model_copy(update={"events": events})
+
+    (issue,) = _compose(state)
+
+    assert "could not be fixed and verified automatically" in issue.body
+
+
+def test_pr_body_notes_an_auth_header_change() -> None:
+    state = _with_transforms(
+        ChangeAuthHeaderSpec(header="Authorization", from_scheme="token", to_scheme="Bearer"),
+    )
+
+    (pr,) = _compose(state)
+
+    assert "**Auth header:** `Authorization` now uses the `Bearer` scheme" in pr.body
+    assert "is sent as" not in pr.body
+
+    renamed = _with_transforms(
+        ChangeAuthHeaderSpec(
+            header="Authorization", from_scheme="token", to_scheme="Bearer", to_header="X-Auth"
+        ),
+    )
+    (pr2,) = _compose(renamed)
+    assert "scheme and is sent as `X-Auth`" in pr2.body
+
+
+def test_report_only_kind_gets_the_admin_block_whatever_the_manifest_says() -> None:
+    state = _state({A: "issue"})
+    event = state.events[0].model_copy(update={"kind": "auth-scope-required", "fixability": "auto"})
+    state = state.model_copy(update={"events": [event], "patch": None})
+
+    (issue,) = _compose(state)
+
+    assert "**Admin action needed:**" in issue.body
+    assert issue.body.startswith(
+        "1 change in acmepay API 2026-11-01 needs action outside this repo's code."
+    )
+
+
+OLD_INTRO = (
+    "2 changes in acmepay API 2026-11-01 affect this repo "
+    "and could not be fixed and verified automatically."
+)
+
+
+def test_non_auth_report_only_changes_render_as_before() -> None:
+    """A report_only change that is not an auth kind (a rate limit, an oasdiff id the
+    manifest marks report_only) keeps the plain guidance quote and the old intro: its
+    guidance often says no change is needed at all."""
+    state = _state({A: "issue", B: "issue"})
+    rate = state.events[0].model_copy(
+        update={"kind": "rate-limit-changed", "guidance": "No code changes needed."}
+    )
+    oasdiff = state.events[1].model_copy(update={"fixability": "report_only"})
+    state = state.model_copy(update={"events": [rate, oasdiff], "patch": None})
+
+    (issue,) = _compose(state)
+
+    assert issue.body.startswith(OLD_INTRO)
+    assert "Admin action" not in issue.body
+    assert "outside this repo's code" not in issue.body
+    assert "> No code changes needed.\n" in issue.body
+    assert "> Exchange tok_* tokens first.\n" in issue.body
+
+
+def test_mixed_auth_and_non_auth_report_only_issue() -> None:
+    """An auth scope next to a non-auth report_only change: not all-admin, so the old
+    intro; the auth change still has its admin block, the other none."""
+    state = _state({A: "issue", B: "issue"})
+    scope = state.events[0].model_copy(update={"kind": "auth-scope-required"})
+    rate = state.events[1].model_copy(update={"kind": "rate-limit-changed"})
+    state = state.model_copy(update={"events": [scope, rate], "patch": None})
+
+    (issue,) = _compose(state)
+
+    assert issue.body.startswith(OLD_INTRO)
+    scope_section, rate_section = issue.body.split(f"### `{B}`")
+    assert "**Admin action needed:** no code change in this repo fixes this." in scope_section
+    assert "Admin action" not in rate_section

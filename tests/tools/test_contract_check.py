@@ -15,6 +15,7 @@ from apimend.tools.contract_check import (
     _requests_to,  # pyright: ignore[reportPrivateUsage]
     find_missing_fields,
     find_missing_header,
+    find_stale_auth,
     find_stale_fields,
     find_stale_header,
     find_stale_operations,
@@ -432,3 +433,58 @@ def test_requests_to_any_operation_yields_every_spec_request(spec: dict[str, Any
     yielded = [r for r, _ in _requests_to([*inside, outside], spec, AnyOperation())]
 
     assert yielded == inside
+
+
+def _auth(header: str, value: str) -> RecordedRequest:
+    return _get(f"{API}/v1/charges/ch_1").model_copy(update={"headers": {header: value}})
+
+
+def test_find_stale_auth_flags_the_old_scheme_only(spec: dict[str, Any]) -> None:
+    old = _auth("Authorization", "token <redacted>")
+    shouted = _auth("authorization", "TOKEN <redacted>")
+    new = _auth("Authorization", "Bearer <redacted>")
+
+    found = find_stale_auth(
+        [old, shouted, new],
+        spec,
+        operation=AnyOperation(),
+        header="Authorization",
+        from_scheme="token",
+        to_header=None,
+    )
+
+    assert [v.message for v in found] == [
+        "still sends Authorization: token \u2026, which this migration replaces"
+    ] * 2
+
+
+def test_find_stale_auth_treats_a_fully_redacted_value_as_not_stale(spec: dict[str, Any]) -> None:
+    bare = _auth("Authorization", "<redacted>")
+
+    assert not find_stale_auth(
+        [bare],
+        spec,
+        operation=AnyOperation(),
+        header="Authorization",
+        from_scheme="token",
+        to_header=None,
+    )
+
+
+def test_find_stale_auth_with_to_header(spec: dict[str, Any]) -> None:
+    old = _auth("Authorization", "token <redacted>")
+    moved = _auth("X-Acme-Key", "Bearer <redacted>")
+
+    found = find_stale_auth(
+        [old, moved],
+        spec,
+        operation=OperationRef(method="GET", path="/v1/charges/{charge_id}"),
+        header="Authorization",
+        from_scheme="token",
+        to_header="X-Acme-Key",
+    )
+
+    assert sorted(v.message for v in found) == [
+        "does not send X-Acme-Key",
+        "still sends Authorization: token \u2026, which this migration replaces",
+    ]

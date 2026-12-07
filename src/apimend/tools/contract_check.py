@@ -440,6 +440,49 @@ def find_stale_header(
     return stale
 
 
+def find_stale_auth(
+    recordings: Sequence[RecordedRequest],
+    spec: Mapping[str, Any],
+    *,
+    operation: OperationRef | AnyOperation,
+    header: str,
+    from_scheme: str,
+    to_header: str | None,
+) -> list[ContractViolation]:
+    """Requests to `operation` that still send `header` with scheme `from_scheme`, and,
+    with `to_header`, requests that don't send it (`change_auth_header`). The recorder
+    keeps only the scheme word of a credential (`token <redacted>`), so the scheme is the
+    first whitespace-separated token of the value; a fully redacted value is its own
+    first token and never matches. The check never sees a credential."""
+    index = SpecIndex.from_document(spec)
+    stale: list[ContractViolation] = []
+    for request, path in _requests_to(recordings, spec, operation):
+        # A violation names one operation; for "*" it is the one the request maps to.
+        resolved = _operation_of(request.method.upper(), path, index)
+        if resolved is None:
+            continue
+        names = {name.lower() for name in request.headers}
+        schemes = [
+            value.split(maxsplit=1)[0].lower()
+            for name, value in request.headers.items()
+            if name.lower() == header.lower() and value.strip()
+        ]
+        messages: list[str] = []
+        if from_scheme.lower() in schemes:
+            messages.append(
+                f"still sends {header}: {from_scheme} \u2026, which this migration replaces"
+            )
+        if to_header is not None and to_header.lower() not in names:
+            messages.append(f"does not send {to_header}")
+        stale += [
+            ContractViolation(
+                method=request.method.upper(), path=path, operation=resolved, message=message
+            )
+            for message in messages
+        ]
+    return stale
+
+
 def site_reached(
     recordings: Sequence[RecordedRequest], file: str, first_line: int, last_line: int
 ) -> bool:

@@ -25,6 +25,7 @@ from apimend.agents.watcher import StaticWatcher
 from apimend.config import Conventions
 from apimend.models import (
     AddRequiredFieldSpec,
+    AnyOperation,
     CallSite,
     ChangeAuthHeaderSpec,
     ChangeDefaultSpec,
@@ -1003,6 +1004,17 @@ def test_fixer_prompt_for_an_sdk_plan_has_no_contract_block() -> None:
     assert "Operation: acmepay.Charge.create" in prompt
     assert "New API contract" not in prompt
     assert "no API contract excerpt" in prompt
+
+
+def test_fixer_prompt_for_a_star_plan_labels_the_excerpt_as_security_schemes() -> None:
+    plan = _llm_plan().model_copy(update={"operation": AnyOperation()})
+
+    prompt = build_fixer_prompt(
+        None, plan, [REFUND_SITE], '{"security": []}', Conventions(), None, None
+    )
+
+    assert "New API security schemes" in prompt
+    assert "for this operation" not in prompt
 
 
 WRAPPED = ROOT / "examples" / "sample-repo-wrapped"

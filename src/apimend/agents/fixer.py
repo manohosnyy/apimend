@@ -30,6 +30,7 @@ from apimend.config import Conventions
 from apimend.errors import AgentError, ToolError
 from apimend.log import get_logger
 from apimend.models import (
+    AnyOperation,
     BumpVersionSpec,
     CallSite,
     ChangeAuthHeaderSpec,
@@ -510,10 +511,12 @@ def _cut_diff(diff: str) -> str:
 def _contract_lines(plan: MigrationPlan, excerpt: str) -> list[str]:
     if isinstance(plan.operation, SdkRef):  # an SDK change has no HTTP contract to show
         return ["The change is to the SDK symbols above; there is no API contract excerpt."]
-    return [
-        "New API contract for this operation (parameters and request body, JSON):",
-        excerpt or "not available",
-    ]
+    label = (
+        "New API security schemes (JSON; the change applies to every operation):"
+        if isinstance(plan.operation, AnyOperation)
+        else "New API contract for this operation (parameters and request body, JSON):"
+    )
+    return [label, excerpt or "not available"]
 
 
 def build_fixer_prompt(

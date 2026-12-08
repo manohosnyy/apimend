@@ -259,7 +259,7 @@ Recorded 2026-12-06 on [manohosnyy/apimend-demo](https://github.com/manohosnyy/a
 
 **Demo:** one release with a header-format change (auto PR), a new required scope (issue) and a default change (pinned old value).
 
-Run as a test, not live: `test_s9_demo_one_release_three_outcomes` (manifest `tests/fixtures/manifests/acmepay-s9-demo.yaml`) runs one release on the unmodified sample repo and gets a verified, non-draft PR (auth scheme, a new parameter and the test expectation) and one admin issue (a scope change). The default-change pinning is covered by `ledger-default-limit` and its unit tests, not by this fixture. SDK changes are covered by `sdk-symbol-renamed` and `sdk-signature-changed`.
+Run as a test, not live: `test_s9_demo_one_release_three_outcomes` (manifest `tests/fixtures/manifests/acmepay-s9-demo.yaml`) runs one release with a header-format change, a new required scope and a default change on the unmodified sample repo. It gives one verified non-draft PR (the auth scheme, the pinned `limit=10` and the updated test expectation) and one admin issue (the scope). SDK changes are covered by `sdk-symbol-renamed` and `sdk-signature-changed`.
 
 ---
 

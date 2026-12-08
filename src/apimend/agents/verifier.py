@@ -132,10 +132,18 @@ def webhook_sites(
 
 
 def renamed_symbols(plans: Sequence[MigrationPlan]) -> list[str]:
-    """The `from_symbol` of every `rename_symbol` transform, sorted; empty means no
-    `stale_symbols` check."""
+    """The `from_symbol` of every `rename_symbol` transform of a plan someone tried to
+    fix (`codemod` / `llm_edit`), sorted; empty means no `stale_symbols` check. An
+    escalated or report-only plan's calls stay on purpose, for a human. A plan with
+    some sites escalated is still checked: its old calls remain, so it fails."""
     return sorted(
-        {t.from_symbol for p in plans for t in p.transforms if isinstance(t, RenameSymbolSpec)}
+        {
+            t.from_symbol
+            for p in plans
+            if p.strategy in _EDITED
+            for t in p.transforms
+            if isinstance(t, RenameSymbolSpec)
+        }
     )
 
 

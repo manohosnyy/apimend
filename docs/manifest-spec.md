@@ -92,7 +92,7 @@ target:
 ```
 - **Analyst:** returns only the deterministic `find_sdk_calls` sites (matched through the module's imports); no LLM step. Every site has `confidence=1.0`.
 - **Verifier:** an SDK call sends no HTTP request, so the contract check does not expect one from these sites. For a `rename_symbol` plan the `stale_symbols` check fails the run while any call to the old symbol remains.
-- **Kinds:** only for the `sdk` kind group (§10), which must use it (§9). `sdk-symbol-renamed` is at most `auto`, `sdk-signature-changed` at most `assisted` (a draft PR at most).
+- **Kinds:** only for the `sdk` kind group (§10), which must use it (§9). `sdk-symbol-renamed` is at most `auto`, `sdk-signature-changed` at most `assisted`.
 - **Transforms:** only `rename_symbol` and `manual`.
 
 ## 5. Example (hypothetical provider)

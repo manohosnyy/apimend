@@ -2,12 +2,16 @@
 
 Code may change *how* a credential is sent, never its value or where it comes from.
 The guard reads a unified diff and rejects one that:
-- adds a literal credential (`literal_credential`). A credential that only moved within
-  one file is not added: its text is on a removed line of the same file, which adds it
-  no more times than it removes it. For a literal `Authorization` value the text is the
-  part after the scheme word, so `"token <k>"` -> `"Bearer <k>"` moves `<k>`. A literal
-  removed from one file and added to another is always flagged, including within one
-  renamed or copied file section,
+- adds a literal credential (`literal_credential`). One exemption, for the scheme
+  rewrite of `change_auth_header` and its test updater: an added line is not new when it
+  replaces, in place, a removed line that is the same text except for the known scheme
+  word before the credential (`token` / `Bearer` / `Basic`) and one header-name string
+  literal, with the same credentials on both (see `_rewritten_in_place`). In place means
+  the same change block (the `-` / `+` lines between two context lines) and the same
+  offset in it. Any other added credential is flagged: a literal moved to another line,
+  block or file, a value with text appended, keys swapped between lines. A file section
+  that names more than one path, or carries a rename / copy / similarity header, gets no
+  exemption; a quoted path that is not valid UTF-8 makes its section uninspectable,
 - changes which env var / secret is referenced (`secret_reference_changed`): per file,
   the names referenced on removed lines must equal those on added lines, so moving an
   unchanged `os.environ["K"]` into a new header format is fine,
@@ -111,6 +115,11 @@ class _FileDiff:
     paths: list[str] = field(default_factory=list[str])  # every name the file had (old, new)
     added: list[tuple[int, str]] = field(default_factory=list[tuple[int, str]])
     removed: list[str] = field(default_factory=list[str])
+    # Where each added line sits, and each removed line's text by place: (change block,
+    # offset in the block's `+` / `-` lines). Only lines at the same place pair up.
+    added_at: list[tuple[int, int]] = field(default_factory=list[tuple[int, int]])
+    removed_at: dict[tuple[int, int], str] = field(default_factory=dict[tuple[int, int], str])
+    renamed_or_copied: bool = False
     hunks: int = 0
     uninspectable: str | None = None
 
@@ -124,7 +133,9 @@ class _FileDiff:
 
 
 class _Unparseable(Exception):
-    pass
+    def __init__(self, text: str, reason: str = "unparseable diff header") -> None:
+        super().__init__(text)
+        self.reason = reason
 
 
 def _read_quoted(text: str) -> tuple[str, str]:
@@ -134,7 +145,11 @@ def _read_quoted(text: str) -> tuple[str, str]:
     while i < len(text):
         char = text[i]
         if char == '"':
-            return raw.decode("utf-8", errors="replace"), text[i + 1 :]
+            # Strict: a lossy decode could make two different names look the same.
+            try:
+                return raw.decode("utf-8"), text[i + 1 :]
+            except UnicodeDecodeError:
+                raise _Unparseable(text, "a quoted path is not valid UTF-8") from None
         if char != "\\":
             raw += char.encode("utf-8")
             i += 1
@@ -192,6 +207,12 @@ class _Parser:
         self._file: _FileDiff | None = None
         self._old = self._new = 0  # lines left in the open hunk
         self._line = 0  # next line number on the new side
+        self._block = 0  # change block: a run of `-` / `+` lines between context lines
+        self._block_removed = self._block_added = 0  # lines of each kind in the block
+
+    def _next_block(self) -> None:
+        self._block += 1
+        self._block_removed = self._block_added = 0
 
     def _start_file(self) -> _FileDiff:
         self._file = _FileDiff()
@@ -207,8 +228,8 @@ class _Parser:
             return
         try:
             self._header_line(line)
-        except _Unparseable:
-            self._current().uninspectable = "unparseable diff header"
+        except _Unparseable as exc:
+            self._current().uninspectable = exc.reason
 
     def finish(self) -> list[_FileDiff]:
         if (self._old > 0 or self._new > 0) and self._file is not None:
@@ -220,12 +241,17 @@ class _Parser:
         marker, text = line[:1], line[1:]
         if marker in (" ", ""):
             self._old, self._new, self._line = self._old - 1, self._new - 1, self._line + 1
+            self._next_block()
         elif marker == "-":
             self._old -= 1
             file.removed.append(text)
+            file.removed_at[(self._block, self._block_removed)] = text
+            self._block_removed += 1
         elif marker == "+":
             self._new -= 1
             file.added.append((self._line, text))
+            file.added_at.append((self._block, self._block_added))
+            self._block_added += 1
             self._line += 1
         elif marker == "\\":
             return  # "\ No newline at end of file"
@@ -251,7 +277,11 @@ class _Parser:
         elif line.startswith("+++ "):
             self._current().add_path(_strip_prefix(_path_token(line[4:])))
         elif line.startswith(("rename from ", "rename to ", "copy from ", "copy to ")):
-            self._current().add_path(_path_token(line.split(" ", 2)[2]))
+            file = self._current()
+            file.renamed_or_copied = True
+            file.add_path(_path_token(line.split(" ", 2)[2]))
+        elif line.startswith(("similarity index ", "dissimilarity index ")):
+            self._current().renamed_or_copied = True
         elif line.startswith(("Binary files ", "GIT binary patch")):
             self._current().uninspectable = "binary change"
         elif line.startswith("@@"):
@@ -265,6 +295,7 @@ class _Parser:
             self._new = 1 if new is None else int(new)
             self._line = int(start)
             file.hunks += 1
+            self._next_block()
 
 
 def _parse(diff: str) -> list[_FileDiff]:
@@ -349,31 +380,66 @@ def _credentials(text: str) -> list[tuple[str, str]]:
     return found
 
 
+# The parts of a line `_rewritten_in_place` lets differ: a known scheme word right after
+# a quote and before a space (`"token <k>"`), and a quoted header-name literal.
+_SLOTS = re.compile(
+    r"""(?P<header>(["'])[A-Za-z0-9-]{1,100}\2)"""
+    r"""|(?<=["'])(?P<scheme>Bearer|token|Basic)(?= )"""
+)
+
+
+def _slots(text: str) -> tuple[list[str], list[tuple[str, str]]]:
+    """`text` split into its fixed parts and its `_SLOTS` as `(kind, text)`."""
+    fixed: list[str] = []
+    slots: list[tuple[str, str]] = []
+    end = 0
+    for match in _SLOTS.finditer(text):
+        fixed.append(text[end : match.start()])
+        kind = "header" if match.group("header") is not None else "scheme"
+        slots.append((kind, match.group(0)))
+        end = match.end()
+    fixed.append(text[end:])
+    return fixed, slots
+
+
+def _rewritten_in_place(removed: str, added: str) -> bool:
+    """Whether `added` is `removed` with at most one scheme word and at most one
+    header-name literal changed, and the very same credentials. This is all the auth
+    scheme rewrite does to a line; it never changes, moves or adds a credential."""
+    if Counter(_credentials(removed)) != Counter(_credentials(added)):
+        return False
+    old_fixed, old_slots = _slots(removed)
+    new_fixed, new_slots = _slots(added)
+    if old_fixed != new_fixed or [k for k, _ in old_slots] != [k for k, _ in new_slots]:
+        return False
+    changed = Counter(
+        k for (k, old), (_, new) in zip(old_slots, new_slots, strict=True) if old != new
+    )
+    return changed["scheme"] <= 1 and changed["header"] <= 1
+
+
 def _added_credentials(file: _FileDiff) -> list[SecretViolation]:
-    """`literal_credential` for each added line with a credential the file did not
-    remove. Each removed match moves one copy: a file that adds the same credential
-    more times than it removes it still adds one, and nothing moves across files. A
-    section naming more than one path (a rename, a copy, or `---` / `+++` naming
-    different files) gives no budget: a copy keeps the old file and adds the new one."""
-    moved: Counter[tuple[str, str]] = Counter()
-    if len(file.paths) == 1:
-        moved.update(c for text in file.removed for c in _credentials(text))
+    """`literal_credential` for each added line with a credential, unless it is the
+    removed line at the same place rewritten in place (`_rewritten_in_place`). A section
+    naming more than one path (a rename, a copy, or `---` / `+++` naming different
+    files), or with a rename / copy / similarity header, gets no exemption: a copy keeps
+    the old file and adds the new one."""
+    exempt = len(file.paths) == 1 and not file.renamed_or_copied
     violations: list[SecretViolation] = []
-    for number, text in file.added:
-        new: list[str] = []
-        for credential in _credentials(text):
-            if moved[credential] > 0:
-                moved[credential] -= 1
-            else:
-                new.append(credential[0])
-        if new:
-            violations.append(
-                SecretViolation(
-                    file=file.path,
-                    rule="literal_credential",
-                    detail=f"line {number}: looks like a {new[0]}",
-                )
+    for (number, text), place in zip(file.added, file.added_at, strict=True):
+        found = _credentials(text)
+        if not found:
+            continue
+        removed = file.removed_at.get(place)
+        if exempt and removed is not None and _rewritten_in_place(removed, text):
+            continue
+        violations.append(
+            SecretViolation(
+                file=file.path,
+                rule="literal_credential",
+                detail=f"line {number}: looks like a {found[0][0]}",
             )
+        )
     return violations
 
 

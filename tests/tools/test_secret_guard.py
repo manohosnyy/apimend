@@ -7,7 +7,12 @@ from textwrap import dedent
 import pytest
 
 from apimend.errors import SecretGuardError
-from apimend.tools.secret_guard import ensure_safe, find_python_violations, find_violations
+from apimend.tools.secret_guard import (
+    SecretViolation,
+    ensure_safe,
+    find_python_violations,
+    find_violations,
+)
 
 
 def _diff(path: str, removed: list[str], added: list[str], *, old: str | None = None) -> str:
@@ -627,17 +632,25 @@ def _files(*diffs: str) -> str:
     return "".join(diffs)
 
 
-def test_moved_literal_is_not_a_violation() -> None:
+def test_scheme_rewritten_in_place_is_not_a_violation() -> None:
     scheme = _diff("tests/test_billing.py", [PINNED], [REPINNED])
+    other = _diff("tests/test_other.py", ["x = 1"], ["x = 2"])
+
+    assert find_violations(scheme) == []
+    assert find_violations(_files(scheme, other)) == []
+
+
+def test_a_literal_moved_to_another_line_is_flagged() -> None:
+    """The exemption pairs lines in place; a credential that moved is a new one."""
     moved = _diff(
         "tests/test_keys.py",
         [f'KEY = "{LIVE_KEY}"', "other = 1"],
         ["other = 1", f'KEY = "{LIVE_KEY}"'],
     )
 
-    assert find_violations(scheme) == []
-    assert find_violations(moved) == []
-    assert find_violations(_files(scheme, moved)) == []
+    assert [v.detail for v in find_violations(moved)] == [
+        "line 2: looks like a Stripe-style secret key"
+    ]
 
 
 def test_cross_file_move_and_extra_copy_are_still_flagged() -> None:
@@ -773,3 +786,199 @@ def test_same_path_on_both_sides_keeps_the_exemption() -> None:
     header = ["diff --git a/a.py b/a.py", "--- a/a.py", "+++ b/a.py"]
 
     assert find_violations(_one_section(header)) == []
+
+
+# --- The exemption pairs lines: one removed line, one added line, one scheme word -------
+
+K = "AAAAAAAAAAAAAAAAAAAA"
+K2 = "BBBBBBBBBBBBBBBBBBBB"
+
+
+def _raw(*body: str, path: str = "app/pay.py") -> str:
+    """One file section of `path` with a hand-written hunk body (context included)."""
+    removed = sum(1 for line in body if not line.startswith("+"))
+    added = sum(1 for line in body if not line.startswith("-"))
+    header = [
+        f"diff --git a/{path} b/{path}",
+        f"--- a/{path}",
+        f"+++ b/{path}",
+        f"@@ -1,{removed} +1,{added} @@",
+    ]
+    return "\n".join([*header, *body]) + "\n"
+
+
+def _rules(diff: str) -> list[str]:
+    return [v.rule for v in find_violations(diff)]
+
+
+def test_an_env_value_swapped_for_a_literal_is_flagged() -> None:
+    """Probe a: a dead example's key replaces the env-sourced value of a call."""
+    diff = _raw(
+        f'-EXAMPLE = "Bearer {K}"',
+        ' key = os.environ["ACMEPAY_API_KEY"]',
+        '-requests.get(URL, headers={"Authorization": f"Bearer {key}"})',
+        f'+requests.get(URL, headers={{"Authorization": "Bearer {K}"}})',
+    )
+
+    assert _rules(diff) == ["literal_credential"]
+
+
+def test_literal_credentials_swapped_between_call_sites_are_flagged() -> None:
+    """Probe b: each key moves to the other call."""
+    diff = _raw(
+        f'-a = get(A_URL, headers={{"Authorization": "token {K}"}})',
+        f'-b = get(B_URL, headers={{"Authorization": "token {K2}"}})',
+        f'+a = get(A_URL, headers={{"Authorization": "Bearer {K2}"}})',
+        f'+b = get(B_URL, headers={{"Authorization": "Bearer {K}"}})',
+    )
+
+    assert _rules(diff) == ["literal_credential", "literal_credential"]
+
+
+def test_text_appended_to_an_authorization_value_is_flagged() -> None:
+    """Probe c: `!evil` is outside the credential's regex class."""
+    diff = _raw(
+        f'-H = {{"Authorization": "token {K}"}}', f'+H = {{"Authorization": "Bearer {K}!evil"}}'
+    )
+
+    assert _rules(diff) == ["literal_credential"]
+
+
+def test_text_appended_to_a_whole_match_key_is_flagged() -> None:
+    """Probe d: `-x.y` is outside the Stripe key's regex class."""
+    diff = _raw(f'-KEY = "sk_test_{K}"', f'+KEY = "sk_test_{K}-x.y"')
+
+    assert _rules(diff) == ["literal_credential"]
+
+
+def test_a_credential_line_moved_to_another_place_in_one_block_is_flagged() -> None:
+    """Pairing is positional: the line moved into another dict, scheme change or not."""
+    for new_scheme in ("token", "Bearer"):
+        diff = _raw(
+            "-STRIPE = {",
+            f'-    "Authorization": "token {K}",',
+            "-}",
+            "-GITHUB = {",
+            "+STRIPE = {",
+            "+}",
+            "+GITHUB = {",
+            f'+    "Authorization": "{new_scheme} {K}",',
+            " }",
+        )
+
+        assert _rules(diff) == ["literal_credential"]
+
+
+def test_a_credential_line_moved_to_another_block_is_flagged() -> None:
+    diff = _raw(
+        f'-    "Authorization": "token {K}",',
+        " }",
+        " OTHER = {",
+        f'+    "Authorization": "Bearer {K}",',
+    )
+
+    assert _rules(diff) == ["literal_credential"]
+
+
+def test_two_scheme_words_changed_on_one_line_are_flagged() -> None:
+    diff = _raw(
+        f'-H = ("token {K}", "token {K2}")',
+        f'+H = ("Bearer {K}", "Bearer {K2}")',
+    )
+
+    assert _rules(diff) == ["literal_credential"]
+
+
+def test_a_scheme_word_outside_the_known_ones_is_flagged() -> None:
+    diff = _raw(f'-H = "Bot sk_test_{K}"', f'+H = "Bearer sk_test_{K}"')
+
+    assert _rules(diff) == ["literal_credential"]
+
+
+@pytest.mark.parametrize(
+    ("before", "after"),
+    [
+        (
+            f'    assert sent.headers["Authorization"] == "token {K}"',
+            f'    assert sent.headers["X-Api-Key"] == "Bearer {K}"',
+        ),
+        (
+            f'    assert "token {K}" == sent.headers.get("Authorization")',
+            f'    assert "Bearer {K}" == sent.headers.get("X-Api-Key")',
+        ),
+        (
+            f'    headers = {{"Authorization": "token {K}"}}',
+            f'    headers = {{"X-Api-Key": "Bearer {K}"}}',
+        ),
+        (
+            f'    headers = {{"Authorization": "Bearer {K}"}}',
+            f'    headers = {{"X-Api-Key": "Bearer {K}"}}',
+        ),
+        (
+            f'    s.headers["Authorization"] = f"token {K}"',
+            f'    s.headers["Authorization"] = f"Bearer {K}"',
+        ),
+    ],
+    ids=["subscript", "get-reversed", "dict-both", "dict-key-only", "store-fstring"],
+)
+def test_a_scheme_word_and_header_key_change_in_place_is_exempt(before: str, after: str) -> None:
+    """The shapes `with_scheme` and `renamed_string` write, on one line."""
+    assert find_violations(_raw(" def test():", f"-{before}", f"+{after}")) == []
+
+
+def test_a_header_key_change_that_adds_a_credential_is_flagged() -> None:
+    slack = "xoxb-0123456789abcdef"
+    diff = _raw(
+        f'-H = {{"Authorization": "token {K}"}}',
+        f'+H = {{"{slack}": "Bearer {K}"}}',
+    )
+
+    assert _rules(diff) == ["literal_credential"]
+
+
+def test_two_header_keys_changed_on_one_line_are_flagged() -> None:
+    diff = _raw(
+        f'-H = {{"A": "token {K}", "B": 1}}',
+        f'+H = {{"C": "Bearer {K}", "D": 1}}',
+    )
+
+    assert _rules(diff) == ["literal_credential"]
+
+
+# --- Quoted paths decode strictly; renamed or copied sections never get the exemption ---
+
+
+def test_a_rename_between_paths_that_are_not_utf8_is_uninspectable() -> None:
+    diff = (
+        'diff --git "a/\\377.py" "b/\\376.py"\n'
+        "similarity index 90%\n"
+        'rename from "\\377.py"\n'
+        'rename to "\\376.py"\n'
+        '--- "a/\\377.py"\n'
+        '+++ "b/\\376.py"\n'
+        "@@ -1 +1 @@\n"
+        f'-H = "token {K}"\n'
+        f'+H = "Bearer {K}"\n'
+    )
+
+    violations = find_violations(diff)
+
+    assert "uninspectable_change" in {v.rule for v in violations}
+    for violation in violations:  # no lone surrogates: the violation serializes
+        assert SecretViolation.model_validate_json(violation.model_dump_json()) == violation
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        ["similarity index 100%"],
+        ["dissimilarity index 10%"],
+        ["rename from a.py", "rename to a.py"],
+        ["copy from a.py", "copy to a.py"],
+    ],
+    ids=["similarity", "dissimilarity", "rename", "copy"],
+)
+def test_a_renamed_or_copied_section_never_gets_the_exemption(extra: list[str]) -> None:
+    header = ["diff --git a/a.py b/a.py", *extra, "--- a/a.py", "+++ b/a.py"]
+
+    assert [v.rule for v in find_violations(_one_section(header))] == ["literal_credential"]

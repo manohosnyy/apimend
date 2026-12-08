@@ -3,6 +3,7 @@
 *A machine-readable description of one API release's changes, written so an agent can find affected consumer code and fix it. Consumed by the Watcher and Planner; stored in `registry/providers/<provider>/`.*
 
 **Changelog**
+- v0.4 (S9 PR 3): §4.3 `sdk` target; §6 `rename_symbol` (import rule, depth rule); §9 sdk-kind rules (an sdk target only for `sdk` kinds and every `sdk` kind uses one; `rename_symbol.from` must be one of the target's symbols).
 - v0.4 (S9 PR 2): §6 `change_auth_header` operational rules (credential untouched, shared helper or client guard, the letters-only scheme check limit); §9 `"*"` targets (auth kinds, `request.header` only, existence check skipped).
 - v0.4 (S9): §9 field-level checks for `change_default`, `change_enum`, `change_type`, `remove_field`, `move_field` and `add_optional_header`.
 - v0.4 (S7): §9 webhook targets are checked against a `webhooks` object rather than the OpenAPI version, and a `payload_shape_change`'s `from` / `to` are checked as payload fields of the event.
@@ -81,6 +82,18 @@ target:
 - **Analyst:** finds handlers via event-type dispatch (`event.type == "charge.succeeded"`, routing tables, decorator registrations), not URL matching.
 - **Verifier:** generates a fixture payload from the spec's examples/schema for `to_version` and runs the rewritten handler against it (contract test on the receiving side).
 - **OpenAPI 3.0 providers** (no `webhooks` object): the target is allowed without a spec reference, but `evidence` is required and fixability is capped at `assisted`.
+
+### 4.3 `sdk` (consumer calls an official SDK)
+For changes that live in the SDK package, not in the HTTP API: a renamed or re-signed symbol. There is no operation, so there is no `operation`, `location` or `pointer` (the target's location is always `sdk`).
+```yaml
+target:
+  type: sdk
+  sdk_symbols: { python: [acmepay.Charge.create] }   # dotted paths, at least two parts, non-empty
+```
+- **Analyst:** returns only the deterministic `find_sdk_calls` sites (matched through the module's imports); no LLM step. Every site has `confidence=1.0`.
+- **Verifier:** an SDK call sends no HTTP request, so the contract check does not expect one from these sites. For a `rename_symbol` plan the `stale_symbols` check fails the run while any call to the old symbol remains.
+- **Kinds:** only for the `sdk` kind group (§10), which must use it (§9). `sdk-symbol-renamed` is at most `auto`, `sdk-signature-changed` at most `assisted` (a draft PR at most).
+- **Transforms:** only `rename_symbol` and `manual`.
 
 ## 5. Example (hypothetical provider)
 
@@ -252,6 +265,7 @@ changes:
 | `change_auth_header` 🆕 | `header`, `from_scheme`, `to_scheme`, `to_header?` | `token X` → `Bearer X` | auto |
 | `replace_operation` | `from`, `to`, `param_mapping` | `GET /v1/orders/{id}` → `GET /v2/orders/{id}` | auto / assisted |
 | `bump_version` | `header/path`, `from`, `to` | `Acme-Version: 2026-05-01 → 2026-11-01` | auto |
+| `rename_symbol` | `from`, `to` (dotted Python paths) | `acmepay.Charge.create` → `acmepay.Charges.create` | auto |
 | `payload_shape_change` | `pointer`, `from`, `to` | consumer *reads* `/data/items` → `/items` (responses and webhook payloads) | auto / assisted |
 | `manual` | `guidance` | anything not expressible above | assisted / report_only |
 
@@ -270,6 +284,11 @@ changes:
   - When the codemod refuses a raw HTTP site, the LLM Fixer is not given it either; the site stays `unresolved` for a human.
   - `from_scheme` / `to_scheme` are RFC 7235 tokens (`^[A-Za-z][A-Za-z0-9._~+-]*$`, at most 40 characters); `header` / `to_header` match `^[A-Za-z0-9-]+$` (at most 100). The schema and the codemod both check them.
   - Known limit: the Verifier checks that no request still sends the old scheme, but the recorder keeps only a letters-only scheme word. A scheme with digits or dots is recorded fully redacted, so a stale one can't be detected.
+- `rename_symbol` (S9 PR 3) is only for `sdk` targets, and `from` must be one of the target's `sdk_symbols.python`. Both paths are dotted Python names (`^[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)+$`, at most 200 characters, no keyword segment) and must differ. In YAML the key is `from`. Rules of the codemod (`tools/sdk_transforms.py`):
+  - Every call to `from`, found through the module's imports, is rewritten to `to`; a call already on `to` is not a site.
+  - An import is rewritten only when every use of the imported name is the renamed symbol. `from acmepay import Charge` used for both `Charge.create` (renamed) and `Charge.retrieve` (not) is left alone and its sites are `unresolved`, for a human.
+  - Local names are kept: `from acmepay import Charge as AC` becomes `from acmepay import Charges as AC`, and the `AC.` uses stay as they are.
+  - When `to` has a different number of dotted parts than `from`, an import is rewritten only if it is a `from` import whose module part is unchanged. Otherwise nothing shows the new module path is importable, and the site is `unresolved` ("the import of `L` would change depth").
 
 ## 7. Trust tiers (`release.provenance`)
 
@@ -311,6 +330,7 @@ Config (see design doc §8): `adoption: off | digest | pr`.
   - field level: a `rename_field`'s `from` is a request field of the target operation in the `from_version` spec and its `to` one in `to_version`; an `add_required_field`'s `pointer` is a request field in `to_version` (parameters by location; body properties through local `$ref`s and `allOf`/`anyOf`/`oneOf`). `rename_field` and `add_required_field` never apply to `response.*` targets;
   - field level (S9): a `change_default`'s, `change_enum`'s and `change_type`'s `pointer` is a request field in both `from_version` and `to_version`; a `remove_field`'s `pointer` is one in `from_version`; a `move_field`'s `from` is a request field at its own location in `from_version` and its `to` one at its own location in `to_version`; an `add_optional_header`'s `name` is a request header in `to_version` (header names compared case-insensitively). A `response.*` target skips these field checks;
   - every `webhook` target exists under the spec's `webhooks` object, or has `evidence` (and `fixability` at most `assisted`) if the spec has none (decided by the object, not the OpenAPI version string); a `payload_shape_change`'s `pointer` + `from` is a field of the event's payload in `from_version` and `pointer` + `to` one in `to_version`;
+  - sdk targets (S9 PR 3): an `sdk` target is allowed only for kinds whose registry group is `sdk` (`{id}: an sdk target is only for sdk kinds`), and every `sdk`-group kind must use one (`{id}: sdk kinds need an sdk target`); an sdk target takes only `rename_symbol` and `manual` transforms, and a `rename_symbol`'s `from` is one of the target's symbols;
   - `report_only` changes contain only `manual` transforms;
   - `fixability` doesn't exceed the kind's `max_fixability` (§10);
   - `adoption` appears only on `category: feature`; `adoption.replaces` must reference an existing change id; a kind whose `max_fixability` is null (adoption only) appears only with `category: feature` and `adoption`;

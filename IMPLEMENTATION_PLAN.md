@@ -247,17 +247,19 @@ Recorded 2026-12-06 on [manohosnyy/apimend-demo](https://github.com/manohosnyy/a
 **Goal:** cover the remaining change kinds from the manifest spec.
 
 **Tasks**
-- [ ] Transforms: `change_default`, `error_contract_change`, `change_auth_header`, `change_type`, `change_enum`, `move_field`, `remove_field`, `add_optional_header`.
-- [ ] `report_only` routing to issues/digest with clear admin instructions (scopes, rate limits).
-- [ ] Auth policy from manifest spec §11, including the draft-PR cap for `auth-flow-changed`.
-- [ ] SDK kinds: `sdk_symbols` matching and `sdk-symbol-renamed` / `sdk-signature-changed` fixes.
-- [ ] Evals cover at least one case per transform.
+- [x] Transforms: `change_default`, `error_contract_change`, `change_auth_header`, `change_type`, `change_enum`, `move_field`, `remove_field`, `add_optional_header`.
+- [x] `report_only` routing to issues/digest with clear admin instructions (scopes, rate limits).
+- [x] Auth policy from manifest spec §11, including the draft-PR cap for `auth-flow-changed`.
+- [x] SDK kinds: `sdk_symbols` matching and `sdk-symbol-renamed` / `sdk-signature-changed` fixes.
+- [x] Evals cover at least one case per transform.
 
 **Done when**
 - [ ] Every transform in the spec has a before/after unit test and at least one eval case.
-- [ ] `secret_guard` blocks a crafted malicious `change_auth_header` attempt (test).
+- [x] `secret_guard` blocks a crafted malicious `change_auth_header` attempt (test).
 
 **Demo:** one release with a header-format change (auto PR), a new required scope (issue) and a default change (pinned old value).
+
+Run as a test, not live: `test_s9_demo_one_release_three_outcomes` (manifest `tests/fixtures/manifests/acmepay-s9-demo.yaml`) runs one release on the unmodified sample repo and gets a verified, non-draft PR (auth scheme, a new parameter and the test expectation) and one admin issue (a scope change). The default-change pinning is covered by `ledger-default-limit` and its unit tests, not by this fixture. SDK changes are covered by `sdk-symbol-renamed` and `sdk-signature-changed`.
 
 ---
 

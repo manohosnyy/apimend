@@ -6,7 +6,7 @@ correct fix fails them. This tool rewrites such expectations, in test files only
 (`code_search.is_test_file`: never `conftest.py`, never application code):
 
 - a string literal, or the literal start of an f-string, starting with `"<from_scheme> "`
-  (any case) on one side of `==`, `!=` or `in` whose other side is a subscript keyed by
+  (any case) on one side of `==` or `in` (never `!=`) whose other side is a subscript keyed by
   the header or a `.get(<header>)` call;
 - such a literal as the value of a dict-literal entry keyed by the header.
 
@@ -48,7 +48,8 @@ from apimend.tools.transforms import (
 
 _log = get_logger("apimend.tools.auth_tests")
 
-_COMPARISONS = (cst.Equal, cst.NotEqual, cst.In)
+# `!=` is not here: rewriting a negative assertion can't make a failing test pass.
+_COMPARISONS = (cst.Equal, cst.In)
 
 
 class _Expectations(cst.CSTVisitor):
@@ -135,8 +136,8 @@ def update_auth_test_expectations(
     """Rewrite test expectations that pin `from_scheme` for `header`; the `(file, line)`
     of each rewritten expectation, in order. The fields are validated as for
     `apply_change_auth_header` before anything is read. A test file that cannot be read
-    or parsed is left alone (logged by name): its test fails verification if it pins
-    the old scheme."""
+    or parsed, or that is nested too deeply to walk, is left alone (logged by name): its
+    test fails verification if it pins the old scheme."""
     change = validated_change(header, from_scheme, to_scheme, to_header)
     found: list[tuple[str, int]] = []
     for path in iter_python_files(repo_dir):
@@ -149,14 +150,15 @@ def update_auth_test_expectations(
                 continue
             source = path.read_text(encoding="utf-8")
             wrapper = MetadataWrapper(cst.parse_module(source))
-        except (OSError, UnicodeDecodeError, cst.ParserSyntaxError) as exc:
+            visitor = _Expectations(change, wrapper.resolve(PositionProvider))
+            wrapper.module.visit(visitor)
+            if not visitor.edits.nodes:
+                continue
+            new = wrapper.module.visit(ApplyEdits(visitor.edits)).code
+        except (OSError, UnicodeDecodeError, cst.ParserSyntaxError, RecursionError) as exc:
+            # Hostile nesting raises RecursionError (scanned repos may be untrusted).
             _log.warning("auth_tests.skipped", file=file, reason=type(exc).__name__)
             continue
-        visitor = _Expectations(change, wrapper.resolve(PositionProvider))
-        wrapper.module.visit(visitor)
-        if not visitor.edits.nodes:
-            continue
-        new = wrapper.module.visit(ApplyEdits(visitor.edits)).code
         if new != source:
             safe_path(repo_dir, file).write_text(new, encoding="utf-8")
             found += [(file, line) for line in sorted(visitor.lines)]

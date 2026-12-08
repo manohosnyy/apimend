@@ -53,7 +53,7 @@ def test_rewrites_a_pinned_scheme_in_a_test_assertion(tmp_path: Path) -> None:
     ).read_text(encoding="utf-8")
 
 
-def test_rewrites_comparisons_gets_f_strings_and_in(tmp_path: Path) -> None:
+def test_rewrites_equality_gets_f_strings_and_in_but_not_inequality(tmp_path: Path) -> None:
     path = _write(
         tmp_path,
         "test_client.py",
@@ -66,12 +66,13 @@ def test_rewrites_comparisons_gets_f_strings_and_in(tmp_path: Path) -> None:
         """,
     )
 
-    assert _update(tmp_path) == [("test_client.py", n) for n in (2, 3, 4)]
+    assert _update(tmp_path) == [("test_client.py", n) for n in (3, 4)]
 
+    # A negative assertion is left alone: rewriting it can't make a test pass.
     assert path.read_text(encoding="utf-8") == dedent(
         """\
         def test_auth(sent, key):
-            assert "Bearer abcdefabcdefabcdef" != sent.headers["authorization"]
+            assert "TOKEN abcdefabcdefabcdef" != sent.headers["authorization"]
             assert sent.headers.get("Authorization") == f"Bearer {key}"
             assert "Bearer " in sent.headers["Authorization"]
             assert sent.headers["Acme-Version"] == "token 1"
@@ -200,3 +201,19 @@ def test_invalid_fields_raise_before_any_read(tmp_path: Path, field: str, value:
         )
 
     assert value not in str(caught.value)
+
+
+def test_a_deeply_nested_test_file_is_skipped_not_a_crash(tmp_path: Path) -> None:
+    deep = "x = " + "[" * 400 + "]" * 400 + "\n"
+    deep_path = _write(tmp_path, "tests/test_deep.py", deep)
+    _write(
+        tmp_path,
+        "tests/test_ok.py",
+        """
+        def test_a(sent):
+            assert sent.headers["Authorization"] == "token k"
+        """,
+    )
+
+    assert _update(tmp_path) == [("tests/test_ok.py", 2)]
+    assert deep_path.read_text(encoding="utf-8") == deep

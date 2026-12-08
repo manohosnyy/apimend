@@ -24,6 +24,7 @@ from apimend.agents.verifier import StaticVerifier
 from apimend.agents.watcher import StaticWatcher
 from apimend.config import Conventions
 from apimend.models import (
+    AddOptionalHeaderSpec,
     AddRequiredFieldSpec,
     AnyOperation,
     CallSite,
@@ -33,6 +34,7 @@ from apimend.models import (
     ChangeEvent,
     ChangeTypeSpec,
     CheckResult,
+    ErrorContractChangeSpec,
     LearnedRule,
     ManualSpec,
     MigrationPlan,
@@ -1169,3 +1171,134 @@ def test_signature_change_plan_goes_to_the_llm_and_caps_at_draft_pr(tmp_path: Pa
 
     assert decision.action == "draft_pr"
     assert any("sdk-signature-changed" in reason for reason in decision.reasons)
+
+
+def test_a_rename_plan_records_its_http_sites_unresolved(tmp_path: Path) -> None:
+    repo = tmp_path / "wrapped"
+    shutil.copytree(WRAPPED, repo, ignore=shutil.ignore_patterns("__pycache__"))
+    asyncio.run(run_git(["init", "-q"], cwd=repo))
+    asyncio.run(_commit_all(repo))
+    state = RunState(repo=repo, workspace=repo)
+    plan = _sdk_plan(state, RenameSymbolSpec(from_symbol=OLD_CALL, to_symbol=NEW_CALL))
+    http = CallSite(file="acme_ops/raw.py", line=3, column=5, client="requests", operation=ANY_OP)
+    plan = plan.model_copy(update={"sites": [*plan.sites, http]})
+
+    outcomes = StaticFixer().apply(plan, state)
+
+    by_file = {(o.file, o.status) for o in outcomes}
+    assert by_file == {("acme_ops/sdk_billing.py", "applied"), ("acme_ops/raw.py", "unresolved")}
+    [raw] = [o for o in outcomes if o.file == "acme_ops/raw.py"]
+    assert "rename_symbol" in raw.detail
+
+
+def test_static_fixer_patch_lists_the_test_files_the_auth_updater_wrote(
+    sample_git_repo: Path,
+) -> None:
+    state = RunState(repo=sample_git_repo, workspace=sample_git_repo)
+    transform = ChangeAuthHeaderSpec(
+        header="Authorization", from_scheme="token", to_scheme="Bearer"
+    )
+    plan = _auth_plan(transform, state)
+
+    patch = asyncio.run(StaticFixer().fix([plan], state))
+
+    assert patch.test_expectations == {plan.change_id: ["tests/test_billing.py"]}
+
+
+ERRORS_BEFORE = (
+    "import requests\n"
+    "\n\n"
+    "def charge(amount):\n"
+    '    response = requests.post(f"{API}/v1/refunds", json={"amount": amount})\n'
+    "    response.raise_for_status()\n"
+    "    return response.json()\n"
+)
+ERRORS_AFTER = ERRORS_BEFORE.replace(
+    "    response.raise_for_status()\n",
+    "    if response.status_code == 402:\n"
+    '        if response.json().get("code") == "card_velocity_exceeded":\n'
+    "            raise CardVelocityExceeded()\n"
+    "    response.raise_for_status()\n",
+)
+
+
+def test_llm_fixer_handles_an_error_contract_change(refunds_repo: Path) -> None:
+    """`error_contract_change` before/after: the model gets the status and codes and
+    adds handling for the new code; the Fixer maps its edit back to the site."""
+    (refunds_repo / "errors.py").write_text(ERRORS_BEFORE, encoding="utf-8")
+    asyncio.run(_commit_all(refunds_repo))
+    site = CallSite(file="errors.py", line=5, column=16, client="requests", operation=REFUNDS)
+    spec = ErrorContractChangeSpec(
+        status=402, added_codes=["card_velocity_exceeded"], removed_codes=["velocity_limit"]
+    )
+    plan = _llm_plan(site).model_copy(
+        update={"location": "response.body", "transforms": [spec], "instructions": []}
+    )
+    edit = (
+        "errors.py",
+        "    response.raise_for_status()\n",
+        ERRORS_AFTER.split("    return")[0].split('json={"amount": amount})\n')[1],
+    )
+    report: list[dict[str, object]] = [
+        {"file": "errors.py", "line": 5, "status": "applied", "note": "handles the 402"}
+    ]
+    prompts: list[str] = []
+
+    patch = _run_fix(refunds_repo, _scripted([edit], report, prompts), plan)
+
+    assert (refunds_repo / "errors.py").read_text(encoding="utf-8") == ERRORS_AFTER
+    assert [(o.status, o.by) for o in patch.outcomes] == [("applied", "llm")]
+    assert patch.files == ["errors.py"]
+    assert '"status":402' in prompts[0]
+    assert '"added_codes":["card_velocity_exceeded"]' in prompts[0]
+    assert '"removed_codes":["velocity_limit"]' in prompts[0]
+
+
+SEND_BEFORE = (
+    "import requests\n"
+    "\n\n"
+    "def refund(amount):\n"
+    '    response = requests.post(f"{API}/v1/refunds", json={"amount": amount})\n'
+    "    return response.json()\n"
+)
+
+
+@pytest.mark.parametrize(
+    ("spec", "old", "new", "fields"),
+    [
+        (
+            ChangeTypeSpec(
+                pointer="/amount", from_type="integer", to_type="string", convert="str(cents)"
+            ),
+            'json={"amount": amount}',
+            'json={"amount": str(amount)}',
+            ['"pointer":"/amount"', '"to_type":"string"', '"convert":"str(cents)"'],
+        ),
+        (
+            AddOptionalHeaderSpec(name="Idempotency-Key", value_hint="uuid4"),
+            'json={"amount": amount}',
+            'json={"amount": amount},\n        headers={"Idempotency-Key": str(uuid.uuid4())},',
+            ['"name":"Idempotency-Key"', '"value_hint":"uuid4"'],
+        ),
+    ],
+    ids=["change_type", "add_optional_header"],
+)
+def test_llm_fixer_before_after_for_llm_only_transforms(
+    refunds_repo: Path, spec: TransformSpec, old: str, new: str, fields: list[str]
+) -> None:
+    """The LLM-only transforms: the model gets the transform's fields and edits the call."""
+    (refunds_repo / "send.py").write_text(SEND_BEFORE, encoding="utf-8")
+    asyncio.run(_commit_all(refunds_repo))
+    site = CallSite(file="send.py", line=5, column=16, client="requests", operation=REFUNDS)
+    plan = _llm_plan(site).model_copy(update={"transforms": [spec], "instructions": []})
+    report: list[dict[str, object]] = [
+        {"file": "send.py", "line": 5, "status": "applied", "note": "done"}
+    ]
+    prompts: list[str] = []
+
+    patch = _run_fix(refunds_repo, _scripted([("send.py", old, new)], report, prompts), plan)
+
+    assert (refunds_repo / "send.py").read_text(encoding="utf-8") == SEND_BEFORE.replace(old, new)
+    assert [(o.status, o.by) for o in patch.outcomes] == [("applied", "llm")]
+    for field in fields:
+        assert field in prompts[0]

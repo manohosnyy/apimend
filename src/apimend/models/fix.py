@@ -34,6 +34,9 @@ class Patch(BaseModel):
     outcomes: list[SiteOutcome] = Field(default_factory=list[SiteOutcome])
     # The LLM Fixer edited files (whatever it claimed per site): the diff needs the Critic.
     llm_edits: bool = False
+    # change id -> the test files whose pinned auth scheme `update_auth_test_expectations`
+    # rewrote for that change (they are in the diff, not in the outcomes).
+    test_expectations: dict[str, list[str]] = Field(default_factory=dict[str, list[str]])
 
     @property
     def applied(self) -> bool:

@@ -254,7 +254,7 @@ Recorded 2026-12-06 on [manohosnyy/apimend-demo](https://github.com/manohosnyy/a
 - [x] Evals cover at least one case per transform.
 
 **Done when**
-- [ ] Every transform in the spec has a before/after unit test and at least one eval case.
+- [x] Every transform in the spec has a before/after unit test and at least one eval case.
 - [x] `secret_guard` blocks a crafted malicious `change_auth_header` attempt (test).
 
 **Demo:** one release with a header-format change (auto PR), a new required scope (issue) and a default change (pinned old value).

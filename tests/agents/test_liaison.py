@@ -582,7 +582,9 @@ def test_pr_body_lists_updated_test_expectations() -> None:
     )
     assert state.patch is not None
     files = ["acme_shop/acmepay.py", "tests/conftest.py", "tests/test_billing.py", "test_x.py"]
-    state = state.model_copy(update={"patch": state.patch.model_copy(update={"files": files})})
+    updated = {A: ["tests/test_billing.py", "test_x.py"]}
+    patch = state.patch.model_copy(update={"files": files, "test_expectations": updated})
+    state = state.model_copy(update={"patch": patch})
 
     (pr,) = _compose(state)
 
@@ -652,3 +654,24 @@ def test_mixed_auth_and_non_auth_report_only_issue() -> None:
     scope_section, rate_section = issue.body.split(f"### `{B}`")
     assert "**Admin action needed:** no code change in this repo fixes this." in scope_section
     assert "Admin action" not in rate_section
+
+
+def test_updated_test_expectations_come_from_the_updater_once_per_change() -> None:
+    """Only the files the auth updater returned for that change: not every test file the
+    patch touched (an LLM edit, a non-.py fixture), and not again under a second change."""
+    auth = ChangeAuthHeaderSpec(header="Authorization", from_scheme="token", to_scheme="Bearer")
+    state = _state({A: "draft_pr", B: "draft_pr"})
+    events = [e.model_copy(update={"transforms": [auth]}) for e in state.events]
+    assert state.patch is not None
+    files = ["tests/test_billing.py", "tests/test_llm_edit.py", "tests/fixtures/auth.json"]
+    patch = state.patch.model_copy(
+        update={"files": files, "test_expectations": {A: ["tests/test_billing.py"]}}
+    )
+    state = state.model_copy(update={"events": events, "patch": patch})
+
+    (pr,) = _compose(state)
+
+    assert pr.body.count("Test expectations updated in:") == 1
+    assert "Test expectations updated in: `tests/test_billing.py`\n" in pr.body
+    assert "test_llm_edit" not in pr.body
+    assert "auth.json" not in pr.body

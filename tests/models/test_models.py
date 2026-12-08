@@ -345,3 +345,43 @@ def test_change_event_round_trips_with_sdk_ref() -> None:
     assert restored == event
     assert restored.transforms[0].transform == "rename_symbol"
     assert "rename_symbol" in DETERMINISTIC_TRANSFORMS
+
+
+def test_call_site_plan_and_run_state_round_trip_with_sdk_ref(tmp_path: Path) -> None:
+    from apimend.models import SdkRef
+
+    ref = SdkRef(symbols=("acmepay.Charge.create",))
+    site = CallSite(
+        file="pay.py",
+        line=5,
+        column=12,
+        client="acmepay.Charge.create",
+        operation=ref,
+        confidence=1.0,
+        found_by="static",
+    )
+    plan = MigrationPlan(
+        change_id="acmepay/2027-03-01/charge-renamed",
+        strategy="codemod",
+        operation=ref,
+        location="sdk",
+        transforms=[
+            RenameSymbolSpec(
+                from_symbol="acmepay.Charge.create", to_symbol="acmepay.Charges.create"
+            )
+        ],
+        sites=[site],
+        reason="auto",
+    )
+    state = RunState(
+        repo=tmp_path,
+        impacts=[ImpactReport(change_id=plan.change_id, call_sites=[site])],
+        plans=[plan],
+    )
+
+    assert CallSite.model_validate_json(site.model_dump_json()) == site
+    assert MigrationPlan.model_validate_json(plan.model_dump_json()) == plan
+    restored = RunState.model_validate_json(state.model_dump_json())
+    assert restored == state
+    assert isinstance(restored.plans[0].operation, SdkRef)
+    assert isinstance(restored.impacts[0].call_sites[0].operation, SdkRef)

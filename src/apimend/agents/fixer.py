@@ -99,20 +99,31 @@ class StaticFixer:
     async def fix(self, plans: Sequence[MigrationPlan], state: RunState) -> Patch:
         root = state.source_dir
         outcomes: list[SiteOutcome] = []
+        tests: dict[str, list[str]] = {}
         for plan in plans:
             if plan.strategy == "codemod":
-                outcomes.extend(self.apply(plan, state))
+                updated: list[str] = []
+                outcomes.extend(self.apply(plan, state, test_files=updated))
+                if updated:
+                    tests[plan.change_id] = updated
         files = await sandbox.changed_files(root)
         if not files:
             return Patch(diff="", files=[], outcomes=outcomes)
         _log.info("fixer.patched", files=len(files), sites=len(outcomes))
-        return Patch(diff=await sandbox.diff(root), files=files, outcomes=outcomes)
+        return Patch(
+            diff=await sandbox.diff(root), files=files, outcomes=outcomes, test_expectations=tests
+        )
 
     def apply(
-        self, plan: MigrationPlan, state: RunState, refused_files: set[str] | None = None
+        self,
+        plan: MigrationPlan,
+        state: RunState,
+        refused_files: set[str] | None = None,
+        test_files: list[str] | None = None,
     ) -> list[SiteOutcome]:
         """Apply every transform of one plan; one outcome per site. `refused_files`, when
-        given, receives the files holding a header source `change_auth_header` refused."""
+        given, receives the files holding a header source `change_auth_header` refused;
+        `test_files` the test files whose pinned auth scheme it updated."""
         # `"*"` is not a webhook: it takes the operation path below.
         if isinstance(plan.operation, WebhookRef):
             return self._apply_webhook(plan, plan.operation, state)
@@ -150,12 +161,18 @@ class StaticFixer:
                     record((site.file, site.line, site.column), status, detail)
             elif isinstance(transform, ChangeAuthHeaderSpec):
                 for key, status, detail in self._auth_header(
-                    state, http_sites, transform, refused_files
+                    state, http_sites, transform, refused_files, test_files
                 ):
                     record(key, status, detail)
             elif isinstance(transform, RenameSymbolSpec):
                 for key, status, detail in self._rename_symbol(state, sdk_sites, transform):
                     record(key, status, detail)
+                for site in http_sites:
+                    record(
+                        (site.file, site.line, site.column),
+                        "unresolved",
+                        "`rename_symbol` rewrites SDK calls only; rewrite this call by hand",
+                    )
             else:
                 for site in http_sites:
                     record(
@@ -325,6 +342,7 @@ class StaticFixer:
         sites: list[CallSite],
         transform: ChangeAuthHeaderSpec,
         refused_files: set[str] | None = None,
+        test_files: list[str] | None = None,
     ) -> list[tuple[Key, SiteStatus, str]]:
         """One codemod call over every HTTP site of the plan; each site keeps its own edit.
         When it applied at least one site, test expectations that pin the old scheme are
@@ -358,6 +376,8 @@ class StaticFixer:
                 _log.warning("fixer.test_expectations_failed", error=str(exc))
             else:
                 _log.info("fixer.test_expectations_updated", expectations=len(updated))
+                if test_files is not None:
+                    test_files.extend(f for f in dict.fromkeys(f for f, _ in updated))
         return [((file, e.line, e.column), e.status, e.detail) for file, e in edits]
 
     @staticmethod
@@ -638,6 +658,8 @@ class LLMFixer:
         self._codemod: dict[Path, list[SiteOutcome]] = {}
         # Per run and plan: files holding a header source `change_auth_header` refused.
         self._refused: dict[Path, dict[str, set[str]]] = {}
+        # Per run and plan: test files whose pinned auth scheme the codemod updated.
+        self._tests: dict[Path, dict[str, list[str]]] = {}
         self._agent = make_agent(
             role="fixer",
             model=model,
@@ -658,14 +680,18 @@ class LLMFixer:
     async def fix(self, plans: Sequence[MigrationPlan], state: RunState) -> Patch:
         root = state.source_dir
         refused: dict[str, set[str]] = {}
+        tests: dict[str, list[str]] = {}
         codemod = [
             o
             for p in plans
             if p.strategy == "codemod"
-            for o in self._static.apply(p, state, refused.setdefault(p.change_id, set()))
+            for o in self._static.apply(
+                p, state, refused.setdefault(p.change_id, set()), tests.setdefault(p.change_id, [])
+            )
         ]
         self._codemod[root] = codemod
         self._refused[root] = refused
+        self._tests[root] = {change: files for change, files in tests.items() if files}
         self._workspaces.pop(root, None)  # files may have changed under a previous one
         return await self._llm_round(plans, state, codemod, feedback=None)
 
@@ -749,7 +775,11 @@ class LLMFixer:
             return Patch(diff="", files=[], outcomes=ordered, llm_edits=llm_edits)
         _log.info("fixer.patched", files=len(files), sites=len(ordered))
         return Patch(
-            diff=await sandbox.diff(root), files=files, outcomes=ordered, llm_edits=llm_edits
+            diff=await sandbox.diff(root),
+            files=files,
+            outcomes=ordered,
+            llm_edits=llm_edits,
+            test_expectations=self._tests.get(root, {}),
         )
 
     @staticmethod

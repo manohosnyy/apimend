@@ -4,6 +4,8 @@ import asyncio
 from datetime import date
 from pathlib import Path
 
+import pytest
+
 from apimend.agents.analyst import StaticAnalyst
 from apimend.agents.watcher import StaticWatcher
 from apimend.models import (
@@ -277,3 +279,28 @@ def test_sdk_change_sites_are_the_sdk_calls_only() -> None:
         ("acme_ops/sdk_billing.py", "acmepay.Charge.create", None),
     ]
     assert all(s.operation == sdk.operation for s in report.call_sites)
+
+
+def test_an_sdk_change_never_resolves_http_calls(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Pins the `_analyze_sdk` branch: the HTTP path would give the same sites here,
+    but an SDK change must not scan, resolve or match a single HTTP call."""
+    repo = ROOT / "examples/sample-repo-wrapped"
+    state = RunState(repo=repo)
+    [event, _webhook] = asyncio.run(StaticWatcher(load_manifest(MANIFEST)).watch(state))
+    sdk = event.model_copy(
+        update={
+            "operation": SdkRef(symbols=("acmepay.Charge.create",)),
+            "sdk_symbols": ["acmepay.Charge.create"],
+            "location": "sdk",
+            "pointer": "",
+        }
+    )
+
+    async def no_http(self: StaticAnalyst, root: Path) -> object:
+        raise AssertionError("an SDK change resolved HTTP calls")
+
+    monkeypatch.setattr(StaticAnalyst, "_resolved_calls", no_http)
+
+    report = asyncio.run(StaticAnalyst(load_spec(OLD_SPEC)).analyze(sdk, state))
+
+    assert [s.client for s in report.call_sites] == ["acmepay.Charge.create"] * 2

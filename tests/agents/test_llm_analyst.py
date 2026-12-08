@@ -346,3 +346,29 @@ def test_llm_analyst_skips_the_model_for_webhooks(tmp_path: Path) -> None:
     report = asyncio.run(analyst.analyze(webhook_event(), RunState(repo=tmp_path)))
 
     assert [s.client for s in report.call_sites] == ["webhook:table"]
+
+
+def test_llm_analyst_skips_the_model_for_an_sdk_change() -> None:
+    from apimend.models import SdkRef
+
+    repo = ROOT / "examples/sample-repo-wrapped"
+    state = RunState(repo=repo)
+    [event, _webhook] = asyncio.run(StaticWatcher(load_manifest(MANIFEST)).watch(state))
+    sdk = event.model_copy(
+        update={
+            "operation": SdkRef(symbols=("acmepay.Charge.create",)),
+            "sdk_symbols": ["acmepay.Charge.create"],
+            "location": "sdk",
+            "pointer": "",
+        }
+    )
+
+    def never(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        pytest.fail("the model must not be called for an SDK change")
+
+    analyst = LLMAnalyst(load_spec(OLD_SPEC), model=FunctionModel(never), budget=RunBudget(1))
+
+    report = asyncio.run(analyst.analyze(sdk, state))
+
+    assert [s.client for s in report.call_sites] == ["acmepay.Charge.create"] * 2
+    assert all(s.found_by == "static" for s in report.call_sites)

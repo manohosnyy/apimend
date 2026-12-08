@@ -40,7 +40,6 @@ from apimend.models import (
 )
 from apimend.models.memory import MAX_RULES
 from apimend.registry.kinds import needs_admin
-from apimend.tools.code_search import is_test_file
 from apimend.tools.github import render_digest_meta, render_meta
 from apimend.tools.memory_text import REASON_LIMIT, RULE_LIMIT, WORD_JOINER, clean_text
 
@@ -242,8 +241,8 @@ def _scalar(value: object) -> str:
 
 def _transform_notes(event: ChangeEvent, test_files: Sequence[str] = ()) -> list[str]:
     """Reviewer notes for transforms whose effect a diff alone does not explain.
-    `test_files`: the test files the patch touched, named under an auth change (its
-    fix also updates test expectations that pinned the old scheme)."""
+    `test_files`: the test files whose pinned auth scheme this change's codemod updated
+    (as the updater returned them), named under its auth change."""
     notes: list[str] = []
     for spec in event.transforms:
         if isinstance(spec, ChangeDefaultSpec):
@@ -310,7 +309,7 @@ def _change_section(state: RunState, event: ChangeEvent, decision: Decision) -> 
         lines += ["**Admin action needed:** no code change in this repo fixes this.", ""]
     if event.guidance:
         lines += [f"> {_cell(event.guidance.strip())}", ""]
-    test_files = [f for f in state.patch.files if is_test_file(f)] if state.patch else []
+    test_files = state.patch.test_expectations.get(event.change_id, []) if state.patch else []
     notes = _transform_notes(event, test_files)
     if notes:
         lines += [

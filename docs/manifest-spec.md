@@ -289,6 +289,8 @@ changes:
   - An import is rewritten only when every use of the imported name is the renamed symbol. `from acmepay import Charge` used for both `Charge.create` (renamed) and `Charge.retrieve` (not) is left alone and its sites are `unresolved`, for a human.
   - Local names are kept: `from acmepay import Charge as AC` becomes `from acmepay import Charges as AC`, and the `AC.` uses stay as they are.
   - When `to` has a different number of dotted parts than `from`, an import is rewritten only if it is a `from` import whose module part is unchanged. Otherwise nothing shows the new module path is importable, and the site is `unresolved` ("the import of `L` would change depth").
+  - When the change is in the attribute chain after the import (`import acmepay` and `acmepay.Charge.create`), the import is kept, and a plain `import` proves only the modules it names importable. So the site is `unresolved` when `to` has a different number of dotted parts than `from` (`acmepay.billing.Charge.create` may need `import acmepay.billing`), or when the import is `import a.b` without `as` and its path spells `from` through the changed segment (`import acmepay.v1` with `acmepay.v1.Charge.create` → `acmepay.v2.Charge.create`).
+  - Known limit: a module that re-exports the imported name (listed in `__all__`, or imported from it by other modules) is rewritten like any other. The local name is kept, so the re-export silently follows the rename (`mymod.Charge` now is `acmepay.Charges`), and code that uses it through `mymod` is not a site and is not checked.
 
 ## 7. Trust tiers (`release.provenance`)
 

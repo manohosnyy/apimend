@@ -286,10 +286,40 @@ def test_non_call_reference_in_a_site_module_is_rewritten() -> None:
 
 
 def test_a_longer_target_rebuilds_the_chain() -> None:
-    source = "import acmepay\nacmepay.Charge.create(amount=1)\n"
-    new, edits = run(source, to_symbol="acmepay.v2.Charges.create")
+    source = "from acmepay import Charge\nCharge.create(amount=1)\n"
+    new, edits = run(source, to_symbol="acmepay.Charge.v2.create")
 
-    assert new == "import acmepay\nacmepay.v2.Charges.create(amount=1)\n"
+    assert new == "from acmepay import Charge\nCharge.v2.create(amount=1)\n"
+    assert statuses(edits) == ["applied"]
+
+
+def test_a_depth_change_through_a_plain_import_is_unresolved() -> None:
+    """`import acmepay` proves nothing about `acmepay.billing` being imported."""
+    source = "import acmepay\nacmepay.Charge.create(1)\n"
+    new, edits = run(source, to_symbol="acmepay.billing.Charge.create")
+
+    assert new == source
+    assert statuses(edits) == ["unresolved"]
+    assert "changes depth" in edits[0].detail
+
+
+def test_a_renamed_submodule_of_a_dotted_import_is_unresolved() -> None:
+    """`import acmepay.v1` imports `acmepay.v1`, never `acmepay.v2`."""
+    source = "import acmepay.v1\nacmepay.v1.Charge.create(1)\n"
+    new, edits = run(
+        source, from_symbol="acmepay.v1.Charge.create", to_symbol="acmepay.v2.Charge.create"
+    )
+
+    assert new == source
+    assert statuses(edits) == ["unresolved"]
+    assert "acmepay.v1" in edits[0].detail
+
+
+def test_a_same_depth_rename_through_a_plain_import_still_applies() -> None:
+    source = "import acmepay\nacmepay.Charge.create(1)\n"
+    new, edits = run(source)
+
+    assert new == "import acmepay\nacmepay.Charges.create(1)\n"
     assert statuses(edits) == ["applied"]
 
 

@@ -10,7 +10,11 @@ With `F` / `T` the segments of `from` / `to`, `k` the first index where they dif
 `P` the dotted path the local name `L` is imported as:
 
 - `len(P) <= k`: the changed segment is in the attribute chain. The chain's segments
-  after `P` become `T[len(P):]`; the import is not touched.
+  after `P` become `T[len(P):]`; the import is not touched. A plain `import` proves only
+  the modules it names importable, so the site is `unresolved` when `L` is bound by a
+  plain `import` and `to` has another depth than `from`, or by `import a.b` (no `as`)
+  whose path spells `from` through the changed segment (`import acmepay.v1` never
+  imports `acmepay.v2`).
 - `len(P) > k`: the import binds the changed part. The import alone is rewritten, to
   import `T[:len(P)]` as `L` (the local name is kept, so no use of it is renamed), and
   the chain tail after `L` becomes `T[len(P):]`. Only when every use of `L` in the
@@ -229,6 +233,9 @@ class _Module:
         if len(path) <= rename.k:
             if rename.to[: len(path)] != path:  # cannot happen: `to` shares the first k
                 return _Decision(f"`{rename.to_text}` is not under `{'.'.join(path)}`")
+            problem = self._chain_import_problem(local)
+            if problem:
+                return _Decision(problem)
         else:
             if any(ref is None for ref in refs):
                 return _Decision(f"`{local}` is used for other names too")
@@ -277,6 +284,30 @@ class _Module:
                 return True
             current = self._parents.get(current)
         return False
+
+    def _chain_import_problem(self, local: str) -> str:
+        """Why the chain after `local` cannot be respelled, or "". A plain `import`
+        proves only the modules it names importable: with `to` at another depth than
+        `from`, `to`'s new module path may never be imported; and `import a.b` (no `as`)
+        whose path spells `from` up to the changed segment imports the old submodule,
+        never the new one."""
+        rename = self.rename
+        for binding in self._bindings.get(local, []):
+            if not isinstance(binding.statement, cst.Import) or binding.path is None:
+                continue
+            dotted = binding.path
+            if len(rename.to) != len(rename.from_):
+                return f"`{rename.to_text}` changes depth and `{local}` is a plain import"
+            k = rename.k
+            if (
+                binding.alias.asname is None
+                and k < len(dotted)
+                and dotted[: k + 1] == rename.from_[: k + 1]
+            ):
+                return (
+                    f"`import {'.'.join(dotted)}` does not import `{'.'.join(rename.to[: k + 1])}`"
+                )
+        return ""
 
     def _import_edit(self, local: str, path: list[str], edits: NodeEdits) -> str:
         """Rewrite the one import binding `local` to import `to[:len(path)]` as `local`;

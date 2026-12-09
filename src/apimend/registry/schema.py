@@ -15,6 +15,7 @@ half-understood.
 from __future__ import annotations
 
 import json
+import keyword
 from datetime import date
 from typing import Annotated, Any, Literal, Self
 
@@ -26,6 +27,7 @@ from pydantic import (
     StrictFloat,
     StrictInt,
     StrictStr,
+    TypeAdapter,
     field_validator,
     model_validator,
 )
@@ -35,12 +37,15 @@ from apimend.models import (
     AUTH_SCHEME_PATTERN,
     HEADER_NAME_MAX,
     HEADER_NAME_PATTERN,
+    SYMBOL_MAX,
+    SYMBOL_PATTERN,
     AnyOperation,
     Category,
     Fixability,
     Location,
     OperationRef,
     Provenance,
+    SdkRef,
     Severity,
     WebhookLocation,
     WebhookRef,
@@ -134,7 +139,46 @@ class WebhookTarget(_Strict):
         return WebhookRef(event=self.event)
 
 
-Target = Annotated[OperationTarget | WebhookTarget, Field(discriminator="type")]
+_SYMBOL_PATH = Annotated[str, Field(pattern=SYMBOL_PATTERN, max_length=SYMBOL_MAX)]
+
+
+def _keyword_segment(path: str) -> str | None:
+    """The first segment of the dotted `path` that is a Python keyword or `__debug__`."""
+    return next((p for p in path.split(".") if keyword.iskeyword(p) or p == "__debug__"), None)
+
+
+class SdkTarget(_Strict):
+    """The consumer calls these symbols of an official SDK (manifest spec §4.3)."""
+
+    type: Literal["sdk"]
+    sdk_symbols: dict[str, list[str]]
+
+    @model_validator(mode="after")
+    def _python_symbols(self) -> Self:
+        symbols = self.sdk_symbols.get("python")
+        if not symbols:
+            raise ValueError("an sdk target needs a non-empty sdk_symbols.python list")
+        adapter = TypeAdapter(_SYMBOL_PATH)
+        for symbol in symbols:
+            adapter.validate_python(symbol)
+            if (bad := _keyword_segment(symbol)) is not None:
+                raise ValueError(f"sdk symbol {symbol!r}: {bad!r} is a Python keyword")
+        return self
+
+    @property
+    def location(self) -> Literal["sdk"]:
+        return "sdk"
+
+    @property
+    def pointer(self) -> str:
+        return ""
+
+    @property
+    def ref(self) -> SdkRef:
+        return SdkRef(symbols=tuple(self.sdk_symbols["python"]))
+
+
+Target = Annotated[OperationTarget | WebhookTarget | SdkTarget, Field(discriminator="type")]
 
 
 class Lifecycle(_Strict):
@@ -345,6 +389,31 @@ class ChangeAuthHeaderTransform(_Strict):
     change_auth_header: ChangeAuthHeader
 
 
+class RenameSymbol(_Strict):
+    model_config = ConfigDict(frozen=True, extra="forbid", populate_by_name=True)
+
+    from_: _SYMBOL_PATH = Field(alias="from")
+    to: _SYMBOL_PATH
+
+    @model_validator(mode="after")
+    def _valid_paths(self) -> Self:
+        for path in (self.from_, self.to):
+            if (bad := _keyword_segment(path)) is not None:
+                raise ValueError(f"rename_symbol path {path!r}: {bad!r} is a Python keyword")
+        if self.from_ == self.to:
+            raise ValueError("rename_symbol changes nothing")
+        if self.from_.split(".")[0] != self.to.split(".")[0]:
+            raise ValueError(
+                "rename_symbol must stay in the same top-level package: "
+                "a rename cannot point consumer code at another package"
+            )
+        return self
+
+
+class RenameSymbolTransform(_Strict):
+    rename_symbol: RenameSymbol
+
+
 class ErrorContractChange(_Strict):
     status: int = Field(ge=100, le=599)
     added_codes: list[str] = Field(default_factory=list[str])
@@ -383,6 +452,7 @@ Transform = (
     | ChangeTypeTransform
     | AddOptionalHeaderTransform
     | ChangeAuthHeaderTransform
+    | RenameSymbolTransform
     | ErrorContractChangeTransform
     | ManualTransform
 )
@@ -442,6 +512,19 @@ class Change(_Strict):
         transforms = self.migration.transforms
         has_shape = any(isinstance(t, PayloadShapeChangeTransform) for t in transforms)
         target = self.target
+        renames = [t.rename_symbol for t in transforms if isinstance(t, RenameSymbolTransform)]
+        if renames and not isinstance(target, SdkTarget):
+            raise ValueError("rename_symbol needs an sdk target")
+        if isinstance(target, SdkTarget):
+            if not all(isinstance(t, RenameSymbolTransform | ManualTransform) for t in transforms):
+                raise ValueError("sdk targets take only rename_symbol and manual transforms")
+            known = target.sdk_symbols["python"]
+            for rename in renames:
+                if rename.from_ not in known:
+                    raise ValueError(
+                        f"rename_symbol.from {rename.from_!r} must be one of the target's "
+                        "sdk_symbols.python"
+                    )
         if isinstance(target, WebhookTarget) and not all(
             isinstance(t, PayloadShapeChangeTransform | ManualTransform) for t in transforms
         ):

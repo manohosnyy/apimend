@@ -13,7 +13,12 @@ import pytest
 from apimend.agents.analyst import StaticAnalyst
 from apimend.agents.fixer import StaticFixer
 from apimend.agents.planner import StaticPlanner
-from apimend.agents.verifier import StaticVerifier, required_operations, transform_violations
+from apimend.agents.verifier import (
+    StaticVerifier,
+    renamed_symbols,
+    required_operations,
+    transform_violations,
+)
 from apimend.agents.watcher import StaticWatcher
 from apimend.models import (
     AddOptionalHeaderSpec,
@@ -30,8 +35,10 @@ from apimend.models import (
     Patch,
     RemoveFieldSpec,
     RenameFieldSpec,
+    RenameSymbolSpec,
     ReplaceOperationSpec,
     RunState,
+    SdkRef,
     SiteOutcome,
     TransformSpec,
     VerificationReport,
@@ -788,3 +795,160 @@ def test_transform_violations_still_skips_any_operation_for_other_transforms() -
         )
         == []
     )
+
+
+def test_verifier_needs_no_recordings_for_an_sdk_plan() -> None:
+    plan = MigrationPlan.model_validate(
+        {
+            "change_id": "c/1/sdk",
+            "strategy": "codemod",
+            "operation": SdkRef(symbols=("acmepay.Charge.create",)).model_dump(),
+            "location": "sdk",
+            "transforms": [
+                {
+                    "transform": "rename_symbol",
+                    "from_symbol": "acmepay.Charge.create",
+                    "to_symbol": "acmepay.Charge.make",
+                }
+            ],
+            "reason": "t",
+        }
+    )
+    patch = Patch(diff="d", files=["a.py"], outcomes=[_applied("c/1/sdk")])
+    # A request that would break a payload transform: the SDK plan has none to check.
+    recording = _charge({"amount": 1, "source": "tok"})
+
+    assert required_operations([plan], patch) == set()
+    assert transform_violations([recording], [plan], to_spec=_new_spec(), from_spec=None) == []
+
+
+OLD_CALL = "acmepay.Charge.create"
+NEW_CALL = "acmepay.Charges.create"
+SDK_OLD = f"import acmepay\n\n\ndef pay() -> object:\n    return {OLD_CALL}(amount=1)\n"
+SDK_NEW = SDK_OLD.replace(OLD_CALL, NEW_CALL)
+
+
+def _rename_state(repo: Path) -> RunState:
+    plan = MigrationPlan(
+        change_id="acmepay/2027-03-01/charge-renamed",
+        strategy="codemod",
+        operation=SdkRef(symbols=(OLD_CALL,)),
+        location="sdk",
+        transforms=[RenameSymbolSpec(from_symbol=OLD_CALL, to_symbol=NEW_CALL)],
+        reason="t",
+    )
+    patch = Patch(diff="", files=[], outcomes=[_applied(plan.change_id)])
+    return RunState(repo=repo, workspace=repo, plans=[plan], patch=patch)
+
+
+def test_stale_symbols_fails_when_an_old_call_remains(tmp_path: Path) -> None:
+    repo = _webhook_repo(tmp_path, {"shop/__init__.py": "", "shop/pay.py": SDK_OLD})
+
+    report = _verify_webhooks(_rename_state(repo))
+
+    check = report.check("stale_symbols")
+    assert check is not None
+    assert check.status == "failed"
+    assert check.details == [f"still calls {OLD_CALL} at shop/pay.py:5"]
+    assert not report.passed
+
+
+def test_sdk_outcomes_are_not_unreached(tmp_path: Path) -> None:
+    """An SDK call sends no HTTP request, so no recording can be required from its site."""
+    repo = _webhook_repo(tmp_path, {"shop/__init__.py": "", "shop/pay.py": SDK_NEW})
+    state = _rename_state(repo)
+    outcome = SiteOutcome(
+        change_id=state.plans[0].change_id,
+        file="shop/pay.py",
+        line=5,
+        column=12,
+        status="applied",
+    )
+    patch = Patch(diff="d", files=["shop/pay.py"], outcomes=[outcome])
+
+    unreached = StaticVerifier._unreached([], patch, repo, plans=state.plans)  # pyright: ignore[reportPrivateUsage]
+
+    assert unreached == []
+
+
+def test_stale_symbols_passes_after_the_rename(tmp_path: Path) -> None:
+    repo = _webhook_repo(tmp_path, {"shop/__init__.py": "", "shop/pay.py": SDK_NEW})
+
+    report = _verify_webhooks(_rename_state(repo))
+
+    check = report.check("stale_symbols")
+    assert check is not None
+    assert (check.status, check.details) == ("passed", [])
+
+
+def test_stale_symbols_is_skipped_without_a_rename_plan(tmp_path: Path) -> None:
+    repo = _webhook_repo(tmp_path, {"shop/__init__.py": "", "shop/pay.py": SDK_OLD})
+    state = _rename_state(repo).model_copy(update={"plans": []})
+
+    report = _verify_webhooks(state)
+
+    assert report.check("stale_symbols") is None
+
+
+def test_stale_symbols_ignores_a_rename_plan_nobody_tried_to_fix(
+    sample_git_repo: Path, sample_python: Path
+) -> None:
+    """Only `codemod` / `llm_edit` rename plans are checked: an escalated one's calls
+    are left to a human on purpose."""
+    (sample_git_repo / "acme_shop" / "sdk_pay.py").write_text(SDK_OLD, encoding="utf-8")
+    state = asyncio.run(_fixed_state(sample_git_repo))
+    rename = _rename_state(sample_git_repo).plans[0]
+    escalated = rename.model_copy(update={"strategy": "escalate"})
+
+    report = _verify(state.model_copy(update={"plans": [*state.plans, escalated]}), sample_python)
+
+    assert report.check("stale_symbols") is None
+    assert report.passed
+
+    report = _verify(state.model_copy(update={"plans": [*state.plans, rename]}), sample_python)
+
+    assert _status(report, "stale_symbols") == "failed"
+    assert not report.passed
+
+
+def test_renamed_symbols_counts_only_edited_plans() -> None:
+    plan = _rename_state(Path(".")).plans[0]
+
+    assert renamed_symbols([plan]) == [OLD_CALL]
+    assert renamed_symbols([plan.model_copy(update={"strategy": "llm_edit"})]) == [OLD_CALL]
+    for strategy in ("escalate", "report_only"):
+        assert renamed_symbols([plan.model_copy(update={"strategy": strategy})]) == []
+
+
+@pytest.mark.parametrize(
+    ("webhooks", "stale", "names"),
+    [
+        (False, True, ["tests", "contract", "stale_symbols", "lint", "types"]),
+        (True, True, ["tests", "contract", "webhooks", "stale_symbols", "lint", "types"]),
+        (True, False, ["tests", "contract", "webhooks", "lint", "types"]),
+    ],
+)
+def test_a_blocked_report_skips_checks_in_report_order(
+    webhooks: bool, stale: bool, names: list[str]
+) -> None:
+    report = StaticVerifier._blocked(["x"], webhooks=webhooks, stale=stale)  # pyright: ignore[reportPrivateUsage]
+
+    assert [c.name for c in report.checks] == ["secret_guard", *names]
+    assert all(c.status == "skipped" for c in report.checks[1:])
+
+
+def test_only_the_http_site_of_a_mixed_run_is_unreached(tmp_path: Path) -> None:
+    """An SDK plan's site needs no request; an HTTP plan's site without one is flagged."""
+    (tmp_path / "pay.py").write_text(SDK_NEW, encoding="utf-8")
+    (tmp_path / "refund.py").write_text("import requests\nrequests.post('u')\n", encoding="utf-8")
+    sdk = _rename_state(tmp_path).plans[0]
+    http = _plan("c/1/reason", REFUNDS, RenameFieldSpec(from_pointer="/a", to_pointer="/b"))
+    outcomes = [
+        SiteOutcome(change_id=sdk.change_id, file="pay.py", line=5, column=12, status="applied"),
+        SiteOutcome(change_id=http.change_id, file="refund.py", line=2, column=1, status="applied"),
+    ]
+    patch = Patch(diff="d", files=["pay.py", "refund.py"], outcomes=outcomes)
+
+    unreached = StaticVerifier._unreached([], patch, tmp_path, plans=[sdk, http])  # pyright: ignore[reportPrivateUsage]
+
+    assert unreached == ["refund.py:2:1"]

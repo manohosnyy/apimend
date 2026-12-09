@@ -24,26 +24,36 @@ from apimend.agents.verifier import StaticVerifier
 from apimend.agents.watcher import StaticWatcher
 from apimend.config import Conventions
 from apimend.models import (
+    AddOptionalHeaderSpec,
     AddRequiredFieldSpec,
+    AnyOperation,
     CallSite,
     ChangeAuthHeaderSpec,
     ChangeDefaultSpec,
     ChangeEnumSpec,
+    ChangeEvent,
     ChangeTypeSpec,
+    CheckResult,
+    ErrorContractChangeSpec,
     LearnedRule,
+    ManualSpec,
     MigrationPlan,
     MoveFieldSpec,
     OperationRef,
     Patch,
     RemoveFieldSpec,
     RenameFieldSpec,
+    RenameSymbolSpec,
     RepairFeedback,
     ReplaceOperationSpec,
     RunState,
+    SdkRef,
     TransformSpec,
+    VerificationReport,
 )
+from apimend.orchestrator.policy import route
 from apimend.registry.loader import load_manifest
-from apimend.tools.code_search import find_http_calls
+from apimend.tools.code_search import find_http_calls, find_sdk_calls
 from apimend.tools.openapi_spec import load_spec, load_spec_document
 from apimend.tools.sandbox import run_git
 from apimend.tools.secret_guard import find_violations
@@ -321,19 +331,142 @@ def test_static_fixer_applies_change_auth_header(sample_git_repo: Path) -> None:
 
     patch = asyncio.run(StaticFixer().fix([plan], state))
 
-    assert patch.files == ["acme_shop/acmepay.py"]
+    assert patch.files == ["acme_shop/acmepay.py", "tests/test_billing.py"]
     assert {o.status for o in patch.outcomes} == {"applied"}
     assert len(patch.outcomes) == len(plan.sites)
-    changed = [
-        line
-        for line in patch.diff.splitlines()
-        if line[:1] in "+-" and line[:3] not in ("+++", "---")
-    ]
-    assert changed == [
+    assert _changed(patch.diff) == [
         '-        "Authorization": f"token {os.environ[\'ACMEPAY_API_KEY\']}",',
         '+        "Authorization": f"Bearer {os.environ[\'ACMEPAY_API_KEY\']}",',
+        '-    assert sent.headers["Authorization"] == "token test-key-not-a-secret"',
+        '+    assert sent.headers["Authorization"] == "Bearer test-key-not-a-secret"',
     ]
     assert find_violations(patch.diff) == []
+
+
+def _changed(diff: str) -> list[str]:
+    return [
+        line for line in diff.splitlines() if line[:1] in "+-" and line[:3] not in ("+++", "---")
+    ]
+
+
+def test_static_fixer_updates_test_expectations_after_an_applied_auth_plan(
+    sample_git_repo: Path,
+) -> None:
+    state = RunState(repo=sample_git_repo, workspace=sample_git_repo)
+    transform = ChangeAuthHeaderSpec(
+        header="Authorization", from_scheme="token", to_scheme="Bearer"
+    )
+    plan = _auth_plan(transform, state)
+
+    outcomes = StaticFixer().apply(plan, state)
+
+    assert {o.status for o in outcomes} == {"applied"}
+    # The test expectation is not a call site: no outcome, but it is in the patch.
+    assert {o.file for o in outcomes} == {
+        "acme_shop/billing.py",
+        "acme_shop/checkout.py",
+        "acme_shop/refunds.py",
+    }
+    text = (sample_git_repo / "tests/test_billing.py").read_text(encoding="utf-8")
+    assert '== "Bearer test-key-not-a-secret"' in text
+    assert '"token ' not in text
+
+
+def test_static_fixer_leaves_test_expectations_when_no_auth_site_was_applied(
+    sample_git_repo: Path,
+) -> None:
+    state = RunState(repo=sample_git_repo, workspace=sample_git_repo)
+    acmepay = sample_git_repo / "acme_shop/acmepay.py"
+    # Already migrated: every site is `not_present`, so the codemod applied nothing.
+    acmepay.write_text(acmepay.read_text("utf-8").replace('f"token ', 'f"Bearer '), "utf-8")
+    asyncio.run(_commit_all(sample_git_repo))
+    transform = ChangeAuthHeaderSpec(
+        header="Authorization", from_scheme="token", to_scheme="Bearer"
+    )
+    plan = _auth_plan(transform, state)
+
+    patch = asyncio.run(StaticFixer().fix([plan], state))
+
+    assert {o.status for o in patch.outcomes} == {"not_present"}
+    assert (patch.diff, patch.files) == ("", [])
+
+
+GITHUB_MODULE = """\
+import os
+
+import requests
+
+
+def get_user() -> dict[str, object]:
+    response = requests.get(
+        "https://api.github.com/user",
+        headers={"Authorization": f"token {os.environ['GITHUB_TOKEN']}"},
+        timeout=10,
+    )
+    response.raise_for_status()
+    return response.json()
+"""
+GITHUB_TEST = """
+
+@responses.activate
+def test_get_user_sends_the_github_token(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("GITHUB_TOKEN", "gh-test-token-not-a-secret")
+    responses.get("https://api.github.com/user", json={"login": "octocat"})
+
+    from acme_shop import github
+
+    assert github.get_user() == {"login": "octocat"}
+    sent = responses.calls[0].request
+    assert sent.headers["Authorization"] == "token gh-test-token-not-a-secret"
+"""
+AUTH_MANIFEST = ROOT / "tests/fixtures/manifests/acmepay-auth.yaml"
+
+
+def test_a_wrong_expectation_rewrite_fails_verification(
+    sample_git_repo: Path, sample_python: Path
+) -> None:
+    """Review Focus 3: the test update can't tell a GitHub `token` assertion from an
+    AcmePay one, so it rewrites both. GitHub's code is unchanged, so that test fails,
+    the plan is not verified and the change goes to an issue."""
+    (sample_git_repo / "acme_shop/github.py").write_text(GITHUB_MODULE, encoding="utf-8")
+    billing_tests = sample_git_repo / "tests/test_billing.py"
+    billing_tests.write_text(billing_tests.read_text("utf-8") + GITHUB_TEST, encoding="utf-8")
+    asyncio.run(_commit_all(sample_git_repo))
+    state = RunState(repo=sample_git_repo, workspace=sample_git_repo)
+    [event, _scope] = asyncio.run(StaticWatcher(load_manifest(AUTH_MANIFEST)).watch(state))
+    [transform] = event.transforms
+    assert isinstance(transform, ChangeAuthHeaderSpec)
+    plan = _auth_plan(transform, state)
+    plan = plan.model_copy(
+        update={
+            "change_id": event.change_id,
+            "sites": [s for s in plan.sites if s.file != "acme_shop/github.py"],
+        }
+    )
+
+    patch = asyncio.run(StaticFixer().fix([plan], state))
+
+    assert patch.files == ["acme_shop/acmepay.py", "tests/test_billing.py"]
+    assert '+    assert sent.headers["Authorization"] == "Bearer gh-test-token-not-a-secret"' in (
+        patch.diff
+    )
+    assert "acme_shop/github.py" not in patch.diff
+    state = state.model_copy(update={"events": [event], "plans": [plan], "patch": patch})
+    verifier = StaticVerifier(load_spec_document(OLD_SPEC), python=sample_python)
+    report = asyncio.run(verifier.verify(patch, state))
+
+    guard, tests = report.check("secret_guard"), report.check("tests")
+    assert guard is not None
+    assert guard.status == "passed"
+    assert tests is not None
+    assert tests.status == "failed"
+    [failed] = tests.details
+    assert failed.startswith("FAILED tests/test_billing.py::test_get_user_sends_the_github_token")
+    assert not report.passed
+    decision = route(
+        event, call_sites=len(plan.sites), patch=patch, verification=report, autonomy="pr"
+    )
+    assert decision.action == "issue"
 
 
 def test_malicious_change_auth_header_never_reaches_the_code(sample_git_repo: Path) -> None:
@@ -861,3 +994,311 @@ def test_llm_fixer_passes_learned_rules_from_state(refunds_repo: Path) -> None:
     asyncio.run(fixer.fix([_llm_plan()], state))
 
     assert "- Keep reason strings short (PR #9)" in prompts[0]
+
+
+def test_fixer_prompt_for_an_sdk_plan_has_no_contract_block() -> None:
+    plan = _llm_plan().model_copy(
+        update={"operation": SdkRef(symbols=("acmepay.Charge.create",)), "location": "sdk"}
+    )
+
+    prompt = build_fixer_prompt(None, plan, [REFUND_SITE], "", Conventions(), None, None)
+
+    assert "Operation: acmepay.Charge.create" in prompt
+    assert "New API contract" not in prompt
+    assert "no API contract excerpt" in prompt
+
+
+def test_fixer_prompt_for_a_star_plan_labels_the_excerpt_as_security_schemes() -> None:
+    plan = _llm_plan().model_copy(update={"operation": AnyOperation()})
+
+    prompt = build_fixer_prompt(
+        None, plan, [REFUND_SITE], '{"security": []}', Conventions(), None, None
+    )
+
+    assert "New API security schemes" in prompt
+    assert "for this operation" not in prompt
+
+
+WRAPPED = ROOT / "examples" / "sample-repo-wrapped"
+OLD_CALL = "acmepay.Charge.create"
+NEW_CALL = "acmepay.Charges.create"
+
+
+def _sdk_plan(
+    state: RunState, transform: TransformSpec, strategy: str = "codemod"
+) -> MigrationPlan:
+    ref = SdkRef(symbols=(OLD_CALL,))
+    sites = [
+        CallSite(file=c.file, line=c.line, column=c.column, client=c.symbol, operation=ref)
+        for c in find_sdk_calls(state.source_dir, [OLD_CALL])
+    ]
+    return MigrationPlan(
+        change_id="acmepay/2027-03-01/charge-renamed",
+        strategy=strategy,  # type: ignore[arg-type]
+        operation=ref,
+        location="sdk",
+        transforms=[transform],
+        sites=sites,
+        reason="test",
+    )
+
+
+def test_static_fixer_applies_rename_symbol(tmp_path: Path) -> None:
+    repo = tmp_path / "wrapped"
+    shutil.copytree(WRAPPED, repo, ignore=shutil.ignore_patterns("__pycache__"))
+    asyncio.run(run_git(["init", "-q"], cwd=repo))
+    asyncio.run(_commit_all(repo))
+    state = RunState(repo=repo, workspace=repo)
+    plan = _sdk_plan(state, RenameSymbolSpec(from_symbol=OLD_CALL, to_symbol=NEW_CALL))
+    assert len(plan.sites) == 2
+
+    patch = asyncio.run(StaticFixer().fix([plan], state))
+
+    assert [(o.file, o.status) for o in patch.outcomes] == [
+        ("acme_ops/sdk_billing.py", "applied")
+    ] * 2
+    assert patch.files == ["acme_ops/sdk_billing.py"]
+    assert find_sdk_calls(repo, [OLD_CALL]) == []
+    assert find_violations(patch.diff) == []
+
+
+def test_static_fixer_rename_symbol_tool_error_leaves_every_site_unresolved(
+    tmp_path: Path,
+) -> None:
+    repo = tmp_path / "wrapped"
+    shutil.copytree(WRAPPED, repo, ignore=shutil.ignore_patterns("__pycache__"))
+    asyncio.run(run_git(["init", "-q"], cwd=repo))
+    asyncio.run(_commit_all(repo))
+    state = RunState(repo=repo, workspace=repo)
+    plan = _sdk_plan(state, RenameSymbolSpec(from_symbol=OLD_CALL, to_symbol=NEW_CALL))
+    # The model validates the symbols; a plan built around it reaches the tool unchecked.
+    bad = RenameSymbolSpec.model_construct(
+        transform="rename_symbol", from_symbol=OLD_CALL, to_symbol="not a symbol"
+    )
+    plan = plan.model_copy(update={"transforms": [bad]})
+
+    patch = asyncio.run(StaticFixer().fix([plan], state))
+
+    assert {o.status for o in patch.outcomes} == {"unresolved"}
+    assert len(patch.outcomes) == 2
+    assert patch.diff == ""
+
+
+def test_llm_fixer_scope_excludes_a_refused_auth_helper_file(sample_git_repo: Path) -> None:
+    """The auth codemod refuses `auth_headers` (shared with a GitHub call). An SDK site
+    that lives in that very file is glued, but the model may not edit the file."""
+    helper = "acme_shop/acmepay.py"
+    (sample_git_repo / "acme_shop" / "github.py").write_text(GITHUB, encoding="utf-8")
+    path = sample_git_repo / helper
+    path.write_text(path.read_text(encoding="utf-8") + "\nSDK_MARK = 1\n", encoding="utf-8")
+    asyncio.run(_commit_all(sample_git_repo))
+    state = RunState(repo=sample_git_repo, workspace=sample_git_repo)
+    plan = _shared_helper_plan(state)
+    line = path.read_text(encoding="utf-8").splitlines().index("SDK_MARK = 1") + 1
+    sdk_site = CallSite(
+        file=helper, line=line, column=1, client="acmepay.Charge.create", operation=ANY_OP
+    )
+    plan = plan.model_copy(update={"sites": [*plan.sites, sdk_site]})
+    returns: list[str] = []
+
+    def script(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        returns.extend(
+            str(p.content)
+            for m in messages[-1:]
+            for p in m.parts
+            if isinstance(p, ToolReturnPart | RetryFeedbackPart)
+        )
+        if sum(isinstance(m, ModelResponse) for m in messages) == 0:
+            args = {"path": helper, "old_text": "SDK_MARK = 1", "new_text": "SDK_MARK = 2"}
+            return ModelResponse(parts=[ToolCallPart("edit_file", args)])
+        report = [{"file": helper, "line": line, "status": "unresolved", "note": "refused"}]
+        return ModelResponse(parts=[ToolCallPart(info.output_tools[0].name, {"sites": report})])
+
+    patch = asyncio.run(_fixer(FunctionModel(script)).fix([plan], state))
+
+    assert any("outside what this change may edit" in r for r in returns)
+    assert "SDK_MARK = 1" in path.read_text(encoding="utf-8")
+    assert patch.diff == ""
+
+
+def test_signature_change_plan_goes_to_the_llm_and_caps_at_draft_pr(tmp_path: Path) -> None:
+    repo = tmp_path / "sig"
+    (repo / "tests").mkdir(parents=True)
+    source = f"import acmepay\n\n\ndef pay() -> object:\n    return {OLD_CALL}(amount=1)\n"
+    (repo / "pay.py").write_text(source, encoding="utf-8")
+    asyncio.run(run_git(["init", "-q"], cwd=repo))
+    asyncio.run(_commit_all(repo))
+    state = RunState(repo=repo, workspace=repo)
+    plan = _sdk_plan(state, ManualSpec(guidance="amount is now amount_cents"), "llm_edit")
+    assert [s.file for s in plan.sites] == ["pay.py"]
+    prompts: list[str] = []
+    edit = ("pay.py", f"{OLD_CALL}(amount=1)", f"{OLD_CALL}(amount_cents=1)")
+    report: list[dict[str, object]] = [
+        {"file": "pay.py", "line": 5, "status": "applied", "note": "amount_cents"}
+    ]
+
+    patch = asyncio.run(_fixer(_scripted([edit], report, prompts)).fix([plan], state))
+
+    assert [(o.status, o.by) for o in patch.outcomes] == [("applied", "llm")]
+    assert f"Operation: {OLD_CALL}" in prompts[0]
+    event = ChangeEvent(
+        change_id=plan.change_id,
+        provider="acmepay",
+        release="acmepay-2027-03-01",
+        from_version="2026-11-01",
+        to_version="2027-03-01",
+        kind="sdk-signature-changed",
+        category="breaking",
+        severity="error",
+        operation=plan.operation,
+        location="sdk",
+        pointer="",
+        fixability="auto",
+        provenance="community",
+        summary="s",
+    )
+    checks = [
+        CheckResult(name=name, status="passed", summary="")
+        for name in ("secret_guard", "tests", "contract", "critic", "stale_symbols")
+    ]
+    decision = route(
+        event,
+        call_sites=1,
+        patch=patch,
+        verification=VerificationReport(checks=checks),
+        autonomy="pr",
+    )
+
+    assert decision.action == "draft_pr"
+    assert any("sdk-signature-changed" in reason for reason in decision.reasons)
+
+
+def test_a_rename_plan_records_its_http_sites_unresolved(tmp_path: Path) -> None:
+    repo = tmp_path / "wrapped"
+    shutil.copytree(WRAPPED, repo, ignore=shutil.ignore_patterns("__pycache__"))
+    asyncio.run(run_git(["init", "-q"], cwd=repo))
+    asyncio.run(_commit_all(repo))
+    state = RunState(repo=repo, workspace=repo)
+    plan = _sdk_plan(state, RenameSymbolSpec(from_symbol=OLD_CALL, to_symbol=NEW_CALL))
+    http = CallSite(file="acme_ops/raw.py", line=3, column=5, client="requests", operation=ANY_OP)
+    plan = plan.model_copy(update={"sites": [*plan.sites, http]})
+
+    outcomes = StaticFixer().apply(plan, state)
+
+    by_file = {(o.file, o.status) for o in outcomes}
+    assert by_file == {("acme_ops/sdk_billing.py", "applied"), ("acme_ops/raw.py", "unresolved")}
+    [raw] = [o for o in outcomes if o.file == "acme_ops/raw.py"]
+    assert "rename_symbol" in raw.detail
+
+
+def test_static_fixer_patch_lists_the_test_files_the_auth_updater_wrote(
+    sample_git_repo: Path,
+) -> None:
+    state = RunState(repo=sample_git_repo, workspace=sample_git_repo)
+    transform = ChangeAuthHeaderSpec(
+        header="Authorization", from_scheme="token", to_scheme="Bearer"
+    )
+    plan = _auth_plan(transform, state)
+
+    patch = asyncio.run(StaticFixer().fix([plan], state))
+
+    assert patch.test_expectations == {plan.change_id: ["tests/test_billing.py"]}
+
+
+ERRORS_BEFORE = (
+    "import requests\n"
+    "\n\n"
+    "def charge(amount):\n"
+    '    response = requests.post(f"{API}/v1/refunds", json={"amount": amount})\n'
+    "    response.raise_for_status()\n"
+    "    return response.json()\n"
+)
+ERRORS_AFTER = ERRORS_BEFORE.replace(
+    "    response.raise_for_status()\n",
+    "    if response.status_code == 402:\n"
+    '        if response.json().get("code") == "card_velocity_exceeded":\n'
+    "            raise CardVelocityExceeded()\n"
+    "    response.raise_for_status()\n",
+)
+
+
+def test_llm_fixer_handles_an_error_contract_change(refunds_repo: Path) -> None:
+    """`error_contract_change` before/after: the model gets the status and codes and
+    adds handling for the new code; the Fixer maps its edit back to the site."""
+    (refunds_repo / "errors.py").write_text(ERRORS_BEFORE, encoding="utf-8")
+    asyncio.run(_commit_all(refunds_repo))
+    site = CallSite(file="errors.py", line=5, column=16, client="requests", operation=REFUNDS)
+    spec = ErrorContractChangeSpec(
+        status=402, added_codes=["card_velocity_exceeded"], removed_codes=["velocity_limit"]
+    )
+    plan = _llm_plan(site).model_copy(
+        update={"location": "response.body", "transforms": [spec], "instructions": []}
+    )
+    edit = (
+        "errors.py",
+        "    response.raise_for_status()\n",
+        ERRORS_AFTER.split("    return")[0].split('json={"amount": amount})\n')[1],
+    )
+    report: list[dict[str, object]] = [
+        {"file": "errors.py", "line": 5, "status": "applied", "note": "handles the 402"}
+    ]
+    prompts: list[str] = []
+
+    patch = _run_fix(refunds_repo, _scripted([edit], report, prompts), plan)
+
+    assert (refunds_repo / "errors.py").read_text(encoding="utf-8") == ERRORS_AFTER
+    assert [(o.status, o.by) for o in patch.outcomes] == [("applied", "llm")]
+    assert patch.files == ["errors.py"]
+    assert '"status":402' in prompts[0]
+    assert '"added_codes":["card_velocity_exceeded"]' in prompts[0]
+    assert '"removed_codes":["velocity_limit"]' in prompts[0]
+
+
+SEND_BEFORE = (
+    "import requests\n"
+    "\n\n"
+    "def refund(amount):\n"
+    '    response = requests.post(f"{API}/v1/refunds", json={"amount": amount})\n'
+    "    return response.json()\n"
+)
+
+
+@pytest.mark.parametrize(
+    ("spec", "old", "new", "fields"),
+    [
+        (
+            ChangeTypeSpec(
+                pointer="/amount", from_type="integer", to_type="string", convert="str(cents)"
+            ),
+            'json={"amount": amount}',
+            'json={"amount": str(amount)}',
+            ['"pointer":"/amount"', '"to_type":"string"', '"convert":"str(cents)"'],
+        ),
+        (
+            AddOptionalHeaderSpec(name="Idempotency-Key", value_hint="uuid4"),
+            'json={"amount": amount}',
+            'json={"amount": amount},\n        headers={"Idempotency-Key": str(uuid.uuid4())},',
+            ['"name":"Idempotency-Key"', '"value_hint":"uuid4"'],
+        ),
+    ],
+    ids=["change_type", "add_optional_header"],
+)
+def test_llm_fixer_before_after_for_llm_only_transforms(
+    refunds_repo: Path, spec: TransformSpec, old: str, new: str, fields: list[str]
+) -> None:
+    """The LLM-only transforms: the model gets the transform's fields and edits the call."""
+    (refunds_repo / "send.py").write_text(SEND_BEFORE, encoding="utf-8")
+    asyncio.run(_commit_all(refunds_repo))
+    site = CallSite(file="send.py", line=5, column=16, client="requests", operation=REFUNDS)
+    plan = _llm_plan(site).model_copy(update={"transforms": [spec], "instructions": []})
+    report: list[dict[str, object]] = [
+        {"file": "send.py", "line": 5, "status": "applied", "note": "done"}
+    ]
+    prompts: list[str] = []
+
+    patch = _run_fix(refunds_repo, _scripted([("send.py", old, new)], report, prompts), plan)
+
+    assert (refunds_repo / "send.py").read_text(encoding="utf-8") == SEND_BEFORE.replace(old, new)
+    assert [(o.status, o.by) for o in patch.outcomes] == [("applied", "llm")]
+    for field in fields:
+        assert field in prompts[0]

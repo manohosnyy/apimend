@@ -90,6 +90,25 @@ Notes:
 - `ledger-refunds-scope` can't fail its contract unfixed (a key scope is not a request shape), so it sets `contract_fails_unfixed: false`; its only check is that the change is routed to an issue and not to a PR.
 - There is no eval for `auth-flow-changed`: it has only `manual` transforms, and its draft-PR cap is policy, pinned by unit tests.
 
+## 2026-12-07/08, S9 PR 3 (SDK and transform coverage, prompt wording), Mistral Large 4 (NVIDIA free endpoint): no regression, 0 bad PRs
+
+Branch `feat/s9-sdk`, model `openai-chat:mistralai/mistral-large-4-1t-a52b` through NVIDIA's endpoint, no retry code. Each fix case ran as its own `uv run python -m evals.run --suite fix --model <m> --case <c>` (4 at a time); the analyst suite as one process (`--suite analyst`). Free tier, so cost is unpriced.
+
+**New cases (first runs, before the verifier fix).** `ledger-currency-renamed` (`rename_field`), `hooks-payment-method` (`payload_shape_change`, webhook, no LLM) and `pinned-version-bump` (`bump_version`) were verified as a plain `pr` with no LLM edit. Both SDK cases failed for a reason in apimend, not the model: `StaticVerifier._unreached` expected a recorded HTTP request from every rewritten site, and an SDK call sends none (`contract: no test request came from billing/charges.py:11:14 (rewritten call site)`), so `sdk-symbol-renamed` ended as an issue after 3 repair rounds and `sdk-signature-changed` as an issue ("LLM edit not accepted by the Critic"). Fixed in `eb8dcb3` (sdk plans are exempt, like webhook plans); a unit test fails without it. After the fix both were verified: `sdk-symbol-renamed` as a plain `pr` (codemod, `stale_symbols` passed) and `sdk-signature-changed` as a `draft_pr` (LLM edit, Critic accepted). With these five, every manifest-spec §6 transform has a fix case.
+
+**Prompt wording** (`agents/prompts/analyst.md` no longer says the change is always ONE operation: a `*` change affects every operation, and the one-operation rules apply to single-operation changes; the Fixer's excerpt label for a `*` plan says "New API security schemes ... applies to every operation"; the sdk plan already omits the excerpt). The "before" runs are on HEAD `eb8dcb3`, the "after" runs on the working tree with the wording change.
+
+| suite | before | after |
+|---|---|---|
+| analyst (3 repos) | 12 expected, 12 found, 12 TP, precision 100.0%, recall 100.0% | same (12/12/12, 100.0%, 100.0%) |
+| fix, 19 cases | 18/18 verified, 1/1 issue, 0 bad PRs, 1 repair round (`refund-desk`) | 17/18 verified, 1/1 issue, 0 bad PRs, 0 repair rounds |
+
+The one miss after: `ledger-card-velocity` (a Critic-only `error_contract_change` case, not a `*` or sdk change) ended as an issue ("LLM edit not accepted by the Critic"; `tests: pytest exited with code 2`, so the model's edit left the test run unable to collect). Two reruns of the same case on the same prompts were both verified (`draft_pr`), so this is model variance on a single sample, not the wording: the changed analyst wording reaches only that case's Analyst run, which is not where it failed (it failed at the Fixer / Critic stage), and the `*` label does not apply to it. The fix suite's 80% target holds in every run (17/18 = 94% before any rerun, 18/18 with the rerun). No `*` auth case (`ledger-auth-bearer`) regressed (verified in both). The `*` label and analyst wording are covered offline by a prompt unit test, not by an eval case that measures them.
+
+Notes:
+- One `charge-export` run in the "before" batch stalled on `ModelConnectionError` (the machine had slept) and was killed; its rerun (draft_pr, verified) is the baseline recorded.
+- One run per case, so each is a single sample of a non-deterministic pipeline.
+
 ## Earlier attempts on free tiers (Groq, Gemini)
 
 These runs did not finish the suite. Groq's free tier allows 200K tokens per model per day (a rolling window); one fix case uses about 75–80K tokens, so the daily limit, not the per-minute one, ended them (Groq's 429 message: `tokens per day (TPD): Limit 200000, Used 198628`).

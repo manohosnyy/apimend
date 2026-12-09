@@ -576,6 +576,31 @@ def test_pr_body_notes_an_auth_header_change() -> None:
     assert "scheme and is sent as `X-Auth`" in pr2.body
 
 
+def test_pr_body_lists_updated_test_expectations() -> None:
+    state = _with_transforms(
+        ChangeAuthHeaderSpec(header="Authorization", from_scheme="token", to_scheme="Bearer"),
+    )
+    assert state.patch is not None
+    files = ["acme_shop/acmepay.py", "tests/conftest.py", "tests/test_billing.py", "test_x.py"]
+    updated = {A: ["tests/test_billing.py", "test_x.py"]}
+    patch = state.patch.model_copy(update={"files": files, "test_expectations": updated})
+    state = state.model_copy(update={"patch": patch})
+
+    (pr,) = _compose(state)
+
+    assert (
+        "**Auth header:** `Authorization` now uses the `Bearer` scheme  \n"
+        "Test expectations updated in: `tests/test_billing.py`, `test_x.py`\n"
+    ) in pr.body
+
+    (plain,) = _compose(_with_transforms(*state.events[0].transforms))
+    assert "Test expectations updated in" not in plain.body
+    no_auth = _with_transforms(ChangeDefaultSpec(pointer="limit", from_value=10, to_value=100))
+    no_auth = no_auth.model_copy(update={"patch": state.patch})
+    (other,) = _compose(no_auth)
+    assert "Test expectations updated in" not in other.body
+
+
 def test_report_only_kind_gets_the_admin_block_whatever_the_manifest_says() -> None:
     state = _state({A: "issue"})
     event = state.events[0].model_copy(update={"kind": "auth-scope-required", "fixability": "auto"})
@@ -629,3 +654,24 @@ def test_mixed_auth_and_non_auth_report_only_issue() -> None:
     scope_section, rate_section = issue.body.split(f"### `{B}`")
     assert "**Admin action needed:** no code change in this repo fixes this." in scope_section
     assert "Admin action" not in rate_section
+
+
+def test_updated_test_expectations_come_from_the_updater_once_per_change() -> None:
+    """Only the files the auth updater returned for that change: not every test file the
+    patch touched (an LLM edit, a non-.py fixture), and not again under a second change."""
+    auth = ChangeAuthHeaderSpec(header="Authorization", from_scheme="token", to_scheme="Bearer")
+    state = _state({A: "draft_pr", B: "draft_pr"})
+    events = [e.model_copy(update={"transforms": [auth]}) for e in state.events]
+    assert state.patch is not None
+    files = ["tests/test_billing.py", "tests/test_llm_edit.py", "tests/fixtures/auth.json"]
+    patch = state.patch.model_copy(
+        update={"files": files, "test_expectations": {A: ["tests/test_billing.py"]}}
+    )
+    state = state.model_copy(update={"events": events, "patch": patch})
+
+    (pr,) = _compose(state)
+
+    assert pr.body.count("Test expectations updated in:") == 1
+    assert "Test expectations updated in: `tests/test_billing.py`\n" in pr.body
+    assert "test_llm_edit" not in pr.body
+    assert "auth.json" not in pr.body

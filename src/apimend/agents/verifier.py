@@ -41,12 +41,15 @@ from apimend.models import (
     PayloadShapeChangeSpec,
     RemoveFieldSpec,
     RenameFieldSpec,
+    RenameSymbolSpec,
     ReplaceOperationSpec,
     RunState,
+    SdkRef,
     VerificationReport,
     WebhookRef,
 )
 from apimend.tools.checks import TEST_TIMEOUT, run_lint, run_typecheck
+from apimend.tools.code_search import find_sdk_calls
 from apimend.tools.contract_check import (
     RecordedRequest,
     find_missing_fields,
@@ -92,7 +95,7 @@ def required_operations(plans: Sequence[MigrationPlan], patch: Patch) -> set[Ope
     required: set[OperationRef] = set()
     for plan in plans:
         operation = plan.operation
-        if isinstance(operation, WebhookRef | AnyOperation):
+        if isinstance(operation, WebhookRef | AnyOperation | SdkRef):
             continue
         if plan.strategy == "codemod" or (
             plan.strategy == "llm_edit" and plan.change_id in applied
@@ -126,6 +129,22 @@ def webhook_sites(
         specs = sites.setdefault((outcome.file, line, column, event), [])
         specs += [t for t in transforms if isinstance(t, PayloadShapeChangeSpec) and t not in specs]
     return sites
+
+
+def renamed_symbols(plans: Sequence[MigrationPlan]) -> list[str]:
+    """The `from_symbol` of every `rename_symbol` transform of a plan someone tried to
+    fix (`codemod` / `llm_edit`), sorted; empty means no `stale_symbols` check. An
+    escalated or report-only plan's calls stay on purpose, for a human. A plan with
+    some sites escalated is still checked: its old calls remain, so it fails."""
+    return sorted(
+        {
+            t.from_symbol
+            for p in plans
+            if p.strategy in _EDITED
+            for t in p.transforms
+            if isinstance(t, RenameSymbolSpec)
+        }
+    )
 
 
 def _plural(count: int, one: str, many: str) -> str:
@@ -284,7 +303,9 @@ class StaticVerifier:
         if violations:
             _log.warning("verifier.secret_guard_blocked", violations=len(violations))
             details = [f"{v.file}: {v.rule}: {v.detail}" for v in violations]
-            return self._blocked(details, webhooks=bool(hooks))
+            return self._blocked(
+                details, webhooks=bool(hooks), stale=bool(renamed_symbols(state.plans))
+            )
         guard = CheckResult(name="secret_guard", status="passed", summary="no secrets touched")
         tests, recordings, record_errors = await record_test_run(
             self._python, root, timeout=self._timeout, env=self._env
@@ -308,10 +329,12 @@ class StaticVerifier:
             record_errors,
         )
         webhooks = [await self._webhooks(hooks, root)] if hooks else []
+        stale = renamed_symbols(state.plans)
+        stale_checks = [await self._stale_symbols(root, stale)] if stale else []
         lint = await run_lint(self._python, root, patch.files)
         types = await run_typecheck(self._python, root, patch.files)
         report = VerificationReport(
-            checks=[guard, tests, contract, *webhooks, lint, types],
+            checks=[guard, tests, contract, *webhooks, *stale_checks, lint, types],
             contract_violations=violations,
             requests_checked=result.requests_checked,
         )
@@ -331,8 +354,9 @@ class StaticVerifier:
         A request reaching the same operation from elsewhere proves nothing about
         these sites, and frames outside the worktree (e.g. an editable install of
         the original checkout) never count. Webhook handler sites send no request:
-        the `webhooks` check covers them."""
-        hooks = {p.change_id for p in plans if isinstance(p.operation, WebhookRef)}
+        the `webhooks` check covers them. SDK call sites send none either: the
+        `stale_symbols` check covers them."""
+        hooks = {p.change_id for p in plans if isinstance(p.operation, WebhookRef | SdkRef)}
         unreached: list[str] = []
         for outcome in patch.outcomes:
             if outcome.status != "applied" or outcome.change_id in hooks:
@@ -444,6 +468,19 @@ class StaticVerifier:
         return CheckResult(name="webhooks", status="passed", summary=summary, details=details)
 
     @staticmethod
+    async def _stale_symbols(root: Path, symbols: list[str]) -> CheckResult:
+        """Passes when no call to a renamed symbol is left in the workspace."""
+        calls = await asyncio.to_thread(find_sdk_calls, root, symbols)
+        if not calls:
+            summary = f"no call to {', '.join(symbols)} remains"
+            return CheckResult(name="stale_symbols", status="passed", summary=summary)
+        details = [f"still calls {c.symbol} at {c.file}:{c.line}" for c in calls]
+        summary = f"{_plural(len(calls), 'call', 'calls')} to a renamed SDK symbol remain"
+        return CheckResult(
+            name="stale_symbols", status="failed", summary=summary, details=details[:_MAX_DETAILS]
+        )
+
+    @staticmethod
     def _problems(run: WebhookRun, specs: Sequence[PayloadShapeChangeSpec]) -> list[str]:
         """`handler_problems` for every transform (at least one), each problem once."""
         problems: list[str] = []
@@ -488,10 +525,14 @@ class StaticVerifier:
         )
 
     @staticmethod
-    def _blocked(details: list[str], *, webhooks: bool = False) -> VerificationReport:
+    def _blocked(
+        details: list[str], *, webhooks: bool = False, stale: bool = False
+    ) -> VerificationReport:
         skipped: list[CheckName] = ["tests", "contract", "lint", "types"]
         if webhooks:
             skipped.insert(2, "webhooks")
+        if stale:
+            skipped.insert(len(skipped) - 2, "stale_symbols")
         return VerificationReport(
             checks=[
                 CheckResult(

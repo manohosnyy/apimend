@@ -1,0 +1,32 @@
+# Eval manifest (sdk-symbol-renamed): one change of the AcmePay 2027-03-01 release.
+manifest: 0.3.0
+provider:
+  id: acmepay
+  name: AcmePay
+  spec: https://api.acmepay.example/openapi.json
+  versioning:
+    scheme: header
+    header: Acme-Version
+release:
+  id: acmepay-sdk-symbol-renamed
+  from_version: "2026-11-01"
+  to_version: "2027-03-01"
+  published: 2027-02-01
+  provenance: community
+  sources: [https://docs.acmepay.example/changelog#2027-03-01]
+changes:
+  - id: acmepay/2027-03-01/sdk-symbol-renamed
+    kind: sdk-symbol-renamed
+    category: breaking
+    severity: error
+    target:
+      type: sdk
+      sdk_symbols:
+        python: [acmepay.Charge.create]
+    fixability: auto
+    summary: "`acmepay.Charge.create` is now `acmepay.Charges.create` in the Python SDK 3.0."
+    migration:
+      transforms:
+        - rename_symbol: { from: acmepay.Charge.create, to: acmepay.Charges.create }
+    verification: { contract: false }
+    evidence: [https://docs.acmepay.example/changelog#2027-03-01]

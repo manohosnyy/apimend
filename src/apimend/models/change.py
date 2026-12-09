@@ -70,7 +70,27 @@ class AnyOperation(BaseModel):
         return hash("*")
 
 
-TargetRef = OperationRef | WebhookRef | AnyOperation
+# A dotted Python path, `package.Class.method`: at least two segments. The one place the
+# pattern lives: the registry schema, the Watcher and the rename_symbol codemod use it.
+SYMBOL_PATTERN = r"^[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)+$"
+SYMBOL_MAX = 200
+
+
+class SdkRef(BaseModel):
+    """An official SDK's Python symbols: a manifest target of `type: sdk`."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    symbols: tuple[str, ...] = Field(min_length=1)
+
+    def __str__(self) -> str:
+        return ", ".join(self.symbols)
+
+    def __hash__(self) -> int:
+        return hash(("sdk", self.symbols))
+
+
+TargetRef = OperationRef | WebhookRef | AnyOperation | SdkRef
 # An auth scheme is an RFC 7235 token; a header name is `[A-Za-z0-9-]+`. The one place the
 # patterns live: the registry schema, the Watcher and the auth codemod all use them.
 AUTH_SCHEME_PATTERN = r"^[A-Za-z][A-Za-z0-9._~+-]*$"
@@ -78,7 +98,8 @@ AUTH_SCHEME_MAX = 40
 HEADER_NAME_PATTERN = r"^[A-Za-z0-9-]+$"
 HEADER_NAME_MAX = 100
 WebhookLocation = Literal["payload", "header"]
-TargetLocation = Location | WebhookLocation
+SdkLocation = Literal["sdk"]
+TargetLocation = Location | WebhookLocation | SdkLocation
 
 
 class RenameFieldSpec(BaseModel):
@@ -230,6 +251,16 @@ class ChangeAuthHeaderSpec(BaseModel):
     to_header: str | None = None
 
 
+class RenameSymbolSpec(BaseModel):
+    """`rename_symbol`: the SDK symbol `from_symbol` is now `to_symbol` (dotted paths)."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    transform: Literal["rename_symbol"] = "rename_symbol"
+    from_symbol: str
+    to_symbol: str
+
+
 class ErrorContractChangeSpec(BaseModel):
     """`error_contract_change`: error responses with `status` gain/lose error codes."""
 
@@ -264,6 +295,7 @@ TransformSpec = Annotated[
     | ChangeTypeSpec
     | AddOptionalHeaderSpec
     | ChangeAuthHeaderSpec
+    | RenameSymbolSpec
     | ErrorContractChangeSpec
     | ManualSpec,
     Field(discriminator="transform"),
@@ -279,6 +311,7 @@ DETERMINISTIC_TRANSFORMS: frozenset[str] = frozenset(
         "remove_field",
         "move_field",
         "change_auth_header",
+        "rename_symbol",
     }
 )
 # Transforms a codemod can apply to a webhook handler without a model.

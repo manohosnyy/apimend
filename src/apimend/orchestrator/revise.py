@@ -21,7 +21,6 @@ from collections.abc import Sequence
 from pathlib import Path, PurePosixPath
 
 from apimend.agents.analyst import StaticAnalyst
-from apimend.agents.fixer import is_test_file
 from apimend.agents.planner import StaticPlanner
 from apimend.agents.watcher import StaticWatcher
 from apimend.errors import BranchMovedError, SecretGuardError, ToolError
@@ -46,6 +45,7 @@ from apimend.orchestrator.repair import feedback_from
 from apimend.orchestrator.stages import Stages
 from apimend.registry.schema import Manifest
 from apimend.tools import sandbox
+from apimend.tools.code_search import is_test_file
 from apimend.tools.github import PullInfo, fetch_refs, push_commit
 from apimend.tools.openapi_spec import SpecIndex
 from apimend.tools.secret_guard import ensure_safe

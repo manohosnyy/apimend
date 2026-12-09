@@ -1,0 +1,10 @@
+# rename_symbol (sdk target): the repo calls `acmepay.Charge.create` through `import acmepay` and
+# through `from acmepay import Charge as AcmeCharge`; the vendored SDK is already 3.0, so its tests
+# fail until the codemod renames both calls. No HTTP contract: the `stale_symbols` check is the proof.
+repo: evals/repos/sdk-billing
+manifest: evals/manifests/acmepay-sdk-symbol-renamed.yaml
+spec: evals/specs/acmepay-ledger-from.json
+to_spec: evals/specs/acmepay-ledger-to.json  # placeholder: an SDK change has no HTTP contract
+sdk: true
+expect:
+  acmepay/2027-03-01/sdk-symbol-renamed: verified

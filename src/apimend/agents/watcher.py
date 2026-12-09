@@ -10,6 +10,7 @@ facts alone; `LLMWatcher` may only enrich it, and everything it adds is re-valid
 
 from __future__ import annotations
 
+import keyword
 import re
 from collections import Counter
 from collections.abc import Collection, Mapping, Sequence
@@ -29,6 +30,8 @@ from apimend.models import (
     AUTH_SCHEME_PATTERN,
     HEADER_NAME_MAX,
     HEADER_NAME_PATTERN,
+    SYMBOL_MAX,
+    SYMBOL_PATTERN,
     AddOptionalHeaderSpec,
     AddRequiredFieldSpec,
     BumpVersionSpec,
@@ -47,6 +50,7 @@ from apimend.models import (
     PayloadShapeChangeSpec,
     RemoveFieldSpec,
     RenameFieldSpec,
+    RenameSymbolSpec,
     ReplaceOperationSpec,
     RunState,
     Severity,
@@ -75,6 +79,7 @@ from apimend.registry.schema import (
     Release,
     RemoveFieldTransform,
     RenameFieldTransform,
+    RenameSymbolTransform,
     ReplaceOperationTransform,
     SpecPin,
     Transform,
@@ -190,6 +195,9 @@ def _spec(transform: Transform) -> TransformSpec:
             to_scheme=a.to_scheme,
             to_header=a.to_header,
         )
+    if isinstance(transform, RenameSymbolTransform):
+        r = transform.rename_symbol
+        return RenameSymbolSpec(from_symbol=r.from_, to_symbol=r.to)
     if isinstance(transform, ErrorContractChangeTransform):
         x = transform.error_contract_change
         return ErrorContractChangeSpec(
@@ -434,7 +442,8 @@ def _deterministic(transform: Transform) -> bool:
         | ChangeEnumTransform
         | RemoveFieldTransform
         | MoveFieldTransform
-        | ChangeAuthHeaderTransform,
+        | ChangeAuthHeaderTransform
+        | RenameSymbolTransform,
     ):
         return True
     return isinstance(transform, BumpVersionTransform) and transform.bump_version.header is not None
@@ -455,8 +464,22 @@ def _valid_auth_header(transform: ChangeAuthHeaderTransform) -> bool:
     ) and all(len(x) <= AUTH_SCHEME_MAX and re.fullmatch(AUTH_SCHEME_PATTERN, x) for x in schemes)
 
 
+def _valid_symbols(transform: RenameSymbolTransform) -> bool:
+    """Defense in depth: a symbol path that is not a plain dotted Python path, or a rename
+    into another top-level package, never reaches a codemod, whatever the schema let through."""
+    r = transform.rename_symbol
+    return r.from_.split(".")[0] == r.to.split(".")[0] and all(
+        len(p) <= SYMBOL_MAX
+        and re.fullmatch(SYMBOL_PATTERN, p)
+        and not any(keyword.iskeyword(x) or x == "__debug__" for x in p.split("."))
+        for p in (r.from_, r.to)
+    )
+
+
 def _clean_transform(transform: Transform) -> dict[str, Any] | None:
     """A transform as manifest data, or None when it must not be kept."""
+    if isinstance(transform, RenameSymbolTransform) and not _valid_symbols(transform):
+        return None
     if isinstance(transform, ChangeAuthHeaderTransform) and not _valid_auth_header(transform):
         return None
     data = transform.model_dump(mode="json", by_alias=True, exclude_none=True)

@@ -30,6 +30,9 @@ class FixCase(BaseModel):
     # default, an optional header, a new error code). The Verifier's transform check catches
     # the first two; the error case has none, so the Critic alone judges it
     contract_fails_unfixed: bool = True
+    # True for an SDK change: the repo already vendors the new SDK, so its own tests fail until
+    # the calls are fixed, and the plan has no HTTP contract (the spec pair is a placeholder)
+    sdk: bool = False
     # change id -> `verified` (a verified, Critic-accepted PR) or `issue`
     expect: dict[str, Expected] = Field(default_factory=dict[str, Expected])
 

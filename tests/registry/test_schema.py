@@ -587,3 +587,105 @@ def test_change_auth_header_must_change_something() -> None:
 
     body["to_header"] = "X-Api-Key"
     Manifest.model_validate(data)
+
+
+def _sdk_change(
+    *,
+    from_: str = "acmepay.Charge.create",
+    to: str = "acmepay.Charges.create",
+    symbols: list[str] | None = None,
+) -> dict[str, Any]:
+    data = _valid()
+    change = _change(data)
+    change["kind"] = "sdk-symbol-renamed"
+    change["target"] = {
+        "type": "sdk",
+        "sdk_symbols": {"python": symbols if symbols is not None else ["acmepay.Charge.create"]},
+    }
+    change["migration"] = {"transforms": [{"rename_symbol": {"from": from_, "to": to}}]}
+    return data
+
+
+def test_sdk_target_with_rename_symbol_round_trips() -> None:
+    from apimend.models import SdkRef
+    from apimend.registry.schema import RenameSymbolTransform
+
+    manifest = Manifest.model_validate(_sdk_change())
+    change = manifest.changes[0]
+
+    assert change.target.ref == SdkRef(symbols=("acmepay.Charge.create",))
+    [transform] = change.migration.transforms
+    assert isinstance(transform, RenameSymbolTransform)
+    assert transform.rename_symbol.from_ == "acmepay.Charge.create"
+    assert transform.rename_symbol.to == "acmepay.Charges.create"
+    dumped = manifest.model_dump(mode="json", by_alias=True, exclude_none=True)
+    assert Manifest.model_validate(dumped) == manifest
+
+
+@pytest.mark.parametrize(
+    "to",
+    [
+        "acmepay",
+        "acmepay.class.x",
+        "acmepay.Charge.create()",
+        "acmepay..x",
+        "",
+        "a." + "b" * 199,
+    ],
+)
+def test_rename_symbol_rejects_bad_paths(to: str) -> None:
+    with pytest.raises(ValidationError):
+        Manifest.model_validate(_sdk_change(to=to))
+
+
+def test_rename_symbol_rejects_a_no_op_and_a_keyword_in_from() -> None:
+    with pytest.raises(ValidationError, match="changes nothing"):
+        Manifest.model_validate(_sdk_change(to="acmepay.Charge.create"))
+    with pytest.raises(ValidationError, match="keyword"):
+        Manifest.model_validate(
+            _sdk_change(from_="acmepay.None.create", symbols=["acmepay.None.create"])
+        )
+
+
+@pytest.mark.parametrize("to", ["os.system", "subprocess.run", "acmepay_evil.Charge.create"])
+def test_rename_symbol_stays_inside_the_sdk_package(to: str) -> None:
+    """A rename cannot point consumer code at another package."""
+    with pytest.raises(ValidationError, match="same top-level package"):
+        Manifest.model_validate(_sdk_change(to=to))
+
+
+def test_sdk_target_needs_valid_python_symbols() -> None:
+    for symbols in ([], ["acmepay"], ["acmepay.import.x"], ["acmepay.Charge.create()"]):
+        with pytest.raises(ValidationError):
+            Manifest.model_validate(_sdk_change(symbols=symbols))
+    data = _sdk_change()
+    _change(data)["target"]["sdk_symbols"] = {"ruby": ["Acmepay::Charge.create"]}
+    with pytest.raises(ValidationError, match=r"sdk_symbols\.python"):
+        Manifest.model_validate(data)
+
+
+def test_rename_symbol_from_must_be_a_target_symbol() -> None:
+    with pytest.raises(ValidationError, match=r"must be one of the target's sdk_symbols"):
+        Manifest.model_validate(_sdk_change(from_="acmepay.Customer.create"))
+
+
+def test_rename_symbol_needs_an_sdk_target() -> None:
+    data = _valid()
+    _change(data)["migration"] = {
+        "transforms": [
+            {"rename_symbol": {"from": "acmepay.Charge.create", "to": "acmepay.Charges.create"}}
+        ]
+    }
+
+    with pytest.raises(ValidationError, match="rename_symbol needs an sdk target"):
+        Manifest.model_validate(data)
+
+
+def test_sdk_target_takes_only_rename_symbol_or_manual() -> None:
+    data = _sdk_change()
+    _change(data)["migration"]["transforms"] = [{"remove_field": {"pointer": "/source"}}]
+    with pytest.raises(ValidationError, match="sdk targets take only rename_symbol and manual"):
+        Manifest.model_validate(data)
+
+    _change(data)["migration"]["transforms"] = [{"manual": {"guidance": "Read the changelog."}}]
+    Manifest.model_validate(data)

@@ -9,7 +9,7 @@ import pytest
 import yaml
 
 from apimend.errors import ToolError
-from apimend.models import AnyOperation, Location, OperationRef, WebhookRef
+from apimend.models import AnyOperation, Location, OperationRef, SdkRef, WebhookRef
 from apimend.tools.openapi_spec import (
     SpecIndex,
     load_spec,
@@ -368,3 +368,12 @@ def test_operation_excerpt_for_any_operation_shows_security_schemes() -> None:
     }
     assert operation_excerpt({"paths": {}}, AnyOperation()) == ""
     assert len(operation_excerpt(doc, AnyOperation(), limit=20)) <= 20
+
+
+def test_operation_excerpt_for_sdk_ref_is_empty() -> None:
+    doc: dict[str, Any] = {
+        "components": {"securitySchemes": {"key": {"type": "http", "scheme": "bearer"}}},
+        "paths": {"/a": {"get": {}}},
+    }
+
+    assert operation_excerpt(doc, SdkRef(symbols=("acmepay.Charge.create",))) == ""

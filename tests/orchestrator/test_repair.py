@@ -361,3 +361,29 @@ def test_no_feedback_when_only_webhooks_failed() -> None:
 
     assert not report.passed
     assert feedback_from(report, 1) is None
+
+
+def test_a_failed_stale_symbols_check_starts_a_repair_round(tmp_path: Path) -> None:
+    stale = VerificationReport(
+        checks=[
+            _check("secret_guard", "passed"),
+            _check("tests", "passed"),
+            _check("stale_symbols", "failed", "1 call to a renamed SDK symbol remain"),
+        ]
+    )
+    feedback = feedback_from(stale, 1)
+
+    assert feedback is not None
+    assert feedback.failed_checks == ["stale_symbols: 1 call to a renamed SDK symbol remain"]
+
+    class StaleThenPass(ScriptedVerifier):
+        async def verify(self, patch: Patch, state: RunState) -> VerificationReport:
+            self.seen.append(patch)
+            return stale if len(self.seen) == 1 else _report(True)
+
+    fixer = FakeFixer()
+    state = _run(_repo(tmp_path), fixer, StaleThenPass())
+
+    assert state.verification is not None
+    assert state.verification.passed
+    assert [f.failed_checks for f in fixer.repairs] == [feedback.failed_checks]

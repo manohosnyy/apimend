@@ -79,7 +79,9 @@ class ImportedSource:
 
 
 @dataclass(frozen=True)
-class _Change:
+class AuthChange:
+    """A validated `change_auth_header`: build it with `validated_change`."""
+
     header: str
     from_scheme: str
     to_scheme: str
@@ -135,7 +137,9 @@ def _worst(*statuses: SiteStatus) -> SiteStatus:
     return worst
 
 
-def _validated(header: str, from_scheme: str, to_scheme: str, to_header: str | None) -> _Change:
+def validated_change(
+    header: str, from_scheme: str, to_scheme: str, to_header: str | None
+) -> AuthChange:
     """The change, if every field matches its pattern. The values are not echoed: a
     manifest that fails here may carry a secret."""
     checks = [
@@ -150,7 +154,7 @@ def _validated(header: str, from_scheme: str, to_scheme: str, to_header: str | N
             raise ToolError(
                 f"change_auth_header: {name} must match {pattern}, at most {limit} chars"
             )
-    return _Change(header, from_scheme, to_scheme, to_header)
+    return AuthChange(header, from_scheme, to_scheme, to_header)
 
 
 def _parse(source: str) -> MetadataWrapper:
@@ -178,13 +182,13 @@ def _plain_imports(module: cst.Module) -> dict[str, str]:
     return found
 
 
-def _prefix_literal(value: cst.BaseExpression) -> cst.SimpleString | cst.FormattedString | None:
+def prefix_literal(value: cst.BaseExpression) -> cst.SimpleString | cst.FormattedString | None:
     """The literal whose text starts `value`: the value itself, the left of `+` / `%`,
     or the receiver of `.format(...)`."""
     if isinstance(value, cst.SimpleString | cst.FormattedString):
         return value
     if isinstance(value, cst.BinaryOperation) and isinstance(value.operator, cst.Add | cst.Modulo):
-        return _prefix_literal(value.left)
+        return prefix_literal(value.left)
     if (
         isinstance(value, cst.Call)
         and isinstance(value.func, cst.Attribute)
@@ -195,7 +199,7 @@ def _prefix_literal(value: cst.BaseExpression) -> cst.SimpleString | cst.Formatt
     return None
 
 
-def _leading_text(literal: cst.SimpleString | cst.FormattedString) -> str:
+def leading_text(literal: cst.SimpleString | cst.FormattedString) -> str:
     """The literal's leading source text, as written (escapes are not decoded)."""
     if isinstance(literal, cst.SimpleString):
         if "b" in literal.prefix.lower():
@@ -206,21 +210,22 @@ def _leading_text(literal: cst.SimpleString | cst.FormattedString) -> str:
     return first.value if isinstance(first, cst.FormattedStringText) else ""
 
 
-def _starts_with(text: str, scheme: str) -> bool:
+def starts_with_scheme(text: str, scheme: str) -> bool:
+    """Whether `text` starts with `"<scheme> "`, ignoring case."""
     return text[: len(scheme) + 1].lower() == f"{scheme.lower()} "
 
 
-def _with_scheme(
+def with_scheme(
     literal: cst.SimpleString | cst.FormattedString, old: str, new: str
 ) -> cst.BaseExpression:
     """`literal` with its leading `"<old> "` text replaced by `"<new> "`; the rest of
     the literal, credential included, is kept as written."""
-    rest = _leading_text(literal)[len(old) + 1 :]
+    rest = leading_text(literal)[len(old) + 1 :]
     if isinstance(literal, cst.SimpleString):
         quote, prefix = literal.quote, literal.value[: len(literal.prefix)]  # .prefix is lowered
         return literal.with_changes(value=f"{prefix}{quote}{new} {rest}{quote}")
     first = literal.parts[0]
-    if not isinstance(first, cst.FormattedStringText):  # pragma: no cover - _leading_text
+    if not isinstance(first, cst.FormattedStringText):  # pragma: no cover - leading_text
         raise SiteDecision("unresolved", "the f-string does not start with text")
     return literal.with_changes(
         parts=[first.with_changes(value=f"{new} {rest}"), *literal.parts[1:]]
@@ -231,7 +236,7 @@ class _HeaderAnalysis(PayloadAnalysis):
     """Traces header sources in one file. It reuses `PayloadAnalysis` for the call index,
     scopes and local-name bindings; its `edit_in` / `on_store` hooks edit header entries."""
 
-    def __init__(self, wrapper: MetadataWrapper, change: _Change) -> None:
+    def __init__(self, wrapper: MetadataWrapper, change: AuthChange) -> None:
         super().__init__(wrapper, kwargs=("headers",), segments=[change.header])
         self._change = change
         self._hidden = f"cannot see where the {change.header} header comes from"
@@ -580,14 +585,14 @@ class _HeaderAnalysis(PayloadAnalysis):
         `to_header` is set. Already `to_scheme` (with the right key) is `not_present`."""
         self._found = True
         change = self._change
-        literal = _prefix_literal(value)
-        leading = _leading_text(literal) if literal is not None else ""
+        literal = prefix_literal(value)
+        leading = leading_text(literal) if literal is not None else ""
         rename = change.to_header is not None and text.lower() != change.to_header.lower()
-        if literal is not None and _starts_with(leading, change.to_scheme):
+        if literal is not None and starts_with_scheme(leading, change.to_scheme):
             if not rename:
                 return "not_present"
-        elif literal is not None and _starts_with(leading, change.from_scheme):
-            edits.nodes[id(literal)] = _with_scheme(literal, change.from_scheme, change.to_scheme)
+        elif literal is not None and starts_with_scheme(leading, change.from_scheme):
+            edits.nodes[id(literal)] = with_scheme(literal, change.from_scheme, change.to_scheme)
         else:
             raise SiteDecision(
                 "unresolved",
@@ -630,7 +635,7 @@ class _HeaderAnalysis(PayloadAnalysis):
 _Loader = Callable[[str], "_HeaderAnalysis | None"]
 
 
-def _settle(change: _Change, trace: _Trace, helpers: Sequence[_Outcome]) -> _Outcome:
+def _settle(change: AuthChange, trace: _Trace, helpers: Sequence[_Outcome]) -> _Outcome:
     """A site's status from its own sources and the header functions they call."""
     status, detail, found = trace.status, trace.detail, trace.found
     for helper in helpers:
@@ -661,7 +666,7 @@ def change_auth_header_in_source(
     """Rewrite the auth header the calls at each 1-based `(line, column)` send, in one
     file. A site whose header comes from another module is `unresolved` here, and the
     function is returned for `apply_change_auth_header` to follow."""
-    change = _validated(header, from_scheme, to_scheme, to_header)
+    change = validated_change(header, from_scheme, to_scheme, to_header)
     wrapper = _parse(source)
     analysis = _HeaderAnalysis(wrapper, change)
     edits = NodeEdits()
@@ -703,7 +708,31 @@ def apply_change_auth_header(
     """Rewrite the auth header at every `(file, line, column)` site of a change across
     the repo in one call, following imported header functions one hop. A header
     function rewritten once counts as `applied` for every site that reaches it."""
-    change = _validated(header, from_scheme, to_scheme, to_header)
+    results, _refused = apply_change_auth_header_tracking_refusals(
+        repo_dir,
+        sites=sites,
+        header=header,
+        from_scheme=from_scheme,
+        to_scheme=to_scheme,
+        to_header=to_header,
+    )
+    return results
+
+
+def apply_change_auth_header_tracking_refusals(
+    repo_dir: Path,
+    *,
+    sites: Sequence[tuple[str, int, int]],
+    header: str,
+    from_scheme: str,
+    to_scheme: str,
+    to_header: str | None,
+) -> tuple[list[tuple[str, SiteEdit]], set[str]]:
+    """`apply_change_auth_header`, also returning the files holding a header source the
+    codemod refused (a shared or unreadable helper): a model edit must not take those
+    either. The files come from the trace, so nothing parses the detail prose."""
+    refused: set[str] = set()
+    change = validated_change(header, from_scheme, to_scheme, to_header)
     sources: dict[str, str] = {}
     analyses: dict[str, _HeaderAnalysis | None] = {}
 
@@ -749,6 +778,7 @@ def apply_change_auth_header(
         reached = [helper(file, name) for name in trace.helpers]
         reached += [helper(module_file(repo_dir, i.module), i.function) for i in trace.imported]
         outcome = _settle(change, trace, [o for _, o in reached])
+        refused.update(t for t, o in reached if t and o.status == "unresolved")
         if outcome.status == "unresolved" and not outcome.detail:
             outcome.detail = f"cannot see where the {change.header} header comes from"
         if outcome.status != "unresolved":
@@ -765,7 +795,7 @@ def apply_change_auth_header(
         new = analysis.module.visit(ApplyEdits(file_edits)).code
         if new != sources[file]:
             safe_path(repo_dir, file).write_text(new, encoding="utf-8")
-    return results
+    return results, refused
 
 
 def _is_shared(repo_dir: Path, target: str, function: str, load: _Loader) -> bool:

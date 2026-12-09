@@ -1,0 +1,10 @@
+# payload_shape_change: the `charge.succeeded` handler reads `data.object.payment_method`; the
+# codemod renames the read to `payment_method_id`. No LLM runs for webhooks. The spec cannot
+# reject a request (nothing is sent), so the `webhooks` check on the to_spec fixture is the proof.
+repo: evals/repos/ledger-webhooks
+manifest: evals/manifests/acmepay-hooks-payment-method.yaml
+spec: evals/specs/acmepay-ledger-from.json
+to_spec: evals/specs/acmepay-hooks-to.json
+contract_fails_unfixed: false  # nothing is sent: the webhooks check judges the handler
+expect:
+  acmepay/2027-03-01/hooks-payment-method: verified

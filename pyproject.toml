@@ -1,14 +1,18 @@
 [project]
 name = "apimend"
-version = "0.1.0.dev0"
+version = "0.1.0"
 description = "Dependabot for APIs: turns API changes into verified pull requests."
 readme = "README.md"
 requires-python = ">=3.11"
 authors = [{ name = "apimend contributors" }]
 license = "Apache-2.0"
 license-files = ["LICENSE"]
+keywords = ["api", "openapi", "migration", "dependabot", "codemod", "llm", "agents"]
 classifiers = [
-    "Development Status :: 2 - Pre-Alpha",
+    "Development Status :: 3 - Alpha",
+    "Environment :: Console",
+    "Intended Audience :: Developers",
+    "Topic :: Software Development :: Quality Assurance",
     "Programming Language :: Python :: 3",
     "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",
@@ -34,6 +38,12 @@ anthropic = ["pydantic-ai-slim[anthropic]>=1.0"]
 google = ["pydantic-ai-slim[google]>=1.0"]  # Gemini via Google AI Studio (GOOGLE_API_KEY)
 groq = ["pydantic-ai-slim[groq]>=1.0"]
 
+[project.urls]
+Homepage = "https://github.com/manohosnyy/apimend"
+Repository = "https://github.com/manohosnyy/apimend"
+Issues = "https://github.com/manohosnyy/apimend/issues"
+Changelog = "https://github.com/manohosnyy/apimend/blob/main/CHANGELOG.md"
+
 [project.scripts]
 apimend = "apimend.cli:app"
 
@@ -52,6 +62,10 @@ dev = [
 [build-system]
 requires = ["uv_build>=0.10.7,<0.11.0"]
 build-backend = "uv_build"
+
+[tool.uv.build-backend]
+source-exclude = ["**/.DS_Store"]
+wheel-exclude = ["**/.DS_Store"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

@@ -1,0 +1,34 @@
+# Release runbook
+
+Releases are tag-driven: pushing `vX.Y.Z` runs `.github/workflows/release.yml`, which checks the tag
+against the package version, builds and smoke-tests the wheel, publishes to PyPI through Trusted
+Publishing (after approval of the `pypi` environment) and drafts a GitHub release.
+
+## One-time setup
+
+1. On PyPI, add a pending trusted publisher: project `apimend`, owner `manohosnyy`, repository
+   `apimend`, workflow `release.yml`, environment `pypi`.
+2. In the GitHub repository settings, create an environment named `pypi` and add the owner as a
+   required reviewer.
+3. Turn on 2FA for the PyPI and GitHub accounts, and accept the GitHub Marketplace Developer
+   Agreement.
+
+## Each release
+
+1. Bump `version` in `pyproject.toml`, date the `CHANGELOG.md` entry (replace `unreleased`), and
+   commit.
+2. Tag and push:
+
+   ```bash
+   git tag vX.Y.Z && git push origin vX.Y.Z
+   ```
+
+3. When the `Release` workflow reaches `publish`, approve the `pypi` environment.
+4. Open the draft release the workflow created, tick "Publish this Action to the GitHub
+   Marketplace", pick the categories (primary "Dependency management", secondary "Code quality"),
+   and publish.
+
+## Check
+
+- `uvx apimend@X.Y.Z --version` prints the new version.
+- The Marketplace page shows the new version.

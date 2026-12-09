@@ -21,8 +21,8 @@ jobs:
       matrix:
         python: ["3.11", "3.13"]
     steps:
-      - uses: actions/checkout@v4
-      - uses: astral-sh/setup-uv@v6
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6.8.0
         with:
           python-version: ${{ matrix.python }}
           enable-cache: true
@@ -50,8 +50,8 @@ jobs:
       run:
         working-directory: examples/sample-repo
     steps:
-      - uses: actions/checkout@v4
-      - uses: astral-sh/setup-uv@v6
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6.8.0
         with:
           python-version: "3.11"
           enable-cache: true
@@ -69,8 +69,8 @@ jobs:
       # (checked 2026-12-03). Pinned here so a replaced release asset is refused.
       OASDIFF_SHA256: "96365453163118e6503eb71742643d9ee67f91aedbaadd1a1ce9c6213e3b71c7"
     steps:
-      - uses: actions/checkout@v4
-      - uses: astral-sh/setup-uv@v6
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6.8.0
         with:
           python-version: "3.11"
           enable-cache: true
@@ -86,7 +86,7 @@ jobs:
           install -m 0755 oasdiff /usr/local/bin/oasdiff
           oasdiff --version
       - name: Cache fetched specs
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: ~/.cache/apimend
           key: apimend-specs-${{ hashFiles('src/apimend/registry/providers/**') }}
@@ -96,3 +96,17 @@ jobs:
         run: uv run apimend registry check --spec-dir tests/fixtures
       - name: oasdiff integration tests
         run: uv run pytest -m integration tests/tools/test_openapi_diff.py tests/orchestrator/test_drafting.py
+
+  package:
+    name: build the package and smoke-test the wheel
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6.8.0
+        with:
+          python-version: "3.11"
+          enable-cache: true
+      - name: Build
+        run: uv build
+      - name: Smoke-test the wheel
+        run: uv run --isolated --no-project --with dist/*.whl apimend registry list | grep -F github/github-2026-03-10

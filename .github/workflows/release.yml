@@ -16,6 +16,7 @@ jobs:
       - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6.8.0
         with:
           python-version: "3.11"
+          enable-cache: false
       - name: Check the tag matches the version
         run: test "v$(uv version --short)" = "$GITHUB_REF_NAME"
       - name: Build
@@ -41,6 +42,8 @@ jobs:
           name: dist
           path: dist/
       - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6.8.0
+        with:
+          enable-cache: false
       - name: Publish
         run: uv publish --trusted-publishing always dist/*
 

@@ -109,3 +109,16 @@ def test_ci_has_package_smoke_job() -> None:
 
     assert "uv build" in runs
     assert "apimend registry list" in runs
+
+
+def test_release_setup_uv_never_uses_the_actions_cache() -> None:
+    # setup-uv's post step fails the job when the cache dir is missing (publish never creates it).
+    wf = _workflow(RELEASE)
+    setups = [
+        step
+        for job in wf["jobs"].values()
+        for step in job["steps"]
+        if step.get("uses", "").startswith("astral-sh/setup-uv@")
+    ]
+    assert len(setups) == 2
+    assert all(s.get("with", {}).get("enable-cache") is False for s in setups)

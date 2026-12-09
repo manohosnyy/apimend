@@ -15,8 +15,9 @@ Publishing (after approval of the `pypi` environment) and drafts a GitHub releas
 
 ## Each release
 
-1. Bump `version` in `pyproject.toml`, date the `CHANGELOG.md` entry (replace `unreleased`), and
-   commit.
+1. Run `uv version X.Y.Z`, which updates `pyproject.toml` and re-locks `uv.lock` (CI runs
+   `uv sync --locked`, so a stale lock fails). Date the `CHANGELOG.md` entry (replace
+   `unreleased`), and commit `pyproject.toml`, `uv.lock` and `CHANGELOG.md` together.
 2. Tag and push:
 
    ```bash

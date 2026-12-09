@@ -40,4 +40,4 @@ if [[ "$cmd" == "respond" ]]; then
   args+=(--event "$GITHUB_EVENT_PATH")
 fi
 
-exec uv run --locked --project "$GITHUB_ACTION_PATH/.." apimend "${args[@]}"
+exec uv run --locked --project "$GITHUB_ACTION_PATH" apimend "${args[@]}"

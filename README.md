@@ -76,7 +76,7 @@ autonomy: draft_pr   # report | issue | draft_pr | pr  (apimend never merges)
 Model keys for LLM roles go in the action's `model-env` input, one `NAME=value` per line, never in the step's `env:`:
 
 ```yaml
-      - uses: manohosnyy/apimend/action@<sha>
+      - uses: manohosnyy/apimend@<sha>
         with:
           manifest: apimend/acme-2026-11-01.yaml
           model-env: |

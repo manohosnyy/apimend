@@ -181,7 +181,8 @@ apimend/
 │       ├── branch_store.py     # orphan-branch backend (CI)
 │       ├── local_store.py      # .apimend/ backend (CLI)
 │       └── rebuild.py          # reconstruct memory from PR/issue metadata
-├── action/                     # GitHub Action (composite action.yml + entrypoint.sh)
+├── action.yml                  # GitHub Action metadata (composite; at the root for Marketplace)
+├── action/                     # entrypoint.sh (run by action.yml)
 ├── evals/                      # cases/ + fix_cases/*.yaml, repos/, scoring.py, run.py (python -m evals.run)
 ├── examples/sample-repo/       # demo consumer repo pinned to old API shapes
 ├── examples/sample-repo-wrapped/ # S4 demo: wrapper client, URL helpers, env base URL, SDK
@@ -443,5 +444,6 @@ Problem: every GitHub Action run starts on a fresh machine, but agents must reme
 | SDK eval repos (S9) | `sdk-billing` and `sdk-billing-signature` vendor a stub SDK package (`acmepay/`) at the new version, so the repo's tests fail until the call is fixed and need no network or install; the spec pair is a placeholder (`sdk: true` in the case). The five PR 3 cases (`ledger-currency-renamed`, `hooks-payment-method`, `pinned-version-bump`, `sdk-symbol-renamed`, `sdk-signature-changed`) give every manifest-spec §6 transform a fix case. Results in `evals/RESULTS.md` | `evals/` |
 | Manifest JSON Schema (S10) | One file per format minor version (`schemas/manifest-0.3.json`), generated from the Pydantic `Manifest` by `apimend registry schema`, with a drift test (`test_checked_in_schema_is_current`). The model and `registry check` remain the authority: the schema cannot express the model validators or the manifest-spec §9 rules | `registry/json_schema.py`, `schemas/` |
 | Registry ids for `--manifest` (S10) | `--manifest` takes a path or a registry id (`<provider dir>/<file stem>`, e.g. `github/github-2026-03-10`) for the manifests bundled in the package. An existing file always wins, so a local file named like an id is used; an existing non-file (a directory) is an error. An id is only a key into the dict `registry_ids()` builds from the packaged files, never joined onto a path, so `..` can't escape the package. An unknown value names both readings and lists the known ids. `apimend registry list` prints each id with its versions, provenance and change count. Cost if wrong: a typo'd path that happens to equal an id loads the bundled manifest instead of failing | `registry/loader.py`, `cli.py` |
+| Action at the repo root (S10) | GitHub Marketplace requires the action metadata at the repository root, so `action/action.yml` moved to `action.yml` and users write `uses: manohosnyy/apimend@<tag or sha>`; inputs are unchanged. The entrypoint stays at `action/entrypoint.sh` and runs `uv run --locked --project "$GITHUB_ACTION_PATH"` (the action path is now the repo root). Old SHA pins to `manohosnyy/apimend/action@<sha>` keep working, since the file exists at those commits; `action/action.yml@main` no longer exists | `action.yml`, `action/entrypoint.sh` |
 
 New questions go here as they arise.

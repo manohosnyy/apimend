@@ -20,6 +20,8 @@ uv run apimend fix examples/sample-repo --local \
 git show apimend/acmepay-2026-11-01         # the verified fix; details in apimend-report.md
 ```
 
+Any `--manifest` also takes the id of a bundled manifest, e.g. `--manifest acmepay/acmepay-2026-11-01`; `apimend registry list` shows them.
+
 ### LLM Analyst (S4)
 
 ```bash

@@ -13,6 +13,7 @@ from apimend import cli
 from apimend.cli import app
 from apimend.orchestrator import drafting
 from apimend.registry.ci import registry_manifests
+from apimend.registry.loader import registry_ids
 from apimend.tools import sources
 
 runner = CliRunner()
@@ -196,3 +197,14 @@ def test_registry_schema_out_writes_file(tmp_path: Path) -> None:
     assert result.exit_code == 0, result.output
     assert out.read_text() == schema_text()
     assert str(out) in result.stdout
+
+
+def test_registry_list() -> None:
+    result = runner.invoke(app, ["registry", "list"])
+
+    assert result.exit_code == 0
+    lines = result.stdout.splitlines()
+    assert [line.split()[0] for line in lines] == sorted(registry_ids())
+    (github,) = [line for line in lines if line.startswith("github/github-2026-03-10")]
+    assert "2022-11-28 -> 2026-03-10" in github
+    assert "community" in github

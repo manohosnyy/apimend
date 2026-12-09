@@ -39,10 +39,15 @@ from apimend.orchestrator.pipeline import scan as run_scan
 from apimend.orchestrator.policy import unfollowed_in
 from apimend.orchestrator.respond import RespondResult, respond_github, screen_event
 from apimend.orchestrator.stages import build_stages
-from apimend.registry.ci import check_registry, registry_manifests
+from apimend.registry.ci import check_registry
 from apimend.registry.json_schema import schema_text
 from apimend.registry.kinds import load_kinds
-from apimend.registry.loader import load_manifest
+from apimend.registry.loader import (
+    load_manifest,
+    registry_ids,
+    registry_manifests,
+    resolve_manifest,
+)
 from apimend.registry.schema import Manifest
 from apimend.report import render_report, render_summary
 from apimend.tools.checks import find_python
@@ -78,14 +83,13 @@ RepoArg = Annotated[
 ]
 
 ManifestOpt = Annotated[
-    Path,
+    str,
     typer.Option(
         "--manifest",
-        exists=True,
-        file_okay=True,
-        dir_okay=False,
-        resolve_path=True,
-        help="Migration manifest (YAML) describing the API release.",
+        help=(
+            "Migration manifest: a YAML file, or a registry id such as "
+            "github/github-2026-03-10 (see apimend registry list)."
+        ),
     ),
 ]
 SpecOpt = Annotated[
@@ -265,7 +269,7 @@ def scan(
     with _user_errors():
         if model is not None and static:
             raise ConfigError("--model and --static cannot be used together")
-        manifest_doc = load_manifest(manifest)
+        manifest_doc = load_manifest(resolve_manifest(manifest))
         spec_index = SpecIndex.from_document(_spec_document(manifest_doc, spec, "from"))
         analyst: Analyst | None = None
         budget: RunBudget | None = None
@@ -460,7 +464,7 @@ def fix(
         settings = find_config(repo, config) if config is not None else ApimendConfig()
         if not static and resolve_model("fixer", settings, override=model) is None:
             typer.echo(_llm_off_note(repo, "fix"), err=True)
-        manifest_doc = load_manifest(manifest)
+        manifest_doc = load_manifest(resolve_manifest(manifest))
         from_document = _spec_document(manifest_doc, spec, "from")
         from_index = SpecIndex.from_document(from_document)
         to_document = _spec_document(manifest_doc, to_spec, "to")
@@ -637,7 +641,7 @@ def run(
         model_env = _load_model_env()
         target = _github_target(github_repo)
         test_env = _passed_env(pass_env, model_env)
-        manifest_doc = load_manifest(manifest)
+        manifest_doc = load_manifest(resolve_manifest(manifest))
         from_document = _spec_document(manifest_doc, spec, "from")
         to_document = _spec_document(manifest_doc, to_spec, "to")
         result = asyncio.run(
@@ -749,7 +753,7 @@ def respond(
         if isinstance(screened, RespondResult):
             typer.echo(f"{screened.action}: {sanitize(screened.reason, _NOTE_CHARS)}")
             return
-        manifest_doc = load_manifest(manifest)
+        manifest_doc = load_manifest(resolve_manifest(manifest))
         from_document = _spec_document(manifest_doc, spec, "from")
         to_document = _spec_document(manifest_doc, to_spec, "to")
         result = asyncio.run(
@@ -906,6 +910,19 @@ def registry_check(
         if problems:
             raise typer.Exit(code=1)
         typer.echo(f"{_plural(len(targets), 'manifest')} OK")
+
+
+@registry_app.command("list")
+def registry_list() -> None:
+    """List the manifests bundled with apimend: usable as `--manifest <id>`."""
+    with _user_errors():
+        for manifest_id, path in sorted(registry_ids().items()):
+            manifest = load_manifest(path)
+            release = manifest.release
+            typer.echo(
+                f"{manifest_id}  {release.from_version} -> {release.to_version}  "
+                f"{release.provenance}  {len(manifest.changes)} changes"
+            )
 
 
 @registry_app.command("schema")

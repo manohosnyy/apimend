@@ -40,6 +40,7 @@ from apimend.orchestrator.policy import unfollowed_in
 from apimend.orchestrator.respond import RespondResult, respond_github, screen_event
 from apimend.orchestrator.stages import build_stages
 from apimend.registry.ci import check_registry, registry_manifests
+from apimend.registry.json_schema import schema_text
 from apimend.registry.kinds import load_kinds
 from apimend.registry.loader import load_manifest
 from apimend.registry.schema import Manifest
@@ -905,3 +906,20 @@ def registry_check(
         if problems:
             raise typer.Exit(code=1)
         typer.echo(f"{_plural(len(targets), 'manifest')} OK")
+
+
+@registry_app.command("schema")
+def registry_schema(
+    out: Annotated[
+        Path | None,
+        typer.Option("--out", dir_okay=False, help="Write the schema here instead of stdout."),
+    ] = None,
+) -> None:
+    """Print the manifest JSON Schema (generated from the Pydantic model)."""
+    with _user_errors():
+        text = schema_text()
+        if out is None:
+            typer.echo(text, nl=False)
+            return
+        out.write_text(text, encoding="utf-8")
+        typer.echo(str(out))

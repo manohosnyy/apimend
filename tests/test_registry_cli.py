@@ -178,3 +178,21 @@ def test_registry_check_reports_problems(tmp_path: Path) -> None:
 
     assert result.exit_code == 1
     assert "unknown kind 'made-up-kind'" in result.stdout
+
+
+def test_registry_schema_prints_schema() -> None:
+    from apimend.registry.json_schema import schema_text
+
+    result = runner.invoke(app, ["registry", "schema"])
+    assert result.exit_code == 0, result.output
+    assert result.stdout == schema_text()
+
+
+def test_registry_schema_out_writes_file(tmp_path: Path) -> None:
+    from apimend.registry.json_schema import schema_text
+
+    out = tmp_path / "manifest.json"
+    result = runner.invoke(app, ["registry", "schema", "--out", str(out)])
+    assert result.exit_code == 0, result.output
+    assert out.read_text() == schema_text()
+    assert str(out) in result.stdout

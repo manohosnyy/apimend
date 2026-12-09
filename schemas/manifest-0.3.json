@@ -1,0 +1,1327 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/manohosnyy/apimend/main/schemas/manifest-0.3.json",
+  "title": "apimend migration manifest",
+  "$defs": {
+    "AddOptionalHeader": {
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "maxLength": 100,
+          "pattern": "^[A-Za-z0-9-]+$",
+          "title": "Name",
+          "type": "string"
+        },
+        "value_hint": {
+          "minLength": 1,
+          "title": "Value Hint",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "value_hint"
+      ],
+      "title": "AddOptionalHeader",
+      "type": "object"
+    },
+    "AddOptionalHeaderTransform": {
+      "additionalProperties": false,
+      "properties": {
+        "add_optional_header": {
+          "$ref": "#/$defs/AddOptionalHeader"
+        }
+      },
+      "required": [
+        "add_optional_header"
+      ],
+      "title": "AddOptionalHeaderTransform",
+      "type": "object"
+    },
+    "AddRequiredField": {
+      "additionalProperties": false,
+      "properties": {
+        "pointer": {
+          "pattern": "^(/[^/]+)+$",
+          "title": "Pointer",
+          "type": "string"
+        },
+        "type": {
+          "minLength": 1,
+          "title": "Type",
+          "type": "string"
+        },
+        "value_hint": {
+          "minLength": 1,
+          "title": "Value Hint",
+          "type": "string"
+        }
+      },
+      "required": [
+        "pointer",
+        "type",
+        "value_hint"
+      ],
+      "title": "AddRequiredField",
+      "type": "object"
+    },
+    "AddRequiredFieldTransform": {
+      "additionalProperties": false,
+      "properties": {
+        "add_required_field": {
+          "$ref": "#/$defs/AddRequiredField"
+        }
+      },
+      "required": [
+        "add_required_field"
+      ],
+      "title": "AddRequiredFieldTransform",
+      "type": "object"
+    },
+    "Adoption": {
+      "additionalProperties": false,
+      "description": "When to suggest adopting a new feature (manifest spec §5); feature changes only.",
+      "properties": {
+        "suggest_when": {
+          "minLength": 1,
+          "title": "Suggest When",
+          "type": "string"
+        },
+        "benefit": {
+          "minLength": 1,
+          "title": "Benefit",
+          "type": "string"
+        },
+        "replaces": {
+          "anyOf": [
+            {
+              "pattern": "^[a-z0-9][a-z0-9-]*/[A-Za-z0-9._-]+/[a-z0-9][a-z0-9-]*$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Replaces"
+        }
+      },
+      "required": [
+        "suggest_when",
+        "benefit"
+      ],
+      "title": "Adoption",
+      "type": "object"
+    },
+    "BumpVersion": {
+      "additionalProperties": false,
+      "properties": {
+        "header": {
+          "anyOf": [
+            {
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Header"
+        },
+        "path": {
+          "anyOf": [
+            {
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Path"
+        },
+        "from": {
+          "minLength": 1,
+          "title": "From",
+          "type": "string"
+        },
+        "to": {
+          "minLength": 1,
+          "title": "To",
+          "type": "string"
+        }
+      },
+      "required": [
+        "from",
+        "to"
+      ],
+      "title": "BumpVersion",
+      "type": "object"
+    },
+    "BumpVersionTransform": {
+      "additionalProperties": false,
+      "properties": {
+        "bump_version": {
+          "$ref": "#/$defs/BumpVersion"
+        }
+      },
+      "required": [
+        "bump_version"
+      ],
+      "title": "BumpVersionTransform",
+      "type": "object"
+    },
+    "Change": {
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "pattern": "^[a-z0-9][a-z0-9-]*/[A-Za-z0-9._-]+/[a-z0-9][a-z0-9-]*$",
+          "title": "Id",
+          "type": "string"
+        },
+        "kind": {
+          "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$",
+          "title": "Kind",
+          "type": "string"
+        },
+        "category": {
+          "enum": [
+            "breaking",
+            "deprecation",
+            "feature",
+            "behavioral"
+          ],
+          "title": "Category",
+          "type": "string"
+        },
+        "severity": {
+          "enum": [
+            "error",
+            "warn",
+            "info"
+          ],
+          "title": "Severity",
+          "type": "string"
+        },
+        "target": {
+          "discriminator": {
+            "mapping": {
+              "operation": "#/$defs/OperationTarget",
+              "sdk": "#/$defs/SdkTarget",
+              "webhook": "#/$defs/WebhookTarget"
+            },
+            "propertyName": "type"
+          },
+          "oneOf": [
+            {
+              "$ref": "#/$defs/OperationTarget"
+            },
+            {
+              "$ref": "#/$defs/WebhookTarget"
+            },
+            {
+              "$ref": "#/$defs/SdkTarget"
+            }
+          ],
+          "title": "Target"
+        },
+        "lifecycle": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Lifecycle"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "fixability": {
+          "enum": [
+            "auto",
+            "assisted",
+            "report_only"
+          ],
+          "title": "Fixability",
+          "type": "string"
+        },
+        "summary": {
+          "minLength": 1,
+          "title": "Summary",
+          "type": "string"
+        },
+        "migration": {
+          "$ref": "#/$defs/Migration"
+        },
+        "verification": {
+          "$ref": "#/$defs/Verification"
+        },
+        "evidence": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Evidence",
+          "type": "array"
+        },
+        "adoption": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Adoption"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        }
+      },
+      "required": [
+        "id",
+        "kind",
+        "category",
+        "severity",
+        "target",
+        "fixability",
+        "summary",
+        "migration"
+      ],
+      "title": "Change",
+      "type": "object"
+    },
+    "ChangeAuthHeader": {
+      "additionalProperties": false,
+      "description": "Only the scheme word or the header name changes; the credential is carried over.",
+      "properties": {
+        "header": {
+          "maxLength": 100,
+          "pattern": "^[A-Za-z0-9-]+$",
+          "title": "Header",
+          "type": "string"
+        },
+        "from_scheme": {
+          "maxLength": 40,
+          "pattern": "^[A-Za-z][A-Za-z0-9._~+-]*$",
+          "title": "From Scheme",
+          "type": "string"
+        },
+        "to_scheme": {
+          "maxLength": 40,
+          "pattern": "^[A-Za-z][A-Za-z0-9._~+-]*$",
+          "title": "To Scheme",
+          "type": "string"
+        },
+        "to_header": {
+          "anyOf": [
+            {
+              "maxLength": 100,
+              "pattern": "^[A-Za-z0-9-]+$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "To Header"
+        }
+      },
+      "required": [
+        "header",
+        "from_scheme",
+        "to_scheme"
+      ],
+      "title": "ChangeAuthHeader",
+      "type": "object"
+    },
+    "ChangeAuthHeaderTransform": {
+      "additionalProperties": false,
+      "properties": {
+        "change_auth_header": {
+          "$ref": "#/$defs/ChangeAuthHeader"
+        }
+      },
+      "required": [
+        "change_auth_header"
+      ],
+      "title": "ChangeAuthHeaderTransform",
+      "type": "object"
+    },
+    "ChangeDefault": {
+      "additionalProperties": false,
+      "properties": {
+        "pointer": {
+          "pattern": "^/?[^/\\s]+(/[^/\\s]+)*$",
+          "title": "Pointer",
+          "type": "string"
+        },
+        "from": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "integer"
+            },
+            {
+              "type": "number"
+            },
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "From"
+        },
+        "to": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "integer"
+            },
+            {
+              "type": "number"
+            },
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "To"
+        },
+        "preserve": {
+          "const": "explicit_old_value",
+          "default": "explicit_old_value",
+          "title": "Preserve",
+          "type": "string"
+        }
+      },
+      "required": [
+        "pointer",
+        "from",
+        "to"
+      ],
+      "title": "ChangeDefault",
+      "type": "object"
+    },
+    "ChangeDefaultTransform": {
+      "additionalProperties": false,
+      "properties": {
+        "change_default": {
+          "$ref": "#/$defs/ChangeDefault"
+        }
+      },
+      "required": [
+        "change_default"
+      ],
+      "title": "ChangeDefaultTransform",
+      "type": "object"
+    },
+    "ChangeEnum": {
+      "additionalProperties": false,
+      "properties": {
+        "pointer": {
+          "pattern": "^/?[^/\\s]+(/[^/\\s]+)*$",
+          "title": "Pointer",
+          "type": "string"
+        },
+        "mapping": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "minProperties": 1,
+          "title": "Mapping",
+          "type": "object"
+        }
+      },
+      "required": [
+        "pointer",
+        "mapping"
+      ],
+      "title": "ChangeEnum",
+      "type": "object"
+    },
+    "ChangeEnumTransform": {
+      "additionalProperties": false,
+      "properties": {
+        "change_enum": {
+          "$ref": "#/$defs/ChangeEnum"
+        }
+      },
+      "required": [
+        "change_enum"
+      ],
+      "title": "ChangeEnumTransform",
+      "type": "object"
+    },
+    "ChangeType": {
+      "additionalProperties": false,
+      "properties": {
+        "pointer": {
+          "pattern": "^/?[^/\\s]+(/[^/\\s]+)*$",
+          "title": "Pointer",
+          "type": "string"
+        },
+        "from": {
+          "enum": [
+            "string",
+            "integer",
+            "number",
+            "boolean",
+            "array",
+            "object"
+          ],
+          "title": "From",
+          "type": "string"
+        },
+        "to": {
+          "enum": [
+            "string",
+            "integer",
+            "number",
+            "boolean",
+            "array",
+            "object"
+          ],
+          "title": "To",
+          "type": "string"
+        },
+        "convert": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Convert"
+        }
+      },
+      "required": [
+        "pointer",
+        "from",
+        "to"
+      ],
+      "title": "ChangeType",
+      "type": "object"
+    },
+    "ChangeTypeTransform": {
+      "additionalProperties": false,
+      "properties": {
+        "change_type": {
+          "$ref": "#/$defs/ChangeType"
+        }
+      },
+      "required": [
+        "change_type"
+      ],
+      "title": "ChangeTypeTransform",
+      "type": "object"
+    },
+    "ErrorContractChange": {
+      "additionalProperties": false,
+      "properties": {
+        "status": {
+          "maximum": 599,
+          "minimum": 100,
+          "title": "Status",
+          "type": "integer"
+        },
+        "added_codes": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Added Codes",
+          "type": "array"
+        },
+        "removed_codes": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Removed Codes",
+          "type": "array"
+        },
+        "related": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Related",
+          "type": "array"
+        }
+      },
+      "required": [
+        "status"
+      ],
+      "title": "ErrorContractChange",
+      "type": "object"
+    },
+    "ErrorContractChangeTransform": {
+      "additionalProperties": false,
+      "properties": {
+        "error_contract_change": {
+          "$ref": "#/$defs/ErrorContractChange"
+        }
+      },
+      "required": [
+        "error_contract_change"
+      ],
+      "title": "ErrorContractChangeTransform",
+      "type": "object"
+    },
+    "FieldRef": {
+      "additionalProperties": false,
+      "properties": {
+        "location": {
+          "enum": [
+            "request.body",
+            "request.query",
+            "request.header",
+            "request.path"
+          ],
+          "title": "Location",
+          "type": "string"
+        },
+        "pointer": {
+          "pattern": "^/?[^/\\s]+(/[^/\\s]+)*$",
+          "title": "Pointer",
+          "type": "string"
+        }
+      },
+      "required": [
+        "location",
+        "pointer"
+      ],
+      "title": "FieldRef",
+      "type": "object"
+    },
+    "Lifecycle": {
+      "additionalProperties": false,
+      "properties": {
+        "deprecated_at": {
+          "anyOf": [
+            {
+              "format": "date",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Deprecated At"
+        },
+        "sunset_at": {
+          "anyOf": [
+            {
+              "format": "date",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Sunset At"
+        }
+      },
+      "title": "Lifecycle",
+      "type": "object"
+    },
+    "Manual": {
+      "additionalProperties": false,
+      "properties": {
+        "guidance": {
+          "minLength": 1,
+          "title": "Guidance",
+          "type": "string"
+        }
+      },
+      "required": [
+        "guidance"
+      ],
+      "title": "Manual",
+      "type": "object"
+    },
+    "ManualTransform": {
+      "additionalProperties": false,
+      "properties": {
+        "manual": {
+          "$ref": "#/$defs/Manual"
+        }
+      },
+      "required": [
+        "manual"
+      ],
+      "title": "ManualTransform",
+      "type": "object"
+    },
+    "Migration": {
+      "additionalProperties": false,
+      "properties": {
+        "transforms": {
+          "items": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/RenameFieldTransform"
+              },
+              {
+                "$ref": "#/$defs/AddRequiredFieldTransform"
+              },
+              {
+                "$ref": "#/$defs/ReplaceOperationTransform"
+              },
+              {
+                "$ref": "#/$defs/BumpVersionTransform"
+              },
+              {
+                "$ref": "#/$defs/PayloadShapeChangeTransform"
+              },
+              {
+                "$ref": "#/$defs/ChangeDefaultTransform"
+              },
+              {
+                "$ref": "#/$defs/ChangeEnumTransform"
+              },
+              {
+                "$ref": "#/$defs/RemoveFieldTransform"
+              },
+              {
+                "$ref": "#/$defs/MoveFieldTransform"
+              },
+              {
+                "$ref": "#/$defs/ChangeTypeTransform"
+              },
+              {
+                "$ref": "#/$defs/AddOptionalHeaderTransform"
+              },
+              {
+                "$ref": "#/$defs/ChangeAuthHeaderTransform"
+              },
+              {
+                "$ref": "#/$defs/RenameSymbolTransform"
+              },
+              {
+                "$ref": "#/$defs/ErrorContractChangeTransform"
+              },
+              {
+                "$ref": "#/$defs/ManualTransform"
+              }
+            ]
+          },
+          "minItems": 1,
+          "title": "Transforms",
+          "type": "array"
+        },
+        "guidance": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Guidance"
+        },
+        "confidence_hint": {
+          "anyOf": [
+            {
+              "enum": [
+                "low",
+                "medium",
+                "high"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Confidence Hint"
+        }
+      },
+      "required": [
+        "transforms"
+      ],
+      "title": "Migration",
+      "type": "object"
+    },
+    "MoveField": {
+      "additionalProperties": false,
+      "properties": {
+        "from": {
+          "$ref": "#/$defs/FieldRef"
+        },
+        "to": {
+          "$ref": "#/$defs/FieldRef"
+        }
+      },
+      "required": [
+        "from",
+        "to"
+      ],
+      "title": "MoveField",
+      "type": "object"
+    },
+    "MoveFieldTransform": {
+      "additionalProperties": false,
+      "properties": {
+        "move_field": {
+          "$ref": "#/$defs/MoveField"
+        }
+      },
+      "required": [
+        "move_field"
+      ],
+      "title": "MoveFieldTransform",
+      "type": "object"
+    },
+    "OperationTarget": {
+      "additionalProperties": false,
+      "description": "The consumer *sends* a request to this operation (manifest spec §4.1).",
+      "properties": {
+        "type": {
+          "const": "operation",
+          "title": "Type",
+          "type": "string"
+        },
+        "operation": {
+          "pattern": "^((GET|PUT|POST|DELETE|OPTIONS|HEAD|PATCH|TRACE) /\\S*|\\*)$",
+          "title": "Operation",
+          "type": "string"
+        },
+        "operation_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Operation Id"
+        },
+        "location": {
+          "enum": [
+            "request.body",
+            "request.query",
+            "request.header",
+            "request.path",
+            "response.body",
+            "response.header"
+          ],
+          "title": "Location",
+          "type": "string"
+        },
+        "pointer": {
+          "title": "Pointer",
+          "type": "string"
+        },
+        "sdk_symbols": {
+          "additionalProperties": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "title": "Sdk Symbols",
+          "type": "object"
+        }
+      },
+      "required": [
+        "type",
+        "operation",
+        "location",
+        "pointer"
+      ],
+      "title": "OperationTarget",
+      "type": "object"
+    },
+    "PayloadShapeChange": {
+      "additionalProperties": false,
+      "properties": {
+        "pointer": {
+          "pattern": "^(/[^/]+)+$",
+          "title": "Pointer",
+          "type": "string"
+        },
+        "from": {
+          "pattern": "^(/[^/]+)+$",
+          "title": "From",
+          "type": "string"
+        },
+        "to": {
+          "pattern": "^(/[^/]+)+$",
+          "title": "To",
+          "type": "string"
+        }
+      },
+      "required": [
+        "pointer",
+        "from",
+        "to"
+      ],
+      "title": "PayloadShapeChange",
+      "type": "object"
+    },
+    "PayloadShapeChangeTransform": {
+      "additionalProperties": false,
+      "properties": {
+        "payload_shape_change": {
+          "$ref": "#/$defs/PayloadShapeChange"
+        }
+      },
+      "required": [
+        "payload_shape_change"
+      ],
+      "title": "PayloadShapeChangeTransform",
+      "type": "object"
+    },
+    "Provider": {
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "pattern": "^[a-z0-9][a-z0-9-]*$",
+          "title": "Id",
+          "type": "string"
+        },
+        "name": {
+          "minLength": 1,
+          "title": "Name",
+          "type": "string"
+        },
+        "spec": {
+          "minLength": 1,
+          "title": "Spec",
+          "type": "string"
+        },
+        "versioning": {
+          "$ref": "#/$defs/Versioning"
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "spec",
+        "versioning"
+      ],
+      "title": "Provider",
+      "type": "object"
+    },
+    "Release": {
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "minLength": 1,
+          "title": "Id",
+          "type": "string"
+        },
+        "from_version": {
+          "minLength": 1,
+          "title": "From Version",
+          "type": "string"
+        },
+        "to_version": {
+          "minLength": 1,
+          "title": "To Version",
+          "type": "string"
+        },
+        "published": {
+          "format": "date",
+          "title": "Published",
+          "type": "string"
+        },
+        "provenance": {
+          "enum": [
+            "provider",
+            "community",
+            "generated"
+          ],
+          "title": "Provenance",
+          "type": "string"
+        },
+        "reviewed_by": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Reviewed By",
+          "type": "array"
+        },
+        "sources": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Sources",
+          "type": "array"
+        },
+        "from_spec": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SpecPin"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "to_spec": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SpecPin"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        }
+      },
+      "required": [
+        "id",
+        "from_version",
+        "to_version",
+        "published",
+        "provenance"
+      ],
+      "title": "Release",
+      "type": "object"
+    },
+    "RemoveField": {
+      "additionalProperties": false,
+      "properties": {
+        "pointer": {
+          "pattern": "^/?[^/\\s]+(/[^/\\s]+)*$",
+          "title": "Pointer",
+          "type": "string"
+        },
+        "replacement_note": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Replacement Note"
+        }
+      },
+      "required": [
+        "pointer"
+      ],
+      "title": "RemoveField",
+      "type": "object"
+    },
+    "RemoveFieldTransform": {
+      "additionalProperties": false,
+      "properties": {
+        "remove_field": {
+          "$ref": "#/$defs/RemoveField"
+        }
+      },
+      "required": [
+        "remove_field"
+      ],
+      "title": "RemoveFieldTransform",
+      "type": "object"
+    },
+    "RenameField": {
+      "additionalProperties": false,
+      "properties": {
+        "from": {
+          "pattern": "^(/[^/]+)+$",
+          "title": "From",
+          "type": "string"
+        },
+        "to": {
+          "pattern": "^(/[^/]+)+$",
+          "title": "To",
+          "type": "string"
+        }
+      },
+      "required": [
+        "from",
+        "to"
+      ],
+      "title": "RenameField",
+      "type": "object"
+    },
+    "RenameFieldTransform": {
+      "additionalProperties": false,
+      "properties": {
+        "rename_field": {
+          "$ref": "#/$defs/RenameField"
+        }
+      },
+      "required": [
+        "rename_field"
+      ],
+      "title": "RenameFieldTransform",
+      "type": "object"
+    },
+    "RenameSymbol": {
+      "additionalProperties": false,
+      "properties": {
+        "from": {
+          "maxLength": 200,
+          "pattern": "^[A-Za-z_][A-Za-z0-9_]*(\\.[A-Za-z_][A-Za-z0-9_]*)+$",
+          "title": "From",
+          "type": "string"
+        },
+        "to": {
+          "maxLength": 200,
+          "pattern": "^[A-Za-z_][A-Za-z0-9_]*(\\.[A-Za-z_][A-Za-z0-9_]*)+$",
+          "title": "To",
+          "type": "string"
+        }
+      },
+      "required": [
+        "from",
+        "to"
+      ],
+      "title": "RenameSymbol",
+      "type": "object"
+    },
+    "RenameSymbolTransform": {
+      "additionalProperties": false,
+      "properties": {
+        "rename_symbol": {
+          "$ref": "#/$defs/RenameSymbol"
+        }
+      },
+      "required": [
+        "rename_symbol"
+      ],
+      "title": "RenameSymbolTransform",
+      "type": "object"
+    },
+    "ReplaceOperation": {
+      "additionalProperties": false,
+      "properties": {
+        "from": {
+          "pattern": "^(GET|PUT|POST|DELETE|OPTIONS|HEAD|PATCH|TRACE) /\\S*$",
+          "title": "From",
+          "type": "string"
+        },
+        "to": {
+          "pattern": "^(GET|PUT|POST|DELETE|OPTIONS|HEAD|PATCH|TRACE) /\\S*$",
+          "title": "To",
+          "type": "string"
+        },
+        "param_mapping": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "title": "Param Mapping",
+          "type": "object"
+        }
+      },
+      "required": [
+        "from",
+        "to"
+      ],
+      "title": "ReplaceOperation",
+      "type": "object"
+    },
+    "ReplaceOperationTransform": {
+      "additionalProperties": false,
+      "properties": {
+        "replace_operation": {
+          "$ref": "#/$defs/ReplaceOperation"
+        }
+      },
+      "required": [
+        "replace_operation"
+      ],
+      "title": "ReplaceOperationTransform",
+      "type": "object"
+    },
+    "SdkTarget": {
+      "additionalProperties": false,
+      "description": "The consumer calls these symbols of an official SDK (manifest spec §4.3).",
+      "properties": {
+        "type": {
+          "const": "sdk",
+          "title": "Type",
+          "type": "string"
+        },
+        "sdk_symbols": {
+          "additionalProperties": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "title": "Sdk Symbols",
+          "type": "object"
+        }
+      },
+      "required": [
+        "type",
+        "sdk_symbols"
+      ],
+      "title": "SdkTarget",
+      "type": "object"
+    },
+    "SpecPin": {
+      "additionalProperties": false,
+      "description": "An immutable spec location and the sha256 of its bytes (manifest spec §2).",
+      "properties": {
+        "url": {
+          "pattern": "^https://\\S+$",
+          "title": "Url",
+          "type": "string"
+        },
+        "sha256": {
+          "pattern": "^[0-9a-f]{64}$",
+          "title": "Sha256",
+          "type": "string"
+        }
+      },
+      "required": [
+        "url",
+        "sha256"
+      ],
+      "title": "SpecPin",
+      "type": "object"
+    },
+    "Verification": {
+      "additionalProperties": false,
+      "properties": {
+        "contract": {
+          "default": true,
+          "title": "Contract",
+          "type": "boolean"
+        },
+        "fixture_from_spec": {
+          "default": false,
+          "title": "Fixture From Spec",
+          "type": "boolean"
+        }
+      },
+      "title": "Verification",
+      "type": "object"
+    },
+    "Versioning": {
+      "additionalProperties": false,
+      "properties": {
+        "scheme": {
+          "enum": [
+            "path",
+            "header",
+            "query",
+            "none"
+          ],
+          "title": "Scheme",
+          "type": "string"
+        },
+        "header": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Header"
+        }
+      },
+      "required": [
+        "scheme"
+      ],
+      "title": "Versioning",
+      "type": "object"
+    },
+    "WebhookTarget": {
+      "additionalProperties": false,
+      "description": "The consumer *receives* this webhook event (manifest spec §4.2).",
+      "properties": {
+        "type": {
+          "const": "webhook",
+          "title": "Type",
+          "type": "string"
+        },
+        "event": {
+          "pattern": "^\\S+$",
+          "title": "Event",
+          "type": "string"
+        },
+        "location": {
+          "enum": [
+            "payload",
+            "header"
+          ],
+          "title": "Location",
+          "type": "string"
+        },
+        "pointer": {
+          "title": "Pointer",
+          "type": "string"
+        },
+        "sdk_symbols": {
+          "additionalProperties": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "title": "Sdk Symbols",
+          "type": "object"
+        }
+      },
+      "required": [
+        "type",
+        "event",
+        "location",
+        "pointer"
+      ],
+      "title": "WebhookTarget",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "properties": {
+    "manifest": {
+      "pattern": "^0\\.3\\.\\d+$",
+      "title": "Manifest",
+      "type": "string"
+    },
+    "provider": {
+      "$ref": "#/$defs/Provider"
+    },
+    "release": {
+      "$ref": "#/$defs/Release"
+    },
+    "changes": {
+      "items": {
+        "$ref": "#/$defs/Change"
+      },
+      "minItems": 1,
+      "title": "Changes",
+      "type": "array"
+    }
+  },
+  "required": [
+    "manifest",
+    "provider",
+    "release",
+    "changes"
+  ],
+  "type": "object"
+}

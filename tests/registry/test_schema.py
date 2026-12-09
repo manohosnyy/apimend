@@ -647,6 +647,13 @@ def test_rename_symbol_rejects_a_no_op_and_a_keyword_in_from() -> None:
         )
 
 
+@pytest.mark.parametrize("to", ["os.system", "subprocess.run", "acmepay_evil.Charge.create"])
+def test_rename_symbol_stays_inside_the_sdk_package(to: str) -> None:
+    """A rename cannot point consumer code at another package."""
+    with pytest.raises(ValidationError, match="same top-level package"):
+        Manifest.model_validate(_sdk_change(to=to))
+
+
 def test_sdk_target_needs_valid_python_symbols() -> None:
     for symbols in ([], ["acmepay"], ["acmepay.import.x"], ["acmepay.Charge.create()"]):
         with pytest.raises(ValidationError):

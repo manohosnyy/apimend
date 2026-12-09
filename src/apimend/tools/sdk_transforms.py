@@ -94,6 +94,8 @@ def _validated(from_symbol: str, to_symbol: str) -> _Rename:
     if from_symbol == to_symbol:
         raise ToolError("rename_symbol: from and to must differ")
     from_, to = from_symbol.split("."), to_symbol.split(".")
+    if from_[0] != to[0]:
+        raise ToolError("rename_symbol: from and to must share their top-level package")
     k = next(
         (i for i, (a, b) in enumerate(zip(from_, to, strict=False)) if a != b),
         min(len(from_), len(to)),

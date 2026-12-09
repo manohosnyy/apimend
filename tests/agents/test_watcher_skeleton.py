@@ -443,6 +443,6 @@ def test_rename_symbol_spec_from_manifest() -> None:
 
 def test_drafted_rename_symbol_with_a_bad_path_is_dropped() -> None:
     assert _clean_transform(_rename_symbol()) is not None
-    for to in ("acmepay", "acmepay.class.x", "acmepay.x()", "acmepay..x"):
+    for to in ("acmepay", "acmepay.class.x", "acmepay.x()", "acmepay..x", "os.system"):
         body = RenameSymbol.model_construct(from_="acmepay.Charge.create", to=to)
         assert _clean_transform(RenameSymbolTransform.model_construct(rename_symbol=body)) is None

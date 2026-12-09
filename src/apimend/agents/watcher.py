@@ -465,10 +465,10 @@ def _valid_auth_header(transform: ChangeAuthHeaderTransform) -> bool:
 
 
 def _valid_symbols(transform: RenameSymbolTransform) -> bool:
-    """Defense in depth: a symbol path that is not a plain dotted Python path never reaches
-    a codemod, whatever the schema let through."""
+    """Defense in depth: a symbol path that is not a plain dotted Python path, or a rename
+    into another top-level package, never reaches a codemod, whatever the schema let through."""
     r = transform.rename_symbol
-    return all(
+    return r.from_.split(".")[0] == r.to.split(".")[0] and all(
         len(p) <= SYMBOL_MAX
         and re.fullmatch(SYMBOL_PATTERN, p)
         and not any(keyword.iskeyword(x) or x == "__debug__" for x in p.split("."))

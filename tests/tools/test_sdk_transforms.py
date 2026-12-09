@@ -156,20 +156,6 @@ def test_rewrites_a_direct_function_import() -> None:
     assert statuses(edits) == ["applied"]
 
 
-def test_rewrites_a_package_import_when_the_package_is_renamed() -> None:
-    source = _src(
-        """
-        import acmepay
-
-        acmepay.Charge.create(amount=1)
-        """
-    )
-    new, edits = run(source, to_symbol="newpay.Charge.create")
-
-    assert new == source.replace("import acmepay\n", "import newpay as acmepay\n")
-    assert statuses(edits) == ["applied"]
-
-
 def test_shared_import_is_unresolved() -> None:
     """Review Focus 1: `Charge` also names `Charge.retrieve`, which is not renamed."""
     source = _src(
@@ -197,17 +183,18 @@ def test_an_import_that_cannot_be_rewritten_is_unresolved() -> None:
     sources = {
         "bound twice": "from acmepay import Charge\nfrom acmepay import Charge\nCharge.create()\n",
         "rebound": "from acmepay import Charge\nCharge = None\nCharge.create()\n",
-        "other names": "from acmepay import Charge, Refund\nCharge.create()\nRefund.create()\n",
+        "other names": "from acmepay.v1 import Charge, Refund\nCharge.create()\nRefund.create()\n",
         "dotted import": "import acmepay.billing\nacmepay.Charge.create()\n",
     }
     targets = {
         "bound twice": TO,
         "rebound": TO,
-        "other names": "newpay.Charge.create",  # the shared `from` module would change
-        "dotted import": "newpay.Charge.create",  # `import acmepay.billing` binds `acmepay`
+        "other names": "acmepay.v2.Charge.create",  # the shared `from acmepay.v1` would change
+        "dotted import": "acmepay.v2.Charge.create",  # a plain import cannot prove `acmepay.v2`
     }
     for name, source in sources.items():
-        new, edits = run(source, to_symbol=targets[name])
+        from_symbol = "acmepay.v1.Charge.create" if name == "other names" else FROM
+        new, edits = run(source, from_symbol=from_symbol, to_symbol=targets[name])
 
         assert new == source, name
         assert statuses(edits) == ["unresolved"], name
@@ -431,6 +418,8 @@ def test_a_hostile_deep_chain_is_unresolved_not_a_crash(tmp_path: Path) -> None:
         (FROM, "acmepay.Charge-s.create"),
         (FROM, "acmepay." + "a" * 200),  # over SYMBOL_MAX
         (FROM, FROM),  # no change
+        (FROM, "os.system"),  # another package
+        (FROM, "acmepay_evil.Charge.create"),
     ],
 )
 def test_rejects_a_bad_symbol(tmp_path: Path, from_symbol: str, to_symbol: str) -> None:

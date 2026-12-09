@@ -402,6 +402,11 @@ class RenameSymbol(_Strict):
                 raise ValueError(f"rename_symbol path {path!r}: {bad!r} is a Python keyword")
         if self.from_ == self.to:
             raise ValueError("rename_symbol changes nothing")
+        if self.from_.split(".")[0] != self.to.split(".")[0]:
+            raise ValueError(
+                "rename_symbol must stay in the same top-level package: "
+                "a rename cannot point consumer code at another package"
+            )
         return self
 
 

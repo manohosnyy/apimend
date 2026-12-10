@@ -27,6 +27,7 @@ from pydantic_ai import ModelRetry, RunContext, Tool
 from apimend.agents.base import ModelSpec, RunBudget, load_prompt, make_agent, run_structured
 from apimend.agents.repo_tools import (
     MAX_MANIFEST_CHARS,
+    MAX_TRANSFORM_CHARS,
     READ_TOOLS,
     manifest_data,
     repo_data,
@@ -428,7 +429,6 @@ MAX_DIFF_CHARS = 20_000
 MAX_INSTRUCTION_CHARS = 1000
 MAX_FEEDBACK_LINES = 30
 FEEDBACK_LINE_CHARS = 300
-TRANSFORM_CHARS = 4000
 
 
 class FixedSite(BaseModel):
@@ -496,7 +496,7 @@ def _lines(items: Sequence[str]) -> str:
 def _transform_lines(transforms: Sequence[Any]) -> list[str]:
     """One `- ` line per transform, each cut on its own so a long list is trimmed, not
     dropped."""
-    return [f"- {manifest_data(t.model_dump_json(), TRANSFORM_CHARS)}" for t in transforms] or [
+    return [f"- {manifest_data(t.model_dump_json(), MAX_TRANSFORM_CHARS)}" for t in transforms] or [
         "- none"
     ]
 
@@ -574,8 +574,9 @@ def build_fixer_prompt(
     lines = [
         f"Change: {plan.change_id}",
         f"Operation: {plan.operation}",
-        f"Changed part: {plan.location}" + (f" {event.pointer}" if event else ""),
+        f"Changed part: {plan.location}",
         "<manifest-data>",
+        *([f"Pointer: {manifest_data(event.pointer, MAX_MANIFEST_CHARS)}"] if event else []),
         f"Summary: {manifest_data(event.summary if event else plan.reason, MAX_MANIFEST_CHARS)}",
         "Transforms:",
         *_transform_lines(plan.transforms),
@@ -631,7 +632,7 @@ def build_revision_prompt(
             f"- {event.change_id}: {event.operation} "
             + manifest_data(event.summary, MAX_MANIFEST_CHARS),
             *(
-                f"  transform: {manifest_data(t.model_dump_json(), TRANSFORM_CHARS)}"
+                f"  transform: {manifest_data(t.model_dump_json(), MAX_TRANSFORM_CHARS)}"
                 for t in event.transforms
             ),
         ]

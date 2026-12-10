@@ -4,6 +4,7 @@ only through `tools/`)."""
 
 from __future__ import annotations
 
+import re
 import unicodedata
 from typing import Any, Protocol
 
@@ -14,6 +15,7 @@ from apimend.tools.repo_files import RepoFiles
 
 MAX_LISTED_FILES = 2000
 MAX_MANIFEST_CHARS = 1000
+MAX_TRANSFORM_CHARS = 4000
 
 
 class RepoDeps(Protocol):
@@ -65,12 +67,22 @@ def sanitize(text: str, limit: int) -> str:
     return collapsed if len(collapsed) <= limit else collapsed[: limit - 1] + "…"
 
 
+_CLOSE_TAG = re.compile(r"(?i)<\s*/\s*(?=(?:manifest|repo)-data)")
+
+
+def _escape_close_tags(text: str) -> str:
+    """Every case, spacing and width variant of a data block's close tag becomes the
+    inert `<\\/` form. The caller normalizes (NFKC) first, which folds fullwidth and
+    compatibility characters."""
+    return _CLOSE_TAG.sub(r"<\\/", text)
+
+
 def repo_data(text: str) -> str:
     """Repo text for a prompt: it must not be able to close the data block."""
-    return text.replace("</repo-data", "<\\/repo-data")
+    return _escape_close_tags(unicodedata.normalize("NFKC", text))
 
 
 def manifest_data(text: str, limit: int) -> str:
     """Registry or Planner text for a prompt: sanitized, cut to `limit`, and unable to
     close the `<manifest-data>` block (or the `<repo-data>` one)."""
-    return repo_data(sanitize(text, limit)).replace("</manifest-data", "<\\/manifest-data")
+    return _escape_close_tags(sanitize(unicodedata.normalize("NFKC", text), limit))

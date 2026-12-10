@@ -22,6 +22,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 from apimend.agents.base import ModelSpec, RunBudget, load_prompt, make_agent, run_structured
 from apimend.agents.repo_tools import (
     MAX_MANIFEST_CHARS,
+    MAX_TRANSFORM_CHARS,
     READ_TOOLS,
     manifest_data,
     repo_data,
@@ -131,9 +132,6 @@ class PlannerDecision(BaseModel):
         return sanitize(reason, STEP_CHARS)
 
 
-_TRANSFORM_CHARS = 4000
-
-
 @dataclass(frozen=True)
 class PlannerDeps:
     files: RepoFiles
@@ -158,7 +156,7 @@ def build_planner_prompt(
     learned: Sequence[LearnedRule] = (),
 ) -> str:
     transforms = [
-        f"- {manifest_data(t.model_dump_json(), _TRANSFORM_CHARS)}" for t in event.transforms
+        f"- {manifest_data(t.model_dump_json(), MAX_TRANSFORM_CHARS)}" for t in event.transforms
     ] or ["- none"]
     convention_lines = [
         f"HTTP client: {conventions.http_client or 'not set'}",
@@ -178,8 +176,9 @@ def build_planner_prompt(
         [
             f"Change: {event.change_id} ({event.fixability})",
             f"Operation: {event.operation}",
-            f"Changed part: {event.location} {event.pointer}",
+            f"Changed part: {event.location}",
             "<manifest-data>",
+            f"Pointer: {manifest_data(event.pointer, MAX_MANIFEST_CHARS)}",
             f"Summary: {manifest_data(event.summary, MAX_MANIFEST_CHARS)}",
             "Transforms:",
             *transforms,

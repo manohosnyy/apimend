@@ -21,9 +21,12 @@ The diff is compared per line, so it misses a name changed on the middle line of
 multi-line call, through an alias (`E = os.environ`), or via `settings.X` / `config(...)`.
 `find_python_violations` closes those gaps for Python files by comparing the secret
 references of the whole file before and after, read from its AST. A removed assignment to
-a credential-like name, or to a name bound to a string literal elsewhere in the file, is a
-change too: the code may fall back to an older value. So is an `auth` helper taken from a
-module it did not come from before (`from b import auth`, `y.auth.X`); dropping one passes.
+a credential-like name or attribute (`token`, `self.token`: attributes are keyed by their
+whole target), or to one bound to a string literal elsewhere in the file, is a change too
+when the new file still binds or reads it: the code may fall back to an older value. So
+is an `auth` helper taken from a module other than the one it came from before
+(`from b import auth`, `y.auth.X`); dropping one, or adding one to a file that had none,
+passes.
 
 Violation details name files, line numbers, rules and env-var *names*; never a value.
 """
@@ -584,35 +587,66 @@ def _assignments(tree: ast.Module) -> list[tuple[str, ast.expr]]:
     return pairs
 
 
-def _assignment_counts(tree: ast.Module) -> Counter[str]:
-    """How often each name (or attribute) is the target of an assignment."""
-    counts: Counter[str] = Counter()
+def _target_keys(target: ast.expr) -> list[str]:
+    """The keys an assignment target binds: a plain name by its name, an attribute by its
+    whole target (`self.token`, never the bare `token`), tuple and starred targets by each
+    element. Subscripts bind no key."""
+    if isinstance(target, ast.Name):
+        return [target.id]
+    if isinstance(target, ast.Attribute):
+        return [ast.unparse(target)]
+    if isinstance(target, ast.Tuple | ast.List):
+        return [key for element in target.elts for key in _target_keys(element)]
+    if isinstance(target, ast.Starred):
+        return _target_keys(target.value)
+    return []
+
+
+def _assigned_keys(tree: ast.Module) -> list[tuple[str, ast.expr | None]]:
+    """Every key assigned in the module, with the value when it is assigned whole (not
+    through `+=` or a tuple)."""
+    pairs: list[tuple[str, ast.expr | None]] = []
     for node in ast.walk(tree):
         if isinstance(node, ast.Assign):
-            targets = node.targets
-        elif isinstance(node, ast.AugAssign) or (
-            isinstance(node, ast.AnnAssign) and node.value is not None
-        ):
-            targets = [node.target]
-        else:
-            continue
-        counts.update(name for t in targets if (name := _last_name(t)) is not None)
-    return counts
+            for target in node.targets:
+                keys = _target_keys(target)
+                whole = node.value if isinstance(target, ast.Name | ast.Attribute) else None
+                pairs += [(key, whole) for key in keys]
+        elif isinstance(node, ast.AnnAssign) and node.value is not None:
+            pairs += [(key, node.value) for key in _target_keys(node.target)]
+        elif isinstance(node, ast.AugAssign):
+            pairs += [(key, None) for key in _target_keys(node.target)]
+    return pairs
 
 
-def _literal_bound_names(tree: ast.Module) -> set[str]:
-    return {name for name, value in _assignments(tree) if _string(value) is not None}
+def _live_keys(tree: ast.Module) -> set[str]:
+    """Names bound or read anywhere in the module, and attributes assigned or read."""
+    live = {name for name, count in _bound_names(tree).items() if count}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Name):
+            live.add(node.id)
+        elif isinstance(node, ast.Attribute):
+            live.add(ast.unparse(node))
+    return live
 
 
 def _removed_assignments(old: ast.Module, new: ast.Module) -> list[str]:
-    """Watched names with fewer assignments after the change than before: credential-like
-    names in any case, and names bound to a string literal in the new file."""
-    before, after = _assignment_counts(old), _assignment_counts(new)
-    literal = _literal_bound_names(new)
+    """Watched keys with fewer assignments after the change than before, that the new
+    file still binds or reads: its value now comes from what is left, maybe an older
+    one. Watched are credential-like names (or attributes) and keys bound to a string
+    literal in the new file. A key the change stops using at all is a rename or a
+    dropped feature, not a fallback."""
+    before = Counter(key for key, _ in _assigned_keys(old))
+    after_pairs = _assigned_keys(new)
+    after = Counter(key for key, _ in after_pairs)
+    literal = {key for key, value in after_pairs if _string(value) is not None}
+    live = _live_keys(new)
     return sorted(
-        name
-        for name, count in before.items()
-        if after[name] < count and (_credential_like(name) or name in literal)
+        key
+        for key, count in before.items()
+        if after[key] < count
+        and key in live
+        and (_credential_like(key.rsplit(".", 1)[-1]) or key in literal)
     )
 
 
@@ -629,7 +663,8 @@ class _SecretReferences:
     `import requests.auth`, `from requests.auth import X` or `requests.auth.X`. A chain's
     root must be bound by an import and is resolved to the module path it names
     (`import requests as rq; rq.auth.X` -> `requests`), so a local alias neither hides nor
-    invents a source. A new source is a change; a dropped one is not."""
+    invents a source. A new source is a change when the file already had one (a swap);
+    a dropped one, or the first one, is not."""
 
     def __init__(self, tree: ast.Module) -> None:
         self._found: list[tuple[int, int, str, str]] = []
@@ -787,9 +822,18 @@ class _SecretReferences:
             isinstance(parent, ast.Call) and parent.func is node
         )
 
+    def _auth_namespace(self, name: str) -> bool:
+        """`auth` / `Auth` itself, or a name an import binds to a path ending in it
+        (`import requests.auth as ra`)."""
+        paths = self._import_paths.get(name, set())
+        return name.lower() == "auth" or any(p.rsplit(".", 1)[-1].lower() == "auth" for p in paths)
+
     def _imported_attribute(self, node: ast.Attribute) -> None:
-        """`creds.stripe_key`: a credential-like attribute of an imported module. Settings-like
-        stores and the environment object are handled by their own rules."""
+        """`creds.stripe_key`: a credential-like attribute of an imported module, named by
+        the module path the import binds (`import creds.test as c; c.key` ->
+        `creds.test.key`), so rebinding an alias is a change and renaming one is not.
+        Settings-like stores, the environment object and the members of an auth helper
+        namespace (`Auth.Token`) are not secret reads here."""
         base = node.value
         if (
             isinstance(node.ctx, ast.Load)
@@ -797,10 +841,12 @@ class _SecretReferences:
             and base.id in self._imported
             and not self._is_store(base)
             and not self._is_env_object(base)
+            and not self._auth_namespace(base.id)
             and _credential_like(node.attr)
             and not (node.attr.lower() == "auth" and self._namespace_use(node))
         ):
-            self._add(node, f"attribute {base.id}.{node.attr}")
+            module = "|".join(sorted(self._import_paths.get(base.id, {base.id})))
+            self._add(node, f"attribute {module}.{node.attr}")
 
     def _auth_attribute_source(self, node: ast.Attribute) -> None:
         """`requests.auth.X`: the dotted base before `.auth`, with its root resolved to the
@@ -855,14 +901,15 @@ class _SecretReferences:
                 self._auth_import_sources(node)
             elif isinstance(node, ast.ImportFrom):
                 self._auth_import_sources(node)
-                module = "." * node.level + (node.module or "")
+                # `from . import key` reads `.key`, `from creds import key` `creds.key`.
+                module = "." * node.level + (f"{node.module}." if node.module else "")
                 for alias in node.names:
                     if _credential_like(alias.name) and not (
                         alias.name.lower() == "auth"
                         and not value_uses.get(alias.asname or alias.name)
                     ):
                         # `from creds import stripe_key`: a credential name taken by import.
-                        self._add(node, f"import {module}.{alias.name}")
+                        self._add(node, f"import {module}{alias.name}")
             if (
                 isinstance(node, ast.Name)
                 and isinstance(node.ctx, ast.Load)
@@ -948,9 +995,10 @@ def find_python_violations(
             "the file reads secrets by computed names and its code changed; "
             "a human must check which secret is read"
         )
-    if old and new and new.auth_sources - old.auth_sources:
-        # Dropping an auth helper is a legitimate scheme migration; taking it from a
-        # module or object it did not come from before is not.
+    if old and new and old.auth_sources and new.auth_sources - old.auth_sources:
+        # Dropping an auth helper, or adding one to a file that had none, is a scheme
+        # migration (`Github(auth=Auth.Token(t))`); swapping the module an auth helper
+        # comes from for another is not.
         return violation(
             "new auth helper source: " + ", ".join(sorted(new.auth_sources - old.auth_sources))
         )

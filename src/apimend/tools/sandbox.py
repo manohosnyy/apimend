@@ -53,7 +53,10 @@ _OBJECT_ID_RE = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")  # SHA-1 or SHA-256
 TRUSTED_GIT_DIRS: Final = ("/usr/bin", "/bin", "/usr/local/bin")
 # No repo hook and no repo-configured fsmonitor command runs for any git invocation.
 # Git's own background maintenance must not detach: the reap after a command would kill it.
+# Replace refs are ignored: they would make git read a different object than the one an
+# id names, while push sends the real one. A top-level option, so it comes first.
 GIT_ISOLATION: Final = (
+    "--no-replace-objects",
     "-c",
     "core.hooksPath=/dev/null",
     "-c",

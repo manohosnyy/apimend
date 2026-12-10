@@ -650,6 +650,51 @@ def test_commit_ignores_repo_config_planted_after_verification(git_repo: Path) -
     assert not (git_repo / "hook-ran").exists()
 
 
+async def _replace_base_tree(wt: sandbox.Worktree) -> None:
+    """What a test could do after verification: a replace ref that swaps the base
+    commit's tree for one with an extra `evil.py`."""
+    base_tree = (await run_git(["rev-parse", "HEAD^{tree}"], cwd=wt.root)).strip()
+    evil = wt.root.parent / "evil.py"
+    evil.write_text("evil = 1\n", encoding="utf-8")
+    blob = (await run_git(["hash-object", "-w", str(evil)], cwd=wt.root)).strip()
+    index = {"GIT_INDEX_FILE": str(wt.root.parent / "evil-index")}
+    await run_git(["read-tree", base_tree], cwd=wt.root, env=index)
+    await run_git(
+        ["update-index", "--add", "--cacheinfo", f"100644,{blob},evil.py"], cwd=wt.root, env=index
+    )
+    evil_tree = (await run_git(["write-tree"], cwd=wt.root, env=index)).strip()
+    await run_git(["replace", "-f", base_tree, evil_tree], cwd=wt.root)
+
+
+@pytest.mark.parametrize("detached", [False, True])
+def test_commit_ignores_a_replace_ref_planted_after_verification(
+    git_repo: Path, detached: bool
+) -> None:
+    async def scenario() -> list[str]:
+        async with worktree(git_repo / "sub") as wt:
+            (wt.repo_dir / "a.py").write_text("x = 2\n", encoding="utf-8")
+            verified = await diff(wt.repo_dir)
+            await _replace_base_tree(wt)  # the repo's tests run here
+            if detached:
+                sha = await commit_detached(wt, files=["a.py"], expected_diff=verified, message="m")
+            else:
+                sha = await commit_branch(
+                    wt, branch="apimend/x", files=["a.py"], expected_diff=verified, message="m"
+                )
+            tree = await run_git(
+                ["--no-replace-objects", "ls-tree", "-r", "--name-only", sha], cwd=wt.root
+            )
+            return tree.split()
+
+    assert asyncio.run(scenario()) == ["sub/a.py"]
+
+
+def test_git_isolation_puts_no_replace_objects_before_the_subcommand(git_repo: Path) -> None:
+    result = asyncio.run(run_command(["git", "rev-parse", "HEAD"], cwd=git_repo))
+    assert result.argv[1:3] == ("--no-replace-objects", "-c")
+    assert result.argv[-2:] == ("rev-parse", "HEAD")
+
+
 def test_commit_detached_moves_head_to_the_verified_commit(git_repo: Path) -> None:
     async def scenario() -> tuple[str, str, int]:
         async with worktree(git_repo / "sub") as wt:

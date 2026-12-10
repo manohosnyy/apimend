@@ -196,7 +196,8 @@ _KILL_WAIT: Final = 2.0  # how long to wait for a SIGKILLed child to be collecte
 _TAIL_GRACE: Final = 1.0
 _subreaper: bool | None = None
 # Pids of `run_command` children still running. asyncio owns their wait status, so
-# `_reap_orphans` must never touch them. A pid leaves the set only after `proc.wait()`.
+# `_reap_orphans` must never touch them. A pid leaves the set once the child watcher
+# has set `returncode` (so asyncio no longer needs its wait status).
 _live_pids: set[int] = set()
 _spawning = 0  # spawns in flight: a forked child is not yet in `_live_pids`
 
@@ -334,6 +335,7 @@ async def run_command(
         # Nothing here waits without a bound: a descendant that escaped the group and
         # holds the pipes open must not hold us.
         _kill_group(proc)
+        # A child still unkillable after `_KILL_WAIT` stays in `_live_pids` (rare: D state).
         try:
             end = loop.time() + _KILL_WAIT
             while proc.returncode is None and loop.time() < end:
@@ -350,10 +352,20 @@ async def run_command(
 
     try:
         # The child watcher sets `returncode` whether or not the pipes are still open.
-        while proc.returncode is None and loop.time() < deadline:
-            await asyncio.sleep(_POLL)
+        # Waiting on the pipes returns the moment both hit EOF (the common case); the poll
+        # bound keeps a pipe-holding escapee from hiding an exited child.
+        while proc.returncode is None:
+            remaining = deadline - loop.time()
+            if remaining <= 0:
+                break
+            done, _ = await asyncio.wait(tails, timeout=min(_POLL, remaining))
+            if len(done) == len(tails):
+                with suppress(TimeoutError):
+                    await asyncio.wait_for(proc.wait(), max(deadline - loop.time(), 0))
+                break
         if proc.returncode is not None:
             # The direct child exited; descendants it left behind must not outlive the run.
+            # Same-group background writers are cut off on purpose: nothing outlives the run.
             _kill_group(proc)
             _live_pids.discard(proc.pid)
             if reaping:

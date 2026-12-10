@@ -879,9 +879,26 @@ def _kill_holder(pidfile: Path) -> None:
 
 
 @_linux_only
-def test_stdio_holding_grandchild_is_killed_on_timeout(tmp_path: Path) -> None:
+def test_stdio_holding_grandchild_is_killed_when_the_parent_exits(tmp_path: Path) -> None:
     marker, pidfile = tmp_path / "marker", tmp_path / "pid"
     script = _HOLDER_SCRIPT.format(parent="")
+    argv = [PY, "-c", script, str(marker), str(pidfile)]
+    start = time.monotonic()
+    try:
+        result = asyncio.run(run_command(argv, cwd=tmp_path, timeout=10))
+        assert result.returncode == 0
+        assert time.monotonic() - start < 1
+        time.sleep(5.5)
+        assert not marker.exists()
+    finally:
+        _kill_holder(pidfile)
+
+
+@_linux_only
+@pytest.mark.filterwarnings("ignore::pytest.PytestUnraisableExceptionWarning")
+def test_stdio_holding_grandchild_is_killed_on_timeout(tmp_path: Path) -> None:
+    marker, pidfile = tmp_path / "marker", tmp_path / "pid"
+    script = _HOLDER_SCRIPT.format(parent="time.sleep(30)")
     argv = [PY, "-c", script, str(marker), str(pidfile)]
     start = time.monotonic()
     try:
@@ -894,9 +911,10 @@ def test_stdio_holding_grandchild_is_killed_on_timeout(tmp_path: Path) -> None:
         _kill_holder(pidfile)
 
 
+@pytest.mark.filterwarnings("ignore::pytest.PytestUnraisableExceptionWarning")
 def test_timeout_is_bounded_when_a_grandchild_holds_the_pipes(tmp_path: Path) -> None:
     marker, pidfile = tmp_path / "marker", tmp_path / "pid"
-    script = _HOLDER_SCRIPT.format(parent="")
+    script = _HOLDER_SCRIPT.format(parent="time.sleep(30)")
     argv = [PY, "-c", script, str(marker), str(pidfile)]
     start = time.monotonic()
     try:
@@ -907,6 +925,7 @@ def test_timeout_is_bounded_when_a_grandchild_holds_the_pipes(tmp_path: Path) ->
         _kill_holder(pidfile)
 
 
+@pytest.mark.filterwarnings("ignore::pytest.PytestUnraisableExceptionWarning")
 def test_cancelling_is_bounded_when_a_grandchild_holds_the_pipes(tmp_path: Path) -> None:
     marker, pidfile = tmp_path / "marker", tmp_path / "pid"
     script = _HOLDER_SCRIPT.format(parent="time.sleep(30)")

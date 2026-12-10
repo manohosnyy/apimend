@@ -337,6 +337,7 @@ Config (see design doc §8): `adoption: off | digest | pr`.
   - `fixability` doesn't exceed the kind's `max_fixability` (§10);
   - `adoption` appears only on `category: feature`; `adoption.replaces` must reference an existing change id; a kind whose `max_fixability` is null (adoption only) appears only with `category: feature` and `adoption`;
   - `provenance: generated` changes carry at least one `evidence` URL;
+  - free text (`summary`, `guidance`, `replacement_note`, `convert`, `adoption.suggest_when` / `benefit`) is at most 500 characters and has no control or format characters (newlines allowed; bidi overrides and zero-width characters are not), URLs (links go in `evidence`), code fences, @-mentions (even inside backticks) or text addressed to an AI model ("ignore previous instructions", "you are an AI"): it reaches the Fixer's prompt and PR bodies (S10). The Watcher's drafts follow the same rules: oasdiff text is cut to 500 characters, and text the lint rejects is replaced, with a note;
   - the file is `<provider id>/<release id>.yaml`.
 - Implemented in `registry/validation.py` and `registry/ci.py`; run with `apimend registry check`.
 - Change `id` format: `<provider>/<release>/<slug>`; stable forever (used for dedup and repo memory).

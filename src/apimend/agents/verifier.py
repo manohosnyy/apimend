@@ -18,7 +18,14 @@ from typing import Any, Protocol, cast
 from pydantic import BaseModel, ConfigDict, Field
 
 from apimend.agents.base import ModelSpec, RunBudget, load_prompt, make_agent, run_structured
-from apimend.agents.repo_tools import READ_TOOLS, repo_data, sanitize
+from apimend.agents.repo_tools import (
+    MAX_MANIFEST_CHARS,
+    MAX_TRANSFORM_CHARS,
+    READ_TOOLS,
+    manifest_data,
+    repo_data,
+    sanitize,
+)
 from apimend.errors import AgentError, ToolError
 from apimend.log import get_logger
 from apimend.models import (
@@ -582,11 +589,17 @@ def build_critic_prompt(
         lines += [
             f"Change: {event.change_id}",
             f"Operation: {event.operation}",
-            f"Changed part: {event.location} {event.pointer}",
-            f"Summary: {event.summary}",
+            f"Changed part: {event.location}",
+            "<manifest-data>",
+            f"Pointer: {manifest_data(event.pointer, MAX_MANIFEST_CHARS)}",
+            f"Summary: {manifest_data(event.summary, MAX_MANIFEST_CHARS)}",
             "Transforms:",
-            *(f"- {t.model_dump_json()}" for t in event.transforms),
-            f"Manifest guidance: {event.guidance or 'none'}",
+            *(
+                f"- {manifest_data(t.model_dump_json(), MAX_TRANSFORM_CHARS)}"
+                for t in event.transforms
+            ),
+            "Manifest guidance: " + manifest_data(event.guidance or "none", MAX_MANIFEST_CHARS),
+            "</manifest-data>",
             "New API contract for this operation (JSON):",
             excerpts.get(event.change_id) or "not available",
             "",

@@ -25,7 +25,14 @@ from pydantic import BaseModel, ConfigDict, Field
 from pydantic_ai import ModelRetry, RunContext, Tool
 
 from apimend.agents.base import ModelSpec, RunBudget, load_prompt, make_agent, run_structured
-from apimend.agents.repo_tools import READ_TOOLS, repo_data, sanitize
+from apimend.agents.repo_tools import (
+    MAX_MANIFEST_CHARS,
+    MAX_TRANSFORM_CHARS,
+    READ_TOOLS,
+    manifest_data,
+    repo_data,
+    sanitize,
+)
 from apimend.config import Conventions
 from apimend.errors import AgentError, ToolError
 from apimend.log import get_logger
@@ -486,6 +493,21 @@ def _lines(items: Sequence[str]) -> str:
     return "\n".join(shown) or "- none"
 
 
+def _transform_lines(transforms: Sequence[Any]) -> list[str]:
+    """One `- ` line per transform, each cut on its own so a long list is trimmed, not
+    dropped."""
+    return [f"- {manifest_data(t.model_dump_json(), MAX_TRANSFORM_CHARS)}" for t in transforms] or [
+        "- none"
+    ]
+
+
+def _step_lines(steps: Sequence[str]) -> list[str]:
+    shown = [f"- {manifest_data(s, MAX_INSTRUCTION_CHARS)}" for s in steps[:MAX_FEEDBACK_LINES]]
+    if len(steps) > MAX_FEEDBACK_LINES:
+        shown.append(f"- ... {len(steps) - MAX_FEEDBACK_LINES} more")
+    return shown or ["- none"]
+
+
 def _rules_block(conventions: Conventions, learned: Sequence[LearnedRule]) -> list[str]:
     """Opens `<repo-data>` with the team rules and, when there are any, learned rules."""
     convention_lines = [
@@ -549,17 +571,20 @@ def build_fixer_prompt(
     diff: str | None,
     learned: Sequence[LearnedRule] = (),
 ) -> str:
-    transforms = "\n".join(f"- {t.model_dump_json()}" for t in plan.transforms) or "- none"
     lines = [
         f"Change: {plan.change_id}",
         f"Operation: {plan.operation}",
-        f"Changed part: {plan.location}" + (f" {event.pointer}" if event else ""),
-        f"Summary: {event.summary if event else plan.reason}",
+        f"Changed part: {plan.location}",
+        "<manifest-data>",
+        *([f"Pointer: {manifest_data(event.pointer, MAX_MANIFEST_CHARS)}"] if event else []),
+        f"Summary: {manifest_data(event.summary if event else plan.reason, MAX_MANIFEST_CHARS)}",
         "Transforms:",
-        transforms,
-        f"Manifest guidance: {(event.guidance if event else None) or 'none'}",
+        *_transform_lines(plan.transforms),
+        "Manifest guidance: "
+        + manifest_data((event.guidance if event else None) or "none", MAX_MANIFEST_CHARS),
         "Planner steps:",
-        _lines(plan.instructions),
+        *_step_lines(plan.instructions),
+        "</manifest-data>",
         "",
         "Sites to fix (file:line client), lines as they were before any edit:",
         "\n".join(f"- {s.file}:{s.line} ({s.client})" for s in sites),
@@ -601,12 +626,17 @@ def build_revision_prompt(
             "re-run the fix for these changes"
         )
         lines.append(f"{n}.{where} {text}")
-    lines += ["", "The changes this pull request makes:"]
+    lines += ["", "The changes this pull request makes:", "<manifest-data>"]
     for event in events:
         lines += [
-            f"- {event.change_id}: {event.operation} {event.summary}",
-            *(f"  transform: {t.model_dump_json()}" for t in event.transforms),
+            f"- {event.change_id}: {event.operation} "
+            + manifest_data(event.summary, MAX_MANIFEST_CHARS),
+            *(
+                f"  transform: {manifest_data(t.model_dump_json(), MAX_TRANSFORM_CHARS)}"
+                for t in event.transforms
+            ),
         ]
+    lines.append("</manifest-data>")
     if feedback is not None:
         lines += _feedback_block(feedback)
     lines += _rules_block(conventions, learned)

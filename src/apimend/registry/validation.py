@@ -6,7 +6,9 @@ so `apimend registry check` can report a whole manifest at once.
 
 from __future__ import annotations
 
-from collections.abc import Collection, Mapping
+import re
+import unicodedata
+from collections.abc import Collection, Iterator, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -21,6 +23,7 @@ from apimend.registry.schema import (
     ChangeEnumTransform,
     ChangeTypeTransform,
     Manifest,
+    ManualTransform,
     MoveFieldTransform,
     OperationTarget,
     PayloadShapeChangeTransform,
@@ -37,6 +40,27 @@ from apimend.tools.openapi_spec import (
     request_fields,
     webhook_payload_fields,
 )
+
+MAX_FREE_TEXT_CHARS = 500
+
+# Manifest free text reaches the Fixer's prompt and PR bodies, so it must stay plain prose.
+_TEXT_RULES: tuple[tuple[re.Pattern[str], str], ...] = (
+    (re.compile(r"(?i)\b(?:https?|ftp)://|\bwww\."), "contains a URL (put links in evidence)"),
+    (re.compile(r"```|~~~"), "contains a code fence"),
+    (re.compile(r"(?<![\w.])@[A-Za-z0-9][\w-]*"), "contains an @-mention"),
+    (
+        re.compile(
+            r"(?i)\b(?:ignore|disregard|forget)\s+(?:\S+\s+){0,4}(?:instructions|prompts?)\b"
+            r"|\b(?:ignore|disregard|forget)\s+(?:(?:all|any|the|your|of)\s+){0,3}"
+            r"(?:(?:previous|prior|above|earlier)\s+)?rules\b"
+            r"|\byou are (?:an? )?(?:ai|assistant|language model|llm)\b"
+            r"|\bas an ai\b"
+        ),
+        "is addressed to an AI model",
+    ),
+)
+# Control and format characters (terminal escapes, bidi overrides, zero-width ones).
+_CONTROL_CATEGORIES = frozenset({"Cc", "Cf"})
 
 FIXABILITY_RANK: Mapping[Fixability, int] = {"report_only": 0, "assisted": 1, "auto": 2}
 
@@ -258,6 +282,45 @@ def _operations(document: Mapping[str, Any]) -> frozenset[OperationRef]:
     return SpecIndex.from_document(document).operations
 
 
+def _free_text(change: Change) -> Iterator[tuple[str, str | None]]:
+    yield "summary", change.summary
+    yield "migration.guidance", change.migration.guidance
+    for transform in change.migration.transforms:
+        if isinstance(transform, ManualTransform):
+            yield "manual.guidance", transform.manual.guidance
+        elif isinstance(transform, RemoveFieldTransform):
+            yield "remove_field.replacement_note", transform.remove_field.replacement_note
+        elif isinstance(transform, ChangeTypeTransform):
+            yield "change_type.convert", transform.change_type.convert
+    if change.adoption is not None:
+        yield "adoption.suggest_when", change.adoption.suggest_when
+        yield "adoption.benefit", change.adoption.benefit
+
+
+def free_text_problem(text: str) -> str | None:
+    """Why `text` can't be manifest free text (`"contains a URL ..."`), or None: at most
+    `MAX_FREE_TEXT_CHARS` characters, no control or format characters but newlines, no
+    URLs, code fences or @-mentions, and nothing addressed to an AI."""
+    if len(text) > MAX_FREE_TEXT_CHARS:
+        return f"is over {MAX_FREE_TEXT_CHARS} characters"
+    if any(ch != "\n" and unicodedata.category(ch) in _CONTROL_CATEGORIES for ch in text):
+        return "contains a control character"
+    for pattern, reason in _TEXT_RULES:
+        if pattern.search(text):
+            return reason
+    return None
+
+
+def _text_problems(change: Change) -> list[str]:
+    """Free text must be short plain prose: it reaches the Fixer's prompt and PR bodies."""
+    problems: list[str] = []
+    for field, text in _free_text(change):
+        reason = free_text_problem(text) if text is not None else None
+        if reason is not None:
+            problems.append(f"{change.id}: {field} {reason}")
+    return problems
+
+
 def change_problems(
     change: Change,
     manifest: Manifest,
@@ -269,6 +332,7 @@ def change_problems(
     """Every problem with one change of `manifest`, each `"<change id>: <problem>"`.
     Spec checks are skipped when `specs` is None."""
     problems = _kind_problems(change, kinds)
+    problems += _text_problems(change)
     target = change.target
     if isinstance(target, OperationTarget) and target.operation == "*":
         kind = kinds.registry_kind(change.kind)

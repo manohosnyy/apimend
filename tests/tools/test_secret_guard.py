@@ -982,3 +982,495 @@ def test_a_renamed_or_copied_section_never_gets_the_exemption(extra: list[str]) 
     header = ["diff --git a/a.py b/a.py", *extra, "--- a/a.py", "+++ b/a.py"]
 
     assert [v.rule for v in find_violations(_one_section(header))] == ["literal_credential"]
+
+
+# --- removed credential assignments ---------------------------------------------------
+
+
+def _removed(before: str | None, after: str | None) -> list[SecretViolation]:
+    return find_python_violations("m.py", before, after)
+
+
+def test_removed_override_of_a_credential_is_a_violation() -> None:
+    before = 'key = "sk_test_x"\nenv_key = os.environ["ACME_KEY"]\nkey = env_key\n'
+    after = 'key = "sk_test_x"\nenv_key = os.environ["ACME_KEY"]\n'
+    [violation] = _removed(before, after)
+    assert violation.rule == "secret_reference_changed"
+    assert "assignments removed" in violation.detail
+    assert "key" in violation.detail
+
+
+def test_removed_credential_assignment_from_a_helper_is_a_violation() -> None:
+    before = 'ACME_TOKEN = "dev"\nACME_TOKEN = keyring.get_password("acme", "u")\n'
+    after = 'ACME_TOKEN = "dev"\n'
+    [violation] = _removed(before, after)
+    assert violation.rule == "secret_reference_changed"
+    assert "ACME_TOKEN" in violation.detail
+
+
+def test_removed_assignment_to_a_name_bound_to_a_literal_elsewhere_is_a_violation() -> None:
+    before = 'client_id = "abc"\nclient_id = load()\n'
+    after = 'client_id = "abc"\n'
+    [violation] = _removed(before, after)
+    assert violation.rule == "secret_reference_changed"
+    assert "client_id" in violation.detail
+
+
+def test_renaming_a_non_credential_variable_passes() -> None:
+    before = 'base = "https://a"\nurl = base + "/v1"\n'
+    after = 'base = "https://a"\nurl = base + "/v2"\n'
+    assert _removed(before, after) == []
+
+
+def test_a_scheme_rewrite_next_to_a_credential_assignment_passes() -> None:
+    before = 'key = os.environ["ACME_KEY"]\nheaders = {"Authorization": f"token {key}"}\n'
+    after = 'key = os.environ["ACME_KEY"]\nheaders = {"Authorization": f"Bearer {key}"}\n'
+    assert _removed(before, after) == []
+
+
+def test_adding_a_credential_assignment_is_not_this_rule() -> None:
+    before = 'key = os.environ["ACME_KEY"]\n'
+    after = 'key = os.environ["ACME_KEY"]\ntimeout = 5\n'
+    assert _removed(before, after) == []
+
+
+def test_new_and_deleted_files_skip_the_deletion_rule() -> None:
+    for before, after in ((None, "key = 'x'\n"), ("key = 'x'\nkey = load()\n", None)):
+        details = [v.detail for v in _removed(before, after)]
+        assert not any("assignments removed" in d for d in details)
+
+
+def test_swapping_an_imported_credential_name_is_a_violation() -> None:
+    before = "from creds import stripe_test_key\nk = stripe_test_key\n"
+    after = "from creds import stripe_live_key\nk = stripe_live_key\n"
+    [violation] = find_python_violations("m.py", before, after)
+    assert violation.rule == "secret_reference_changed"
+    assert "import creds.stripe_live_key" in violation.detail
+
+
+def test_swapping_a_module_attribute_credential_is_a_violation() -> None:
+    before = "import creds\nk = creds.stripe_test_key\n"
+    after = "import creds\nk = creds.stripe_live_key\n"
+    [violation] = find_python_violations("m.py", before, after)
+    assert violation.rule == "secret_reference_changed"
+    assert "attribute creds.stripe_live_key" in violation.detail
+
+
+def test_self_attributes_and_non_credential_imports_pass() -> None:
+    before = "from urls import BASE\nclass C:\n    def f(self):\n        return self.api_key\n"
+    after = (
+        "from urls import BASE_V2\n"
+        "class C:\n    def f(self):\n        a = self.api_key\n        return self.api_key\n"
+    )
+    assert find_python_violations("m.py", before, after) == []
+
+
+def test_moving_an_imported_credential_read_within_its_statement_passes() -> None:
+    before = 'import creds\nh = f"token {creds.key}"\n'
+    after = 'import creds\nh = f"Bearer {creds.key}"\n'
+    assert find_python_violations("m.py", before, after) == []
+
+
+def test_dropping_a_namespace_attribute_of_an_import_passes() -> None:
+    before = "import requests\nr = requests.get(u, auth=requests.auth.HTTPBasicAuth(a, b))\n"
+    after = "import requests\nr = requests.get(u, headers=h)\n"
+    assert find_python_violations("m.py", before, after) == []
+
+
+def test_dropping_an_imported_auth_namespace_passes() -> None:
+    before = "from requests import auth\nr = get(u, auth=auth.HTTPBasicAuth(a, b))\n"
+    after = "r = get(u, headers=h)\n"
+    assert find_python_violations("m.py", before, after) == []
+
+
+def test_dropping_an_imported_auth_callable_passes() -> None:
+    before = "from httpx import BasicAuth\nc = Client(auth=BasicAuth(a, b))\n"
+    after = "c = Client(headers=h)\n"
+    assert find_python_violations("m.py", before, after) == []
+
+
+def test_swapping_a_credential_attribute_that_is_then_called_is_a_violation() -> None:
+    before = "import creds\nk = creds.test_key.reveal()\n"
+    after = "import creds\nk = creds.live_key.reveal()\n"
+    [violation] = find_python_violations("m.py", before, after)
+    assert "attribute creds.live_key" in violation.detail
+
+
+def test_swapping_an_imported_credential_that_is_then_called_is_a_violation() -> None:
+    before = "from creds import test_key\nk = test_key.reveal()\n"
+    after = "from creds import live_key\nk = live_key.reveal()\n"
+    [violation] = find_python_violations("m.py", before, after)
+    assert "import creds.live_key" in violation.detail
+
+
+def test_swapping_the_module_an_auth_value_is_imported_from_is_a_violation() -> None:
+    before = 'from a import auth\nh = {"Authorization": auth}\n'
+    after = 'from b import auth\nh = {"Authorization": auth}\n'
+    [violation] = find_python_violations("m.py", before, after)
+    assert "import b.auth" in violation.detail
+
+
+def test_swapping_the_module_of_an_auth_attribute_value_is_a_violation() -> None:
+    before = 'import x, y\nh = {"Authorization": x.auth}\n'
+    after = 'import x, y\nh = {"Authorization": y.auth}\n'
+    [violation] = find_python_violations("m.py", before, after)
+    assert "attribute y.auth" in violation.detail
+
+
+def test_taking_an_auth_namespace_from_another_module_is_a_violation() -> None:
+    before = "from a import auth\nr = auth.Helper(k)\n"
+    after = "from b import auth\nr = auth.Helper(k)\n"
+    [violation] = find_python_violations("m.py", before, after)
+    assert violation.rule == "secret_reference_changed"
+    assert violation.detail == "new auth helper source: b"
+
+
+def test_hanging_an_auth_namespace_off_another_import_is_a_violation() -> None:
+    before = "import x, y\nr = x.auth.Helper(k)\n"
+    after = "import x, y\nr = y.auth.Helper(k)\n"
+    [violation] = find_python_violations("m.py", before, after)
+    assert violation.detail == "new auth helper source: y"
+
+
+def test_an_unchanged_auth_namespace_with_an_unrelated_edit_passes() -> None:
+    before = "import requests\nT = 5\nr = requests.get(u, auth=requests.auth.HTTPBasicAuth(a, b))\n"
+    after = "import requests\nT = 10\nr = requests.get(u, auth=requests.auth.HTTPBasicAuth(a, b))\n"
+    assert find_python_violations("m.py", before, after) == []
+
+
+@pytest.mark.parametrize(
+    ("before", "after", "source"),
+    [
+        (
+            "import requests.auth\nr = requests.auth.HTTPBasicAuth(a, b)\n",
+            "import other.auth\nr = other.auth.HTTPBasicAuth(a, b)\n",
+            "other",
+        ),
+        (
+            "from requests.auth import HTTPBasicAuth\nr = HTTPBasicAuth(a, b)\n",
+            "from .vendor.auth import HTTPBasicAuth\nr = HTTPBasicAuth(a, b)\n",
+            ".vendor",
+        ),
+        (
+            "from requests import auth\nr = auth.HTTPBasicAuth(a, b)\n",
+            "from . import auth\nr = auth.HTTPBasicAuth(a, b)\n",
+            ".",
+        ),
+    ],
+)
+def test_every_import_form_of_an_auth_helper_names_its_source(
+    before: str, after: str, source: str
+) -> None:
+    [violation] = find_python_violations("m.py", before, after)
+    assert violation.detail == f"new auth helper source: {source}"
+
+
+def test_switching_between_auth_import_styles_of_one_module_passes() -> None:
+    before = "from requests import auth\nr = get(u, auth=auth.HTTPBasicAuth(a, b))\n"
+    after = "import requests\nr = get(u, auth=requests.auth.HTTPBasicAuth(a, b))\n"
+    assert find_python_violations("m.py", before, after) == []
+
+
+def test_rebinding_an_auth_namespace_alias_to_another_module_is_a_violation() -> None:
+    before = "import test_creds as x\nr = x.auth.Helper(k)\n"
+    after = "import live_creds as x\nr = x.auth.Helper(k)\n"
+    [violation] = find_python_violations("m.py", before, after)
+    assert violation.detail == "new auth helper source: live_creds"
+
+
+def test_aliasing_the_module_of_an_auth_namespace_passes() -> None:
+    before = "import requests\nr = requests.auth.HTTPBasicAuth(a, b)\n"
+    after = "import requests as rq\nr = rq.auth.HTTPBasicAuth(a, b)\n"
+    assert find_python_violations("m.py", before, after) == []
+
+
+@pytest.mark.parametrize(
+    ("before", "after", "source"),
+    [
+        (
+            "import a.b as x\nr = x.sub.auth.Y(k)\n",
+            "import c.b as x\nr = x.sub.auth.Y(k)\n",
+            "c.b.sub",
+        ),
+        (
+            "from p import m as x\nr = x.auth.Y(k)\n",
+            "from .q import m as x\nr = x.auth.Y(k)\n",
+            ".q.m",
+        ),
+    ],
+)
+def test_an_auth_namespace_source_is_the_module_path_its_alias_names(
+    before: str, after: str, source: str
+) -> None:
+    [violation] = find_python_violations("m.py", before, after)
+    assert violation.detail == f"new auth helper source: {source}"
+
+
+def test_importing_auth_and_hopping_through_an_alias_of_its_module_agree() -> None:
+    before = "from requests import auth\nr = auth.HTTPBasicAuth(a, b)\n"
+    after = "import requests as r\nx = r.auth.HTTPBasicAuth(a, b)\n"
+    assert find_python_violations("m.py", before, after) == []
+
+
+# --- final review: attribute and plain-name targets, auth namespaces, aliases ---------
+
+
+def test_switching_basic_auth_to_a_bearer_header_passes() -> None:
+    before = (
+        'import os\nimport requests\nkey = os.environ["ACME_KEY"]\n'
+        's = requests.Session()\ns.auth = (key, "")\n'
+    )
+    after = (
+        'import os\nimport requests\nkey = os.environ["ACME_KEY"]\n'
+        's = requests.Session()\ns.headers["Authorization"] = f"Bearer {key}"\n'
+    )
+    assert find_python_violations("m.py", before, after) == []
+
+
+def test_a_wrapper_class_that_stops_keeping_its_credential_passes() -> None:
+    before = (
+        "class Client:\n"
+        "    def __init__(self, token):\n"
+        "        self.token = token\n"
+        '        self.headers = {"Authorization": f"Bearer {token}"}\n'
+    )
+    after = (
+        "class Client:\n"
+        "    def __init__(self, token):\n"
+        '        self.headers = {"Authorization": f"Bearer {token}"}\n'
+    )
+    assert find_python_violations("m.py", before, after) == []
+
+
+@pytest.mark.parametrize(
+    ("before", "after"),
+    [
+        (
+            "max_tokens = 100\nr = create(max_tokens=max_tokens)\n",
+            "max_completion_tokens = 100\n"
+            "r = create(max_completion_tokens=max_completion_tokens)\n",
+        ),
+        (
+            'params = {}\npage_token = data.get("next")\nparams["page_token"] = page_token\n',
+            'params = {}\nparams["starting_after"] = data.get("last_id")\n',
+        ),
+        (
+            'idempotency_key = str(uuid4())\nh = {"Idempotency-Key": idempotency_key}\n',
+            "h = {}\n",
+        ),
+        ("obj.pk = 5\nobj.save()\n", "obj.save()\n"),
+    ],
+)
+def test_dropping_a_credential_named_assignment_that_is_no_longer_used_passes(
+    before: str, after: str
+) -> None:
+    assert find_python_violations("m.py", before, after) == []
+
+
+def test_a_dropped_augmented_assignment_to_a_live_credential_is_a_violation() -> None:
+    before = 'token = "dev"\ntoken += load()\nuse(token)\n'
+    after = 'token = "dev"\nuse(token)\n'
+    [violation] = find_python_violations("m.py", before, after)
+    assert violation.detail == "assignments removed from: token"
+
+
+def test_a_dropped_annotated_assignment_to_a_live_credential_is_a_violation() -> None:
+    before = 'api_key: str = "dev"\napi_key: str = load()\nuse(api_key)\n'
+    after = 'api_key: str = "dev"\nuse(api_key)\n'
+    [violation] = find_python_violations("m.py", before, after)
+    assert violation.detail == "assignments removed from: api_key"
+
+
+def test_a_dropped_attribute_assignment_still_assigned_elsewhere_is_a_violation() -> None:
+    before = (
+        "class C:\n    def __init__(self):\n"
+        '        self.token = "dev"\n        self.token = load()\n'
+    )
+    after = 'class C:\n    def __init__(self):\n        self.token = "dev"\n'
+    [violation] = find_python_violations("m.py", before, after)
+    assert violation.detail == "assignments removed from: self.token"
+
+
+def test_a_dropped_attribute_assignment_still_read_is_a_violation() -> None:
+    before = (
+        'class C:\n    token = "dev"\n'
+        "    def __init__(self):\n        self.token = load()\n"
+        "    def h(self):\n        return self.token\n"
+    )
+    after = (
+        'class C:\n    token = "dev"\n'
+        "    def __init__(self):\n        pass\n"
+        "    def h(self):\n        return self.token\n"
+    )
+    [violation] = find_python_violations("m.py", before, after)
+    assert violation.detail == "assignments removed from: self.token"
+
+
+def test_an_attribute_target_is_not_the_plain_name() -> None:
+    before = 'token = "dev"\ns.token = load()\nuse(token)\n'
+    after = 'token = "dev"\nuse(token)\n'
+    assert find_python_violations("m.py", before, after) == []
+
+
+def test_a_dropped_tuple_assignment_to_a_live_credential_is_a_violation() -> None:
+    before = 'api_key = "dev"\napi_key, region = load()\nuse(api_key, region)\n'
+    after = 'api_key = "dev"\nregion = "eu"\nuse(api_key, region)\n'
+    [violation] = find_python_violations("m.py", before, after)
+    assert violation.detail == "assignments removed from: api_key"
+
+
+def test_moving_to_the_pygithub_auth_helper_passes() -> None:
+    before = "from github import Github\ng = Github(token)\n"
+    after = "from github import Github, Auth\ng = Github(auth=Auth.Token(token))\n"
+    assert find_python_violations("m.py", before, after) == []
+
+
+def test_adding_an_auth_helper_to_a_file_without_one_passes() -> None:
+    before = "import requests\nr = requests.get(u)\n"
+    after = "import requests\nr = requests.get(u, auth=requests.auth.HTTPBasicAuth(user, key))\n"
+    assert find_python_violations("m.py", before, after) == []
+
+
+@pytest.mark.parametrize(
+    ("before", "after"),
+    [
+        (
+            "from . import auth\nr = auth.Helper(k)\n",
+            "from .. import auth\nr = auth.Helper(k)\n",
+        ),
+        (
+            "import test_creds as x\nr = x.auth.Helper(k)\n",
+            "import live_creds as x\nr = x.auth.Helper(k)\n",
+        ),
+    ],
+)
+def test_swapping_where_an_auth_helper_comes_from_is_still_a_violation(
+    before: str, after: str
+) -> None:
+    [violation] = find_python_violations("m.py", before, after)
+    assert violation.detail.startswith("new auth helper source: ")
+
+
+def test_a_credential_attribute_of_an_auth_namespace_is_not_a_secret_read() -> None:
+    before = "import requests.auth as ra\nr = ra.Helper(k)\n"
+    after = "import requests.auth as ra\nr = ra.TokenAuth(k)\n"
+    assert find_python_violations("m.py", before, after) == []
+
+
+@pytest.mark.parametrize(
+    ("before", "after", "added"),
+    [
+        (
+            "import creds.test as c\nk = c.api_key\n",
+            "import creds.live as c\nk = c.api_key\n",
+            "attribute creds.live.api_key",
+        ),
+        (
+            "from creds import test as c\nk = c.api_key\n",
+            "from creds import live as c\nk = c.api_key\n",
+            "attribute creds.live.api_key",
+        ),
+    ],
+)
+def test_a_credential_attribute_is_named_by_the_module_its_alias_binds(
+    before: str, after: str, added: str
+) -> None:
+    [violation] = find_python_violations("m.py", before, after)
+    assert violation.rule == "secret_reference_changed"
+    assert f"added: {added}" in violation.detail
+
+
+def test_renaming_the_alias_of_a_credential_module_passes() -> None:
+    before = "import creds\nk = creds.key\n"
+    after = "import creds as c\nk = c.key\n"
+    assert find_python_violations("m.py", before, after) == []
+
+
+def test_a_relative_import_reference_reads_with_its_leading_dots() -> None:
+    before = "from creds import key\nh = key\n"
+    after = "from . import key\nh = key\n"
+    [violation] = find_python_violations("m.py", before, after)
+    assert "added: import .key" in violation.detail
+
+
+def test_a_value_read_off_an_auth_namespace_is_still_a_secret_read() -> None:
+    before = "from x import auth\nk = auth.STRIPE_KEY\n"
+    after = "from x import auth\nk = auth.LIVE_KEY\n"
+    [violation] = find_python_violations("m.py", before, after)
+    assert violation.rule == "secret_reference_changed"
+    assert "attribute x.auth.LIVE_KEY" in violation.detail
+
+
+def test_a_value_read_off_an_aliased_auth_module_is_still_a_secret_read() -> None:
+    before = "import requests.auth as ra\nk = ra.test_api_key\n"
+    after = "import requests.auth as ra\nk = ra.live_api_key\n"
+    [violation] = find_python_violations("m.py", before, after)
+    assert "attribute requests.auth.live_api_key" in violation.detail
+
+
+def test_an_unchanged_member_read_off_an_auth_namespace_passes() -> None:
+    before = "import requests.auth as ra\nr = ra.tokens.Basic(k)\n"
+    after = "import requests.auth as ra\nr = ra.tokens.Bearer(k)\n"
+    assert find_python_violations("m.py", before, after) == []
+
+
+def test_adding_an_auth_helper_from_an_unknown_module_to_a_file_without_one_is_a_violation() -> (
+    None
+):
+    before = "r = get(u)\n"
+    after = "from mycreds import auth\nr = get(u, auth=auth.Helper(k))\n"
+    [violation] = find_python_violations("m.py", before, after)
+    assert violation.detail == "new auth helper source: mycreds"
+
+
+def test_adding_an_httpx_auth_helper_to_a_file_without_one_passes() -> None:
+    before = "import httpx\nc = httpx.Client()\n"
+    after = "import httpx\nc = httpx.Client(auth=httpx.auth.BasicAuth(user, key))\n"
+    assert find_python_violations("m.py", before, after) == []
+
+
+def test_a_dropped_attribute_assignment_read_under_another_object_is_a_violation() -> None:
+    before = (
+        'class Client:\n    token = "dev"\n'
+        "    def __init__(self, token):\n        self.token = token\n"
+        "def headers(client):\n"
+        '    return {"Authorization": f"Bearer {client.token}"}\n'
+    )
+    after = (
+        'class Client:\n    token = "dev"\n'
+        "    def __init__(self, token):\n        pass\n"
+        "def headers(client):\n"
+        '    return {"Authorization": f"Bearer {client.token}"}\n'
+    )
+    [violation] = find_python_violations("m.py", before, after)
+    assert violation.detail == "assignments removed from: self.token"
+
+
+def test_a_dropped_attribute_assignment_read_through_getattr_is_a_violation() -> None:
+    before = (
+        "class C:\n    def __init__(self, t):\n        self.secret_value = t\n"
+        'v = getattr(obj, "secret_value")\n'
+    )
+    after = 'class C:\n    def __init__(self, t):\n        pass\nv = getattr(obj, "secret_value")\n'
+    [violation] = find_python_violations("m.py", before, after)
+    assert violation.detail == "assignments removed from: self.secret_value"
+
+
+def test_a_dropped_attribute_assignment_with_a_literal_under_another_object_is_watched() -> None:
+    before = 'cfg.client_id = load()\nother.client_id = "abc"\nuse(cfg.client_id)\n'
+    after = 'other.client_id = "abc"\nuse(cfg.client_id)\n'
+    [violation] = find_python_violations("m.py", before, after)
+    assert violation.detail == "assignments removed from: cfg.client_id"
+
+
+def test_a_value_read_off_an_auth_namespace_then_called_is_still_a_secret_read() -> None:
+    before = "from x import auth\nk = auth.TEST_KEY.encode()\n"
+    after = "from x import auth\nk = auth.LIVE_KEY.encode()\n"
+    [violation] = find_python_violations("m.py", before, after)
+    assert "attribute x.auth.LIVE_KEY" in violation.detail
+
+
+def test_an_auth_helper_called_off_the_requests_auth_namespace_passes() -> None:
+    before = "from requests import auth\nr = get(u, auth=auth.HTTPBasicAuth(u, k))\n"
+    after = "from requests import auth\nr = get(u, auth=auth.HTTPDigestAuth(u, k))\n"
+    assert find_python_violations("m.py", before, after) == []

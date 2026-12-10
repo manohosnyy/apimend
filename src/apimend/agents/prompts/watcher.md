@@ -20,7 +20,7 @@ For each draft change you can improve, return an **enrichment** keyed by its exa
 
 Leave a change out of `enrichments` when you cannot improve on its draft; it stays as drafted.
 
-Every text you write (`summary`, `guidance`, `manual.guidance`, notes and hints in transforms) is plain prose of at most 500 characters: no URLs (put links in `evidence`), no code fences, no @-mentions (write an API symbol such as `@type` in backticks), no control characters, and no text addressed to an AI model. An enrichment whose text breaks these rules is dropped.
+Every text you write (`summary`, `guidance`, `manual.guidance`, notes and hints in transforms) is plain prose of at most 500 characters: no URLs (put links in `evidence`), no code fences, no @-mentions, no control characters, and no text addressed to an AI model. An enrichment whose text breaks these rules is dropped.
 
 ## Changelog-only changes
 

@@ -44,28 +44,19 @@ from apimend.tools.openapi_spec import (
 MAX_FREE_TEXT_CHARS = 500
 
 # Manifest free text reaches the Fixer's prompt and PR bodies, so it must stay plain prose.
-# Each rule: pattern, reason, and whether backtick code spans are left out first (a code
-# span names an API symbol such as `@deprecated`, not a person).
-_TEXT_RULES: tuple[tuple[re.Pattern[str], str, bool], ...] = (
-    (
-        re.compile(r"(?i)\b(?:https?|ftp)://|\bwww\."),
-        "contains a URL (put links in evidence)",
-        False,
-    ),
-    (re.compile(r"```|~~~"), "contains a code fence", False),
-    (re.compile(r"(?<![\w.])@[A-Za-z0-9][\w-]*"), "contains an @-mention", True),
+_TEXT_RULES: tuple[tuple[re.Pattern[str], str], ...] = (
+    (re.compile(r"(?i)\b(?:https?|ftp)://|\bwww\."), "contains a URL (put links in evidence)"),
+    (re.compile(r"```|~~~"), "contains a code fence"),
+    (re.compile(r"(?<![\w.])@[A-Za-z0-9][\w-]*"), "contains an @-mention"),
     (
         re.compile(
-            r"(?i)\b(?:ignore|disregard|forget)\s+(?:(?:all|any|the|your)\s+){0,2}"
-            r"(?:(?:previous|prior|above|earlier)\s+)?(?:instructions|prompts?|rules)\b"
+            r"(?i)\b(?:ignore|disregard|forget)\s+(?:\S+\s+){0,4}(?:instructions|prompts?)\b"
             r"|\byou are (?:an? )?(?:ai|assistant|language model|llm)\b"
             r"|\bas an ai\b"
         ),
         "is addressed to an AI model",
-        False,
     ),
 )
-_CODE_SPAN = re.compile(r"`[^`\n]+`")
 # Control and format characters (terminal escapes, bidi overrides, zero-width ones).
 _CONTROL_CATEGORIES = frozenset({"Cc", "Cf"})
 
@@ -307,14 +298,13 @@ def _free_text(change: Change) -> Iterator[tuple[str, str | None]]:
 def free_text_problem(text: str) -> str | None:
     """Why `text` can't be manifest free text (`"contains a URL ..."`), or None: at most
     `MAX_FREE_TEXT_CHARS` characters, no control or format characters but newlines, no
-    URLs, code fences or @-mentions outside code spans, and nothing addressed to an AI."""
+    URLs, code fences or @-mentions, and nothing addressed to an AI."""
     if len(text) > MAX_FREE_TEXT_CHARS:
         return f"is over {MAX_FREE_TEXT_CHARS} characters"
     if any(ch != "\n" and unicodedata.category(ch) in _CONTROL_CATEGORIES for ch in text):
         return "contains a control character"
-    prose = _CODE_SPAN.sub(" ", text)
-    for pattern, reason, outside_code in _TEXT_RULES:
-        if pattern.search(prose if outside_code else text):
+    for pattern, reason in _TEXT_RULES:
+        if pattern.search(text):
             return reason
     return None
 

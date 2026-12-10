@@ -1169,3 +1169,44 @@ def test_switching_between_auth_import_styles_of_one_module_passes() -> None:
     before = "from requests import auth\nr = get(u, auth=auth.HTTPBasicAuth(a, b))\n"
     after = "import requests\nr = get(u, auth=requests.auth.HTTPBasicAuth(a, b))\n"
     assert find_python_violations("m.py", before, after) == []
+
+
+def test_rebinding_an_auth_namespace_alias_to_another_module_is_a_violation() -> None:
+    before = "import test_creds as x\nr = x.auth.Helper(k)\n"
+    after = "import live_creds as x\nr = x.auth.Helper(k)\n"
+    [violation] = find_python_violations("m.py", before, after)
+    assert violation.detail == "new auth helper source: live_creds"
+
+
+def test_aliasing_the_module_of_an_auth_namespace_passes() -> None:
+    before = "import requests\nr = requests.auth.HTTPBasicAuth(a, b)\n"
+    after = "import requests as rq\nr = rq.auth.HTTPBasicAuth(a, b)\n"
+    assert find_python_violations("m.py", before, after) == []
+
+
+@pytest.mark.parametrize(
+    ("before", "after", "source"),
+    [
+        (
+            "import a.b as x\nr = x.sub.auth.Y(k)\n",
+            "import c.b as x\nr = x.sub.auth.Y(k)\n",
+            "c.b.sub",
+        ),
+        (
+            "from p import m as x\nr = x.auth.Y(k)\n",
+            "from .q import m as x\nr = x.auth.Y(k)\n",
+            ".q.m",
+        ),
+    ],
+)
+def test_an_auth_namespace_source_is_the_module_path_its_alias_names(
+    before: str, after: str, source: str
+) -> None:
+    [violation] = find_python_violations("m.py", before, after)
+    assert violation.detail == f"new auth helper source: {source}"
+
+
+def test_importing_auth_and_hopping_through_an_alias_of_its_module_agree() -> None:
+    before = "from requests import auth\nr = auth.HTTPBasicAuth(a, b)\n"
+    after = "import requests as r\nx = r.auth.HTTPBasicAuth(a, b)\n"
+    assert find_python_violations("m.py", before, after) == []

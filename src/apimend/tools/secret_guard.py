@@ -626,8 +626,10 @@ class _SecretReferences:
 
     `auth_sources` holds every module an `auth` comes from, in any use: the importing
     module of `from requests import auth`, and the part before `.auth` of
-    `import requests.auth`, `from requests.auth import X` or `requests.auth.X` (whose
-    base must hang off an import). A new source is a change; a dropped one is not."""
+    `import requests.auth`, `from requests.auth import X` or `requests.auth.X`. A chain's
+    root must be bound by an import and is resolved to the module path it names
+    (`import requests as rq; rq.auth.X` -> `requests`), so a local alias neither hides nor
+    invents a source. A new source is a change; a dropped one is not."""
 
     def __init__(self, tree: ast.Module) -> None:
         self._found: list[tuple[int, int, str, str]] = []
@@ -636,6 +638,8 @@ class _SecretReferences:
         self._env_getters = set(_ENV_GETTERS)
         self._stores: set[str] = set()
         self._imported: set[str] = set()
+        # Each import-bound name with the module paths it is bound to.
+        self._import_paths: dict[str, set[str]] = {}
         self._consumed: set[int] = set()
         self.auth_sources: set[str] = set()
         self._parents = _parents(tree)
@@ -657,10 +661,18 @@ class _SecretReferences:
             if isinstance(node, ast.Import):
                 self._os |= {a.asname for a in node.names if a.name == "os" and a.asname}
                 self._imported |= {(a.asname or a.name).split(".")[0] for a in node.names}
+                for a in node.names:
+                    # `import a.b as x` binds `x` to `a.b`; `import a.b` binds `a` to `a`.
+                    path = a.name if a.asname else a.name.split(".")[0]
+                    self._import_paths.setdefault(a.asname or path, set()).add(path)
             elif isinstance(node, ast.ImportFrom):
                 for alias in node.names:
                     bound = alias.asname or alias.name
                     self._imported.add(bound)
+                    # `from p import m as x` binds `x` to `p.m`, a module or an attribute.
+                    prefix = "." * node.level + (node.module or "")
+                    separator = "." if node.module else ""
+                    self._import_paths.setdefault(bound, set()).add(prefix + separator + alias.name)
                     if node.module == "os" and alias.name in _ENV_OBJECTS:
                         self._env_objects.add(bound)
                     elif node.module == "os" and alias.name in _ENV_GETTERS:
@@ -791,15 +803,15 @@ class _SecretReferences:
             self._add(node, f"attribute {base.id}.{node.attr}")
 
     def _auth_attribute_source(self, node: ast.Attribute) -> None:
-        """`requests.auth.X`: the dotted base before `.auth`, when it hangs off an import."""
+        """`requests.auth.X`: the dotted base before `.auth`, with its root resolved to the
+        module path its import binds (`rq.sub.auth` after `import requests as rq` ->
+        `requests.sub`). A root no import binds is not recorded."""
         base = _dotted(node.value)
-        if (
-            isinstance(node.ctx, ast.Load)
-            and node.attr.lower() == "auth"
-            and base is not None
-            and base.split(".")[0] in self._imported
-        ):
-            self.auth_sources.add(base)
+        if not isinstance(node.ctx, ast.Load) or node.attr.lower() != "auth" or base is None:
+            return
+        root, _, rest = base.partition(".")
+        for path in self._import_paths.get(root, set()):
+            self.auth_sources.add(f"{path}.{rest}" if rest else path)
 
     def _auth_import_sources(self, node: ast.Import | ast.ImportFrom) -> None:
         """`import requests.auth`, `from requests.auth import X` -> `requests`;

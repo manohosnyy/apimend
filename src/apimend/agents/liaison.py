@@ -350,8 +350,8 @@ def _change_section(state: RunState, event: ChangeEvent, decision: Decision) -> 
         status = outcome.status if outcome else "not changed"
         detail = _untrusted(outcome.detail) if outcome else ""
         lines.append(
-            f"| {_cell(site.file)}:{site.line}:{site.column} | {_cell(site.client)} | {status} "
-            f"| {detail} |"
+            f"| {_cell(site.file)}:{site.line}:{site.column} | {_untrusted(site.client)} "
+            f"| {status} | {detail} |"
         )
     return [*lines, ""]
 

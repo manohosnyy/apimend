@@ -719,3 +719,24 @@ def test_evidence_urls_stay_links() -> None:
     [pr] = _compose(_state({A: "draft_pr"}))
 
     assert f"- {EVIDENCE}" in pr.body
+
+
+@pytest.mark.parametrize("payload", _UNTRUSTED_PAYLOADS)
+def test_a_model_reported_client_is_inert_in_the_pr_body(payload: str) -> None:
+    state = _state({A: "draft_pr"})
+    impacts = [
+        impact.model_copy(
+            update={
+                "call_sites": [s.model_copy(update={"client": payload}) for s in impact.call_sites]
+            }
+        )
+        for impact in state.impacts
+    ]
+
+    [pr] = _compose(state.model_copy(update={"impacts": impacts}))
+
+    assert "https://evil.example" not in pr.body
+    assert "www.evil.example" not in pr.body
+    assert "@acme" not in pr.body
+    assert "<https" not in pr.body
+    assert all(pr.body[i - 1] == "\\" for i in (m.start() for m in re.finditer(r"\]\(", pr.body)))

@@ -1367,3 +1367,35 @@ def test_fixer_prompt_puts_the_manifest_pointer_in_the_data_block() -> None:
     assert "Pointer: /a <\\/manifest-data>" in inside
     assert "/a" not in before + after
     assert "\x1b" not in prompt
+
+
+def test_a_long_transform_is_cut_to_the_transform_cap() -> None:
+    from apimend.agents.repo_tools import MAX_TRANSFORM_CHARS
+
+    long = AddRequiredFieldSpec(pointer="/reason", type="string", value_hint="v" * 6000)
+    plan = _llm_plan().model_copy(update={"transforms": [long]})
+
+    prompt = build_fixer_prompt(
+        _event_with_guidance("g"), plan, [REFUND_SITE], "{}", Conventions(), None, None
+    )
+
+    _before, inside, _after = _block(prompt)
+    [line] = [x for x in inside.splitlines() if '"value_hint"' in x]
+    assert line.endswith("…")
+    assert len(line) == len("- ") + MAX_TRANSFORM_CHARS
+
+
+def test_planner_steps_past_the_cap_are_counted_not_shown() -> None:
+    from apimend.agents.fixer import MAX_FEEDBACK_LINES
+
+    steps = [f"step {i}" for i in range(MAX_FEEDBACK_LINES + 5)]
+    plan = _llm_plan().model_copy(update={"instructions": steps})
+
+    prompt = build_fixer_prompt(
+        _event_with_guidance("g"), plan, [REFUND_SITE], "{}", Conventions(), None, None
+    )
+
+    _before, inside, _after = _block(prompt)
+    assert f"- step {MAX_FEEDBACK_LINES - 1}" in inside
+    assert f"- step {MAX_FEEDBACK_LINES}\n" not in inside + "\n"
+    assert "- ... 5 more" in inside

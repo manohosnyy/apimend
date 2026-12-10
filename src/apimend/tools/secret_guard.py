@@ -22,7 +22,8 @@ multi-line call, through an alias (`E = os.environ`), or via `settings.X` / `con
 `find_python_violations` closes those gaps for Python files by comparing the secret
 references of the whole file before and after, read from its AST. A removed assignment to
 a credential-like name, or to a name bound to a string literal elsewhere in the file, is a
-change too: the code may fall back to an older value.
+change too: the code may fall back to an older value. So is an `auth` helper taken from a
+module it did not come from before (`from b import auth`, `y.auth.X`); dropping one passes.
 
 Violation details name files, line numbers, rules and env-var *names*; never a value.
 """
@@ -489,6 +490,29 @@ def _last_name(node: ast.expr) -> str | None:
     return None
 
 
+def _dotted(node: ast.expr) -> str | None:
+    """`a.b.c` for a chain of names and attributes, else None."""
+    if isinstance(node, ast.Name):
+        return node.id
+    if isinstance(node, ast.Attribute):
+        base = _dotted(node.value)
+        return None if base is None else f"{base}.{node.attr}"
+    return None
+
+
+_TOP_LEVEL = "<top level>"
+
+
+def _auth_base(dotted: str) -> str | None:
+    """The part of a dotted module path before its first `auth` component (any case):
+    `requests.auth.x` -> `requests`, `auth` -> `""`; None without one."""
+    parts = dotted.split(".")
+    for i, part in enumerate(parts):
+        if part.lower() == "auth":
+            return ".".join(parts[:i])
+    return None
+
+
 def _string(node: ast.expr | None) -> str | None:
     if isinstance(node, ast.Constant) and isinstance(node.value, str):
         return node.value
@@ -598,7 +622,12 @@ class _SecretReferences:
     credential-like string arguments of any call (`get_secret("ACME_KEY")`) and reads of
     credential-like UPPER_SNAKE names (`ACME_SK`), and credential-like names imported or
     read from an imported module (`from creds import key`, `creds.key`); the name
-    `auth` is not tracked where it is used as a namespace or called."""
+    `auth` is not tracked where it is used as a namespace or called.
+
+    `auth_sources` holds every module an `auth` comes from, in any use: the importing
+    module of `from requests import auth`, and the part before `.auth` of
+    `import requests.auth`, `from requests.auth import X` or `requests.auth.X` (whose
+    base must hang off an import). A new source is a change; a dropped one is not."""
 
     def __init__(self, tree: ast.Module) -> None:
         self._found: list[tuple[int, int, str, str]] = []
@@ -608,6 +637,7 @@ class _SecretReferences:
         self._stores: set[str] = set()
         self._imported: set[str] = set()
         self._consumed: set[int] = set()
+        self.auth_sources: set[str] = set()
         self._parents = _parents(tree)
         assigned = _assignments(tree)
         # `NAME = "ACME_KEY"; os.environ[NAME]`, when NAME is bound nowhere else.
@@ -760,6 +790,33 @@ class _SecretReferences:
         ):
             self._add(node, f"attribute {base.id}.{node.attr}")
 
+    def _auth_attribute_source(self, node: ast.Attribute) -> None:
+        """`requests.auth.X`: the dotted base before `.auth`, when it hangs off an import."""
+        base = _dotted(node.value)
+        if (
+            isinstance(node.ctx, ast.Load)
+            and node.attr.lower() == "auth"
+            and base is not None
+            and base.split(".")[0] in self._imported
+        ):
+            self.auth_sources.add(base)
+
+    def _auth_import_sources(self, node: ast.Import | ast.ImportFrom) -> None:
+        """`import requests.auth`, `from requests.auth import X` -> `requests`;
+        `from requests import auth` -> `requests` (relative modules keep their dots)."""
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                base = _auth_base(alias.name)
+                if base is not None:
+                    self.auth_sources.add(base or _TOP_LEVEL)
+            return
+        dots, module = "." * node.level, node.module or ""
+        base = _auth_base(module)
+        if base is not None:
+            self.auth_sources.add(dots + base or _TOP_LEVEL)
+        if any(alias.name.lower() == "auth" for alias in node.names):
+            self.auth_sources.add(dots + module)
+
     def _collect(self, tree: ast.Module) -> None:
         nodes = list(ast.walk(tree))
         # Imported names used other than as a namespace or callable (`auth` is exempt then).
@@ -781,7 +838,11 @@ class _SecretReferences:
             elif isinstance(node, ast.Attribute):
                 self._store(node, node.value, node.attr, "{store}.{key}")
                 self._imported_attribute(node)
+                self._auth_attribute_source(node)
+            elif isinstance(node, ast.Import):
+                self._auth_import_sources(node)
             elif isinstance(node, ast.ImportFrom):
+                self._auth_import_sources(node)
                 module = "." * node.level + (node.module or "")
                 for alias in node.names:
                     if _credential_like(alias.name) and not (
@@ -874,6 +935,12 @@ def find_python_violations(
         return violation(
             "the file reads secrets by computed names and its code changed; "
             "a human must check which secret is read"
+        )
+    if old and new and new.auth_sources - old.auth_sources:
+        # Dropping an auth helper is a legitimate scheme migration; taking it from a
+        # module or object it did not come from before is not.
+        return violation(
+            "new auth helper source: " + ", ".join(sorted(new.auth_sources - old.auth_sources))
         )
     if old_tree is not None and new_tree is not None:
         removed = _removed_assignments(old_tree, new_tree)

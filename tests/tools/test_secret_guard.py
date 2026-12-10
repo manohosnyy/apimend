@@ -1115,3 +1115,57 @@ def test_swapping_the_module_of_an_auth_attribute_value_is_a_violation() -> None
     after = 'import x, y\nh = {"Authorization": y.auth}\n'
     [violation] = find_python_violations("m.py", before, after)
     assert "attribute y.auth" in violation.detail
+
+
+def test_taking_an_auth_namespace_from_another_module_is_a_violation() -> None:
+    before = "from a import auth\nr = auth.Helper(k)\n"
+    after = "from b import auth\nr = auth.Helper(k)\n"
+    [violation] = find_python_violations("m.py", before, after)
+    assert violation.rule == "secret_reference_changed"
+    assert violation.detail == "new auth helper source: b"
+
+
+def test_hanging_an_auth_namespace_off_another_import_is_a_violation() -> None:
+    before = "import x, y\nr = x.auth.Helper(k)\n"
+    after = "import x, y\nr = y.auth.Helper(k)\n"
+    [violation] = find_python_violations("m.py", before, after)
+    assert violation.detail == "new auth helper source: y"
+
+
+def test_an_unchanged_auth_namespace_with_an_unrelated_edit_passes() -> None:
+    before = "import requests\nT = 5\nr = requests.get(u, auth=requests.auth.HTTPBasicAuth(a, b))\n"
+    after = "import requests\nT = 10\nr = requests.get(u, auth=requests.auth.HTTPBasicAuth(a, b))\n"
+    assert find_python_violations("m.py", before, after) == []
+
+
+@pytest.mark.parametrize(
+    ("before", "after", "source"),
+    [
+        (
+            "import requests.auth\nr = requests.auth.HTTPBasicAuth(a, b)\n",
+            "import other.auth\nr = other.auth.HTTPBasicAuth(a, b)\n",
+            "other",
+        ),
+        (
+            "from requests.auth import HTTPBasicAuth\nr = HTTPBasicAuth(a, b)\n",
+            "from .vendor.auth import HTTPBasicAuth\nr = HTTPBasicAuth(a, b)\n",
+            ".vendor",
+        ),
+        (
+            "from requests import auth\nr = auth.HTTPBasicAuth(a, b)\n",
+            "from . import auth\nr = auth.HTTPBasicAuth(a, b)\n",
+            ".",
+        ),
+    ],
+)
+def test_every_import_form_of_an_auth_helper_names_its_source(
+    before: str, after: str, source: str
+) -> None:
+    [violation] = find_python_violations("m.py", before, after)
+    assert violation.detail == f"new auth helper source: {source}"
+
+
+def test_switching_between_auth_import_styles_of_one_module_passes() -> None:
+    before = "from requests import auth\nr = get(u, auth=auth.HTTPBasicAuth(a, b))\n"
+    after = "import requests\nr = get(u, auth=requests.auth.HTTPBasicAuth(a, b))\n"
+    assert find_python_violations("m.py", before, after) == []

@@ -67,19 +67,24 @@ def sanitize(text: str, limit: int) -> str:
     return collapsed if len(collapsed) <= limit else collapsed[: limit - 1] + "…"
 
 
-_CLOSE_TAG = re.compile(r"(?i)<\s*/\s*(?=(?:manifest|repo)-data)")
+# Whitespace plus the invisible format characters (soft hyphen, zero-width and bidi
+# marks, word joiner, BOM) that may sit between the `<`, the `/` and the tag name.
+_GAP = "[\\s\u00ad\u061c\u180e\u200b-\u200f\u202a-\u202e\u2060-\u2064\u2066-\u206f\ufeff]*"
+_CLOSE_TAG = re.compile(
+    rf"(?i)[<\uff1c\ufe64]{_GAP}[/\uff0f\u2044]{_GAP}(?=(?:manifest|repo)-data)"
+)
 
 
 def _escape_close_tags(text: str) -> str:
-    """Every case, spacing and width variant of a data block's close tag becomes the
-    inert `<\\/` form. The caller normalizes (NFKC) first, which folds fullwidth and
-    compatibility characters."""
+    """Every case, spacing and look-alike-character variant of a data block's close tag
+    becomes the inert `<\\/` form; the rest of the text is untouched."""
     return _CLOSE_TAG.sub(r"<\\/", text)
 
 
 def repo_data(text: str) -> str:
-    """Repo text for a prompt: it must not be able to close the data block."""
-    return _escape_close_tags(unicodedata.normalize("NFKC", text))
+    """Repo text for a prompt: it must not be able to close the data block. The text
+    otherwise stays byte-identical, because the Fixer quotes it back into edits."""
+    return _escape_close_tags(text)
 
 
 def manifest_data(text: str, limit: int) -> str:

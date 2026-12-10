@@ -1391,3 +1391,73 @@ def test_a_relative_import_reference_reads_with_its_leading_dots() -> None:
     after = "from . import key\nh = key\n"
     [violation] = find_python_violations("m.py", before, after)
     assert "added: import .key" in violation.detail
+
+
+def test_a_value_read_off_an_auth_namespace_is_still_a_secret_read() -> None:
+    before = "from x import auth\nk = auth.STRIPE_KEY\n"
+    after = "from x import auth\nk = auth.LIVE_KEY\n"
+    [violation] = find_python_violations("m.py", before, after)
+    assert violation.rule == "secret_reference_changed"
+    assert "attribute x.auth.LIVE_KEY" in violation.detail
+
+
+def test_a_value_read_off_an_aliased_auth_module_is_still_a_secret_read() -> None:
+    before = "import requests.auth as ra\nk = ra.test_api_key\n"
+    after = "import requests.auth as ra\nk = ra.live_api_key\n"
+    [violation] = find_python_violations("m.py", before, after)
+    assert "attribute requests.auth.live_api_key" in violation.detail
+
+
+def test_a_helper_reached_through_an_auth_namespace_attribute_is_exempt() -> None:
+    before = "import requests.auth as ra\nr = ra.tokens.Basic(k)\n"
+    after = "import requests.auth as ra\nr = ra.tokens.Bearer(k)\n"
+    assert find_python_violations("m.py", before, after) == []
+
+
+def test_adding_an_auth_helper_from_an_unknown_module_to_a_file_without_one_is_a_violation() -> (
+    None
+):
+    before = "r = get(u)\n"
+    after = "from mycreds import auth\nr = get(u, auth=auth.Helper(k))\n"
+    [violation] = find_python_violations("m.py", before, after)
+    assert violation.detail == "new auth helper source: mycreds"
+
+
+def test_adding_an_httpx_auth_helper_to_a_file_without_one_passes() -> None:
+    before = "import httpx\nc = httpx.Client()\n"
+    after = "import httpx\nc = httpx.Client(auth=httpx.auth.BasicAuth(user, key))\n"
+    assert find_python_violations("m.py", before, after) == []
+
+
+def test_a_dropped_attribute_assignment_read_under_another_object_is_a_violation() -> None:
+    before = (
+        'class Client:\n    token = "dev"\n'
+        "    def __init__(self, token):\n        self.token = token\n"
+        "def headers(client):\n"
+        '    return {"Authorization": f"Bearer {client.token}"}\n'
+    )
+    after = (
+        'class Client:\n    token = "dev"\n'
+        "    def __init__(self, token):\n        pass\n"
+        "def headers(client):\n"
+        '    return {"Authorization": f"Bearer {client.token}"}\n'
+    )
+    [violation] = find_python_violations("m.py", before, after)
+    assert violation.detail == "assignments removed from: self.token"
+
+
+def test_a_dropped_attribute_assignment_read_through_getattr_is_a_violation() -> None:
+    before = (
+        "class C:\n    def __init__(self, t):\n        self.secret_value = t\n"
+        'v = getattr(obj, "secret_value")\n'
+    )
+    after = 'class C:\n    def __init__(self, t):\n        pass\nv = getattr(obj, "secret_value")\n'
+    [violation] = find_python_violations("m.py", before, after)
+    assert violation.detail == "assignments removed from: self.secret_value"
+
+
+def test_a_dropped_attribute_assignment_with_a_literal_under_another_object_is_watched() -> None:
+    before = 'cfg.client_id = load()\nother.client_id = "abc"\nuse(cfg.client_id)\n'
+    after = 'other.client_id = "abc"\nuse(cfg.client_id)\n'
+    [violation] = find_python_violations("m.py", before, after)
+    assert violation.detail == "assignments removed from: cfg.client_id"

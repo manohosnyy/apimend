@@ -23,10 +23,11 @@ multi-line call, through an alias (`E = os.environ`), or via `settings.X` / `con
 references of the whole file before and after, read from its AST. A removed assignment to
 a credential-like name or attribute (`token`, `self.token`: attributes are keyed by their
 whole target), or to one bound to a string literal elsewhere in the file, is a change too
-when the new file still binds or reads it: the code may fall back to an older value. So
-is an `auth` helper taken from a module other than the one it came from before
-(`from b import auth`, `y.auth.X`); dropping one, or adding one to a file that had none,
-passes.
+when the new file still uses it (a name bound or read; an attribute name used on any
+object): the code may fall back to an older value. So is an `auth` helper taken from a
+module other than the one it came from before (`from b import auth`, `y.auth.X`), or a
+file's first one taken from a module outside `requests`, `httpx` and `github`; dropping
+one passes.
 
 Violation details name files, line numbers, rules and env-var *names*; never a value.
 """
@@ -504,6 +505,8 @@ def _dotted(node: ast.expr) -> str | None:
 
 
 _TOP_LEVEL = "<top level>"
+# Where a file's first auth helper may come from without review.
+_KNOWN_AUTH_PACKAGES = frozenset({"requests", "httpx", "github"})
 
 
 def _auth_base(dotted: str) -> str | None:
@@ -619,35 +622,58 @@ def _assigned_keys(tree: ast.Module) -> list[tuple[str, ast.expr | None]]:
     return pairs
 
 
-def _live_keys(tree: ast.Module) -> set[str]:
-    """Names bound or read anywhere in the module, and attributes assigned or read."""
-    live = {name for name, count in _bound_names(tree).items() if count}
+_ATTRIBUTE_FUNCTIONS = frozenset({"getattr", "setattr", "hasattr", "delattr"})
+
+
+def _live_keys(tree: ast.Module) -> tuple[set[str], set[str]]:
+    """Plain names bound or read anywhere in the module, and attribute names used on any
+    object (`client.token`, `getattr(obj, "token")`): an attribute dropped from one
+    object may still be read off another."""
+    names = {name for name, count in _bound_names(tree).items() if count}
+    attributes: set[str] = set()
     for node in ast.walk(tree):
         if isinstance(node, ast.Name):
-            live.add(node.id)
+            names.add(node.id)
         elif isinstance(node, ast.Attribute):
-            live.add(ast.unparse(node))
-    return live
+            attributes.add(node.attr)
+        elif (
+            isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Name)
+            and node.func.id in _ATTRIBUTE_FUNCTIONS
+            and len(node.args) > 1
+            and (attribute := _string(node.args[1])) is not None
+        ):
+            attributes.add(attribute)
+    return names, attributes
+
+
+def _attribute_name(key: str) -> str | None:
+    """`token` for an attribute key (`self.token`), None for a plain name."""
+    return key.rsplit(".", 1)[-1] if "." in key else None
 
 
 def _removed_assignments(old: ast.Module, new: ast.Module) -> list[str]:
     """Watched keys with fewer assignments after the change than before, that the new
-    file still binds or reads: its value now comes from what is left, maybe an older
-    one. Watched are credential-like names (or attributes) and keys bound to a string
-    literal in the new file. A key the change stops using at all is a rename or a
-    dropped feature, not a fallback."""
+    file still uses: its value now comes from what is left, maybe an older one. A plain
+    name is used when the new file binds or reads it; an attribute when the new file
+    uses that attribute name on any object. Watched are credential-like names and keys
+    bound to a string literal in the new file (an attribute by its name, on any object).
+    A key the change stops using at all is a rename or a dropped feature."""
     before = Counter(key for key, _ in _assigned_keys(old))
     after_pairs = _assigned_keys(new)
     after = Counter(key for key, _ in after_pairs)
-    literal = {key for key, value in after_pairs if _string(value) is not None}
-    live = _live_keys(new)
-    return sorted(
-        key
-        for key, count in before.items()
-        if after[key] < count
-        and key in live
-        and (_credential_like(key.rsplit(".", 1)[-1]) or key in literal)
-    )
+    literal = {
+        _attribute_name(key) or key for key, value in after_pairs if _string(value) is not None
+    }
+    names, attributes = _live_keys(new)
+
+    def watched(key: str) -> bool:
+        attribute = _attribute_name(key)
+        live = attribute in attributes if attribute is not None else key in names
+        word = attribute or key
+        return live and (_credential_like(word) or word in literal)
+
+    return sorted(key for key, count in before.items() if after[key] < count and watched(key))
 
 
 class _SecretReferences:
@@ -663,8 +689,9 @@ class _SecretReferences:
     `import requests.auth`, `from requests.auth import X` or `requests.auth.X`. A chain's
     root must be bound by an import and is resolved to the module path it names
     (`import requests as rq; rq.auth.X` -> `requests`), so a local alias neither hides nor
-    invents a source. A new source is a change when the file already had one (a swap);
-    a dropped one, or the first one, is not."""
+    invents a source. A new source is a change when the file already had one (a swap),
+    or when it is the file's first and comes from outside `_KNOWN_AUTH_PACKAGES`; a
+    dropped one is not."""
 
     def __init__(self, tree: ast.Module) -> None:
         self._found: list[tuple[int, int, str, str]] = []
@@ -822,6 +849,15 @@ class _SecretReferences:
             isinstance(parent, ast.Call) and parent.func is node
         )
 
+    def _helper_use(self, node: ast.Attribute) -> bool:
+        """Called, or the base of a chain of attributes that is called:
+        `Auth.Token(...)`, `ra.tokens.Basic(...)`."""
+        child: ast.AST = node
+        parent = self._parents.get(id(node))
+        while isinstance(parent, ast.Attribute) and parent.value is child:
+            child, parent = parent, self._parents.get(id(parent))
+        return isinstance(parent, ast.Call) and parent.func is child
+
     def _auth_namespace(self, name: str) -> bool:
         """`auth` / `Auth` itself, or a name an import binds to a path ending in it
         (`import requests.auth as ra`)."""
@@ -833,7 +869,8 @@ class _SecretReferences:
         the module path the import binds (`import creds.test as c; c.key` ->
         `creds.test.key`), so rebinding an alias is a change and renaming one is not.
         Settings-like stores, the environment object and the members of an auth helper
-        namespace (`Auth.Token`) are not secret reads here."""
+        namespace used as a helper (`Auth.Token(t)`) are not secret reads here; a value
+        read off one (`auth.STRIPE_KEY`) is."""
         base = node.value
         if (
             isinstance(node.ctx, ast.Load)
@@ -841,7 +878,7 @@ class _SecretReferences:
             and base.id in self._imported
             and not self._is_store(base)
             and not self._is_env_object(base)
-            and not self._auth_namespace(base.id)
+            and not (self._auth_namespace(base.id) and self._helper_use(node))
             and _credential_like(node.attr)
             and not (node.attr.lower() == "auth" and self._namespace_use(node))
         ):
@@ -995,13 +1032,15 @@ def find_python_violations(
             "the file reads secrets by computed names and its code changed; "
             "a human must check which secret is read"
         )
-    if old and new and old.auth_sources and new.auth_sources - old.auth_sources:
-        # Dropping an auth helper, or adding one to a file that had none, is a scheme
-        # migration (`Github(auth=Auth.Token(t))`); swapping the module an auth helper
-        # comes from for another is not.
-        return violation(
-            "new auth helper source: " + ", ".join(sorted(new.auth_sources - old.auth_sources))
-        )
+    if old and new:
+        sources = new.auth_sources - old.auth_sources
+        if not old.auth_sources:
+            # The file's first auth helper is a scheme migration when it comes from a
+            # known HTTP client (`Github(auth=Auth.Token(t))`); from any other module, or
+            # swapped for another source, it is not.
+            sources = {s for s in sources if s.split(".")[0] not in _KNOWN_AUTH_PACKAGES}
+        if sources:
+            return violation("new auth helper source: " + ", ".join(sorted(sources)))
     if old_tree is not None and new_tree is not None:
         removed = _removed_assignments(old_tree, new_tree)
         if removed:

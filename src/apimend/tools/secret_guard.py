@@ -20,7 +20,9 @@ The guard reads a unified diff and rejects one that:
 The diff is compared per line, so it misses a name changed on the middle line of a
 multi-line call, through an alias (`E = os.environ`), or via `settings.X` / `config(...)`.
 `find_python_violations` closes those gaps for Python files by comparing the secret
-references of the whole file before and after, read from its AST.
+references of the whole file before and after, read from its AST. A removed assignment to
+a credential-like name, or to a name bound to a string literal elsewhere in the file, is a
+change too: the code may fall back to an older value.
 
 Violation details name files, line numbers, rules and env-var *names*; never a value.
 """
@@ -558,6 +560,38 @@ def _assignments(tree: ast.Module) -> list[tuple[str, ast.expr]]:
     return pairs
 
 
+def _assignment_counts(tree: ast.Module) -> Counter[str]:
+    """How often each name (or attribute) is the target of an assignment."""
+    counts: Counter[str] = Counter()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Assign):
+            targets = node.targets
+        elif isinstance(node, ast.AugAssign) or (
+            isinstance(node, ast.AnnAssign) and node.value is not None
+        ):
+            targets = [node.target]
+        else:
+            continue
+        counts.update(name for t in targets if (name := _last_name(t)) is not None)
+    return counts
+
+
+def _literal_bound_names(tree: ast.Module) -> set[str]:
+    return {name for name, value in _assignments(tree) if _string(value) is not None}
+
+
+def _removed_assignments(old: ast.Module, new: ast.Module) -> list[str]:
+    """Watched names with fewer assignments after the change than before: credential-like
+    names in any case, and names bound to a string literal in the new file."""
+    before, after = _assignment_counts(old), _assignment_counts(new)
+    literal = _literal_bound_names(new)
+    return sorted(
+        name
+        for name, count in before.items()
+        if after[name] < count and (_credential_like(name) or name in literal)
+    )
+
+
 class _SecretReferences:
     """Secret references in one module, in source order: environment accesses (by name,
     or `_NON_LITERAL`), credential-like keys read from a settings-like store, UPPER_SNAKE
@@ -767,8 +801,8 @@ def find_python_violations(
     either side has an access whose name can't be resolved, any change to the file's
     code counts too."""
     try:
-        old = _SecretReferences(ast.parse(before)) if before is not None else None
-        new = _SecretReferences(ast.parse(after)) if after is not None else None
+        old_tree = ast.parse(before) if before is not None else None
+        new_tree = ast.parse(after) if after is not None else None
     except (SyntaxError, ValueError) as exc:
         detail = cast(str, getattr(exc, "msg", None) or "cannot parse the file")
         return [
@@ -776,6 +810,8 @@ def find_python_violations(
                 file=file, rule="uninspectable_change", detail=f"not valid Python: {detail}"
             )
         ]
+    old = _SecretReferences(old_tree) if old_tree is not None else None
+    new = _SecretReferences(new_tree) if new_tree is not None else None
     old_names = old.names if old else Counter[str]()
     new_names = new.names if new else Counter[str]()
 
@@ -797,6 +833,10 @@ def find_python_violations(
             "the file reads secrets by computed names and its code changed; "
             "a human must check which secret is read"
         )
+    if old_tree is not None and new_tree is not None:
+        removed = _removed_assignments(old_tree, new_tree)
+        if removed:
+            return violation("assignments removed from: " + ", ".join(removed))
     return []
 
 

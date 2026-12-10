@@ -982,3 +982,59 @@ def test_a_renamed_or_copied_section_never_gets_the_exemption(extra: list[str]) 
     header = ["diff --git a/a.py b/a.py", *extra, "--- a/a.py", "+++ b/a.py"]
 
     assert [v.rule for v in find_violations(_one_section(header))] == ["literal_credential"]
+
+
+# --- removed credential assignments ---------------------------------------------------
+
+
+def _removed(before: str | None, after: str | None) -> list[SecretViolation]:
+    return find_python_violations("m.py", before, after)
+
+
+def test_removed_override_of_a_credential_is_a_violation() -> None:
+    before = 'key = "sk_test_x"\nenv_key = os.environ["ACME_KEY"]\nkey = env_key\n'
+    after = 'key = "sk_test_x"\nenv_key = os.environ["ACME_KEY"]\n'
+    [violation] = _removed(before, after)
+    assert violation.rule == "secret_reference_changed"
+    assert "assignments removed" in violation.detail
+    assert "key" in violation.detail
+
+
+def test_removed_credential_assignment_from_a_helper_is_a_violation() -> None:
+    before = 'ACME_TOKEN = "dev"\nACME_TOKEN = keyring.get_password("acme", "u")\n'
+    after = 'ACME_TOKEN = "dev"\n'
+    [violation] = _removed(before, after)
+    assert violation.rule == "secret_reference_changed"
+    assert "ACME_TOKEN" in violation.detail
+
+
+def test_removed_assignment_to_a_name_bound_to_a_literal_elsewhere_is_a_violation() -> None:
+    before = 'client_id = "abc"\nclient_id = load()\n'
+    after = 'client_id = "abc"\n'
+    [violation] = _removed(before, after)
+    assert violation.rule == "secret_reference_changed"
+    assert "client_id" in violation.detail
+
+
+def test_renaming_a_non_credential_variable_passes() -> None:
+    before = 'base = "https://a"\nurl = base + "/v1"\n'
+    after = 'base = "https://a"\nurl = base + "/v2"\n'
+    assert _removed(before, after) == []
+
+
+def test_a_scheme_rewrite_next_to_a_credential_assignment_passes() -> None:
+    before = 'key = os.environ["ACME_KEY"]\nheaders = {"Authorization": f"token {key}"}\n'
+    after = 'key = os.environ["ACME_KEY"]\nheaders = {"Authorization": f"Bearer {key}"}\n'
+    assert _removed(before, after) == []
+
+
+def test_adding_a_credential_assignment_is_not_this_rule() -> None:
+    before = 'key = os.environ["ACME_KEY"]\n'
+    after = 'key = os.environ["ACME_KEY"]\ntimeout = 5\n'
+    assert _removed(before, after) == []
+
+
+def test_new_and_deleted_files_skip_the_deletion_rule() -> None:
+    for before, after in ((None, "key = 'x'\n"), ("key = 'x'\nkey = load()\n", None)):
+        details = [v.detail for v in _removed(before, after)]
+        assert not any("assignments removed" in d for d in details)

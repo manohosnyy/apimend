@@ -4,7 +4,6 @@ only through `tools/`)."""
 
 from __future__ import annotations
 
-import re
 import unicodedata
 from typing import Any, Protocol
 
@@ -67,18 +66,46 @@ def sanitize(text: str, limit: int) -> str:
     return collapsed if len(collapsed) <= limit else collapsed[: limit - 1] + "…"
 
 
-# Whitespace plus the invisible format characters (soft hyphen, zero-width and bidi
-# marks, word joiner, BOM) that may sit between the `<`, the `/` and the tag name.
-_GAP = "[\\s\u00ad\u061c\u180e\u200b-\u200f\u202a-\u202e\u2060-\u2064\u2066-\u206f\ufeff]*"
-_CLOSE_TAG = re.compile(
-    rf"(?i)[<\uff1c\ufe64]{_GAP}[/\uff0f\u2044]{_GAP}(?=(?:manifest|repo)-data)"
-)
+_LT_LIKE = "<\uff1c\ufe64"
+_DASHES = {ord(c): "-" for c in "\u2010\u2011\u2012\u2013\u2014\u2015\u2212\ufe63\uff0d"}
+_CLOSE_TARGETS = ("/manifest-data", "/repo-data")
+_SLASH_LIKE = str.maketrans({"\u2044": "/", "\uff0f": "/"})
+
+
+def _closes_a_data_block(text: str, start: int) -> bool:
+    """Whether the text from `start` (just after a `<`-like character) reads as
+    `/manifest-data` or `/repo-data` once compatibility forms are folded and invisible
+    characters, spaces and look-alike hyphens are ignored. It stops at the first
+    significant character that rules a match out, so padding costs one pass."""
+    probe = ""
+    for pos in range(start, len(text)):
+        ch = text[pos]
+        for folded in unicodedata.normalize("NFKC", ch).translate(_DASHES).translate(_SLASH_LIKE):
+            if unicodedata.category(folded) == "Cf" or folded.isspace():
+                continue
+            probe += folded.casefold()
+            if not any(t.startswith(probe) or probe.startswith(t) for t in _CLOSE_TARGETS):
+                return False
+            if probe in _CLOSE_TARGETS:
+                return True
+    return False
 
 
 def _escape_close_tags(text: str) -> str:
-    """Every case, spacing and look-alike-character variant of a data block's close tag
-    becomes the inert `<\\/` form; the rest of the text is untouched."""
-    return _CLOSE_TAG.sub(r"<\\/", text)
+    """Neutralise every look-alike close tag of a data block by putting a backslash
+    right after its `<`-like character (`</repo-data` becomes `<\\/repo-data`); the rest
+    of the text is untouched."""
+    out: list[str] = []
+    start = 0
+    for i, ch in enumerate(text):
+        if ch in _LT_LIKE and _closes_a_data_block(text, i + 1):
+            out.append(text[start : i + 1])
+            out.append("\\")
+            start = i + 1
+    if not out:
+        return text
+    out.append(text[start:])
+    return "".join(out)
 
 
 def repo_data(text: str) -> str:

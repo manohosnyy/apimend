@@ -83,10 +83,11 @@ class CommandResult(BaseModel):
     stderr: str
 
 
-def _trusted_real(path: str) -> str | None:
-    """`path` resolved, if the resolved file is a regular executable and neither it nor
-    any ancestor directory can be replaced by this user: no group/world write, and owned
-    by root (or, for a non-root user, by anyone but that user)."""
+def _trusted_real(path: str, *, directory: bool = False) -> str | None:
+    """`path` resolved, if the resolved file is a regular executable (or, with
+    `directory`, a directory) and neither it nor any ancestor directory can be replaced
+    by this user: no group/world write, and owned by root (or, for a non-root user, by
+    anyone but that user)."""
     real = os.path.realpath(path)
     euid = os.geteuid()
     current = real
@@ -95,7 +96,11 @@ def _trusted_real(path: str) -> str | None:
             st = os.stat(current)
         except OSError:
             return None
-        if current == real and (not stat.S_ISREG(st.st_mode) or not st.st_mode & 0o111):
+        if current == real and (
+            not stat.S_ISDIR(st.st_mode)
+            if directory
+            else not stat.S_ISREG(st.st_mode) or not st.st_mode & 0o111
+        ):
             return None
         if st.st_mode & 0o022:
             return None
@@ -111,13 +116,49 @@ def _trusted_real(path: str) -> str | None:
         current = parent
 
 
+# The only environment the two helpers below give the programs they run: nothing the
+# repo's tests could have set for this process reaches them.
+_FIXED_ENV: Final = {"PATH": "/usr/bin:/bin"}
+_XCRUN_SHIM: Final = "/usr/bin/git"
+_XCRUN: Final = "/usr/bin/xcrun"
+
+
+def _past_xcrun(real: str) -> str:
+    """On macOS `/usr/bin/git` is a shim that asks xcrun which git to run, and xcrun
+    reads a per-user cache and environment variables (`DEVELOPER_DIR`, `xcrun_db`) the
+    repo's tests could set or write. The shim is resolved once, with a fixed
+    environment and no cache, and the git it names is run directly."""
+    if sys.platform != "darwin" or real != _XCRUN_SHIM:
+        return real
+    advice = "; set APIMEND_GIT to an absolute path to a git this user cannot write"
+    xcrun = _trusted_real(_XCRUN)
+    if xcrun is None:
+        raise SandboxError(f"{_XCRUN_SHIM} is an xcrun shim but {_XCRUN} is not trusted{advice}")
+    try:
+        done = subprocess.run(  # noqa: S603 - fixed argv, no shell
+            [xcrun, "--find", "git"],
+            capture_output=True,
+            text=True,
+            timeout=30,
+            check=False,
+            env={**_FIXED_ENV, "xcrun_nocache": "1"},
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise SandboxError(f"cannot run {xcrun} --find git: {exc}{advice}") from exc
+    found = done.stdout.strip()
+    resolved = _trusted_real(found) if done.returncode == 0 and os.path.isabs(found) else None
+    if resolved is None or resolved == _XCRUN_SHIM:
+        raise SandboxError(f"xcrun named no trusted git behind {_XCRUN_SHIM}{advice}")
+    return resolved
+
+
 @functools.cache
 def trusted_git() -> str:
     """Resolved absolute path of a git the current user cannot replace.
 
     Searched in `TRUSTED_GIT_DIRS`, or `APIMEND_GIT` if set. The resolved path is
-    returned (and cached), never a symlink that could be re-pointed. Resolved on first
-    use."""
+    returned (and cached), never a symlink that could be re-pointed, and on macOS never
+    the xcrun shim (`_past_xcrun`). Resolved on first use."""
     override = os.environ.get("APIMEND_GIT")
     if override:
         real = _trusted_real(override) if os.path.isabs(override) else None
@@ -126,11 +167,11 @@ def trusted_git() -> str:
                 f"APIMEND_GIT={override!r} must be an absolute path to an executable git "
                 "whose file and directories this user cannot write"
             )
-        return real
+        return _past_xcrun(real)
     for directory in TRUSTED_GIT_DIRS:
         real = _trusted_real(os.path.join(directory, "git"))
         if real is not None:
-            return real
+            return _past_xcrun(real)
     raise SandboxError(
         "no trusted git found (it must be in a directory this user cannot write); "
         f"searched {', '.join(TRUSTED_GIT_DIRS)}; set APIMEND_GIT to an absolute path"
@@ -139,18 +180,31 @@ def trusted_git() -> str:
 
 @functools.cache
 def git_exec_path() -> str:
-    """The trusted git's `--exec-path`, so token-bearing git finds its helpers without PATH."""
+    """The trusted git's `--exec-path`, so token-bearing git finds its helpers without
+    PATH. Asked with a fixed environment (a `GIT_EXEC_PATH` in apimend's own would be
+    echoed back), and held to the same rule as the git itself."""
     git = trusted_git()
     try:
         done = subprocess.run(  # noqa: S603 - fixed argv, no shell
-            [git, "--exec-path"], capture_output=True, text=True, timeout=10, check=False
+            [git, "--exec-path"],
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=False,
+            env=dict(_FIXED_ENV),
         )
     except (OSError, subprocess.SubprocessError) as exc:
         raise SandboxError(f"cannot run {git} --exec-path: {exc}") from exc
     path = done.stdout.strip()
     if done.returncode != 0 or not path:
         raise SandboxError(f"{git} --exec-path failed")
-    return path
+    real = _trusted_real(path, directory=True) if os.path.isabs(path) else None
+    if real is None:
+        raise SandboxError(
+            f"{git} --exec-path names {path!r}, a directory this user could write; "
+            "set APIMEND_GIT to a git installed outside this user's reach"
+        )
+    return real
 
 
 def _own_environment_paths(path: str) -> str:

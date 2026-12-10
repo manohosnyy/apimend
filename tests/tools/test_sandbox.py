@@ -4,6 +4,7 @@ import asyncio
 import os
 import shutil
 import signal
+import subprocess
 import sys
 import time
 from collections.abc import Callable, Iterator, Sequence
@@ -562,6 +563,146 @@ def test_non_root_refuses_an_ancestor_owned_by_the_user(monkeypatch: pytest.Monk
         m.setattr(os, "access", _access_only(None))
         with pytest.raises(SandboxError):
             sandbox.trusted_git()
+
+
+# --- macOS: /usr/bin/git is an xcrun shim -------------------------------------------
+
+_DEV_GIT = "/opt/dev/usr/bin/git"
+
+
+def _trust_all(path: str, *, directory: bool = False) -> str:
+    return path
+
+
+def _fake_xcrun(
+    monkeypatch: pytest.MonkeyPatch, *, returncode: int = 0, found: str = _DEV_GIT
+) -> list[tuple[list[str], dict[str, str]]]:
+    """Every candidate is trusted; `subprocess.run` answers like `xcrun --find git`."""
+    calls: list[tuple[list[str], dict[str, str]]] = []
+
+    def run(argv: list[str], **kwargs: Any) -> SimpleNamespace:
+        calls.append((list(argv), dict(kwargs["env"])))
+        return SimpleNamespace(returncode=returncode, stdout=found + "\n", stderr="")
+
+    monkeypatch.setattr(sandbox, "_trusted_real", _trust_all)
+    monkeypatch.setattr(subprocess, "run", run)
+    monkeypatch.setattr(sandbox, "TRUSTED_GIT_DIRS", ("/usr/bin",))
+    monkeypatch.delenv("APIMEND_GIT", raising=False)
+    monkeypatch.setenv("DEVELOPER_DIR", "/nonexistent/planted")
+    monkeypatch.setenv("xcrun_db", "/nonexistent/planted-db")
+    return calls
+
+
+@pytest.mark.usefixtures("fresh_git_cache")
+def test_on_macos_the_xcrun_shim_is_resolved_once_with_a_fixed_env(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls = _fake_xcrun(monkeypatch)
+    monkeypatch.setattr(sys, "platform", "darwin")
+
+    assert sandbox.trusted_git() == _DEV_GIT
+    assert sandbox.trusted_git() == _DEV_GIT
+
+    assert len(calls) == 1
+    argv, env = calls[0]
+    assert argv == ["/usr/bin/xcrun", "--find", "git"]
+    assert env == {"PATH": "/usr/bin:/bin", "xcrun_nocache": "1"}
+    assert "DEVELOPER_DIR" not in env
+    assert "xcrun_db" not in env
+
+
+@pytest.mark.usefixtures("fresh_git_cache")
+def test_on_macos_an_apimend_git_naming_the_shim_is_resolved_too(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls = _fake_xcrun(monkeypatch)
+    monkeypatch.setattr(sys, "platform", "darwin")
+    monkeypatch.setenv("APIMEND_GIT", "/usr/bin/git")
+
+    assert sandbox.trusted_git() == _DEV_GIT
+    assert len(calls) == 1
+
+
+@pytest.mark.usefixtures("fresh_git_cache")
+@pytest.mark.parametrize(("returncode", "found"), [(1, ""), (0, "git"), (0, "/usr/bin/git")])
+def test_on_macos_a_failed_xcrun_names_apimend_git(
+    monkeypatch: pytest.MonkeyPatch, returncode: int, found: str
+) -> None:
+    _fake_xcrun(monkeypatch, returncode=returncode, found=found)
+    monkeypatch.setattr(sys, "platform", "darwin")
+
+    with pytest.raises(SandboxError, match="APIMEND_GIT"):
+        sandbox.trusted_git()
+
+
+@pytest.mark.usefixtures("fresh_git_cache")
+def test_elsewhere_usr_bin_git_runs_as_is(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls = _fake_xcrun(monkeypatch)
+    monkeypatch.setattr(sys, "platform", "linux")
+
+    assert sandbox.trusted_git() == "/usr/bin/git"
+    assert calls == []
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="the xcrun shim is macOS-only")
+@pytest.mark.usefixtures("fresh_git_cache")
+def test_on_this_mac_the_shim_is_never_run(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("APIMEND_GIT", raising=False)
+    monkeypatch.setenv("DEVELOPER_DIR", str(tmp_path))  # xcrun would fail if it read this
+
+    git = sandbox.trusted_git()
+
+    assert git != "/usr/bin/git"
+    assert asyncio.run(run_git(["--version"], cwd=tmp_path)).startswith("git version")
+
+
+# --- the exec path the token-bearing git uses ----------------------------------------
+
+
+@pytest.mark.usefixtures("fresh_git_cache")
+def test_git_exec_path_ignores_git_exec_path_in_the_environment(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("GIT_EXEC_PATH", str(tmp_path))
+
+    path = sandbox.git_exec_path()
+
+    assert path != str(tmp_path)
+    assert os.path.realpath(path) == path
+    assert os.path.isfile(os.path.join(path, "git-receive-pack")) or os.path.isdir(path)
+
+
+@pytest.mark.usefixtures("fresh_git_cache")
+def test_git_exec_path_runs_with_a_fixed_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    seen: list[dict[str, str]] = []
+    trusted = sandbox.trusted_git()
+
+    def run(argv: list[str], **kwargs: Any) -> SimpleNamespace:
+        seen.append(dict(kwargs["env"]))
+        return SimpleNamespace(returncode=0, stdout="/usr/lib/git-core\n", stderr="")
+
+    monkeypatch.setattr(subprocess, "run", run)
+    monkeypatch.setattr(sandbox, "_trusted_real", _trust_all)
+    monkeypatch.setattr(sandbox, "trusted_git", lambda: trusted)
+
+    assert sandbox.git_exec_path() == "/usr/lib/git-core"
+    assert seen == [{"PATH": "/usr/bin:/bin"}]
+
+
+@pytest.mark.usefixtures("fresh_git_cache")
+def test_git_exec_path_refuses_a_directory_this_user_can_write(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    trusted = sandbox.trusted_git()
+
+    def run(argv: list[str], **kwargs: Any) -> SimpleNamespace:
+        return SimpleNamespace(returncode=0, stdout=f"{tmp_path}\n", stderr="")
+
+    monkeypatch.setattr(subprocess, "run", run)
+    monkeypatch.setattr(sandbox, "trusted_git", lambda: trusted)
+
+    with pytest.raises(SandboxError, match="exec-path"):
+        sandbox.git_exec_path()
 
 
 def test_path_is_untouched_outside_a_venv(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

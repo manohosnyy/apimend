@@ -245,3 +245,18 @@ def test_model_env_still_takes_base_urls(tmp_path: Path, monkeypatch: pytest.Mon
 
     assert "stop here" in result.stderr
     assert seen["OPENAI_BASE_URL"] == "https://integrate.api.nvidia.com/v1"
+
+
+@pytest.mark.parametrize(
+    "name", ["GIT_EXEC_PATH", "GIT_CONFIG_GLOBAL", "LD_PRELOAD", "DYLD_INSERT_LIBRARIES"]
+)
+def test_model_env_refuses_git_and_loader_variables(tmp_path: Path, name: str) -> None:
+    env = _env(tmp_path, f"{name}=/planted/path")
+
+    result = _run(tmp_path, env)
+
+    assert result.exit_code == 1
+    assert "model-env: line 1 names a GIT_, LD_ or DYLD_ variable" in result.stderr
+    assert name not in result.output
+    assert "/planted/path" not in result.output
+    assert not Path(str(env["APIMEND_MODEL_ENV_FILE"])).exists()

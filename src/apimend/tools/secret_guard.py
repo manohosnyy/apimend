@@ -597,7 +597,8 @@ class _SecretReferences:
     or `_NON_LITERAL`), credential-like keys read from a settings-like store, UPPER_SNAKE
     credential-like string arguments of any call (`get_secret("ACME_KEY")`) and reads of
     credential-like UPPER_SNAKE names (`ACME_SK`), and credential-like names imported or
-    read as a value from an imported module (`from creds import key`, `creds.key`)."""
+    read from an imported module (`from creds import key`, `creds.key`); the bare name
+    `auth` is a helper namespace and not tracked."""
 
     def __init__(self, tree: ast.Module) -> None:
         self._found: list[tuple[int, int, str, str]] = []
@@ -741,31 +742,19 @@ class _SecretReferences:
         """`creds.stripe_key`: a credential-like attribute of an imported module. Settings-like
         stores and the environment object are handled by their own rules."""
         base = node.value
-        parent = self._parents.get(id(node))
-        # Only a value read: not a namespace hop (`requests.auth.X`) or a callable.
-        hop = (isinstance(parent, ast.Attribute) and parent.value is node) or (
-            isinstance(parent, ast.Call) and parent.func is node
-        )
         if (
-            not hop
-            and isinstance(node.ctx, ast.Load)
+            isinstance(node.ctx, ast.Load)
             and isinstance(base, ast.Name)
             and base.id in self._imported
             and not self._is_store(base)
             and not self._is_env_object(base)
+            and node.attr.lower() != "auth"
             and _credential_like(node.attr)
         ):
             self._add(node, f"attribute {base.id}.{node.attr}")
 
     def _collect(self, tree: ast.Module) -> None:
         nodes = list(ast.walk(tree))
-        # Names used as a namespace or a callable (`auth.X`, `BasicAuth(...)`) are not values.
-        callables: set[str] = set()
-        for n in nodes:
-            if isinstance(n, ast.Attribute) and isinstance(n.value, ast.Name):
-                callables.add(n.value.id)
-            elif isinstance(n, ast.Call) and isinstance(n.func, ast.Name):
-                callables.add(n.func.id)
         for node in nodes:
             if isinstance(node, ast.Subscript) and self._is_env_object(node.value):
                 self._consumed.add(id(node.value))
@@ -783,10 +772,7 @@ class _SecretReferences:
             elif isinstance(node, ast.ImportFrom):
                 module = "." * node.level + (node.module or "")
                 for alias in node.names:
-                    if (
-                        _credential_like(alias.name)
-                        and (alias.asname or alias.name) not in callables
-                    ):
+                    if _credential_like(alias.name) and alias.name.lower() != "auth":
                         # `from creds import stripe_key`: a credential name taken by import.
                         self._add(node, f"import {module}.{alias.name}")
             if (

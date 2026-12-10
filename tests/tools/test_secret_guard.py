@@ -1087,3 +1087,17 @@ def test_dropping_an_imported_auth_callable_passes() -> None:
     before = "from httpx import BasicAuth\nc = Client(auth=BasicAuth(a, b))\n"
     after = "c = Client(headers=h)\n"
     assert find_python_violations("m.py", before, after) == []
+
+
+def test_swapping_a_credential_attribute_that_is_then_called_is_a_violation() -> None:
+    before = "import creds\nk = creds.test_key.reveal()\n"
+    after = "import creds\nk = creds.live_key.reveal()\n"
+    [violation] = find_python_violations("m.py", before, after)
+    assert "attribute creds.live_key" in violation.detail
+
+
+def test_swapping_an_imported_credential_that_is_then_called_is_a_violation() -> None:
+    before = "from creds import test_key\nk = test_key.reveal()\n"
+    after = "from creds import live_key\nk = live_key.reveal()\n"
+    [violation] = find_python_violations("m.py", before, after)
+    assert "import creds.live_key" in violation.detail

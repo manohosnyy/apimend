@@ -13,6 +13,7 @@ import os
 import re
 import shutil
 import signal
+import stat
 import subprocess
 import sys
 import tempfile
@@ -62,31 +63,50 @@ class CommandResult(BaseModel):
     stderr: str
 
 
-def _unwritable(path: str) -> bool:
+def _trusted_real(path: str) -> str | None:
+    """`path` resolved, if the resolved file is a regular executable and neither it nor
+    any ancestor directory can be replaced by this user: no group/world write, and owned
+    by root (or, for a non-root user, by anyone but that user)."""
     real = os.path.realpath(path)
-    return os.path.isfile(real) and not (
-        os.access(real, os.W_OK) or os.access(os.path.dirname(real), os.W_OK)
-    )
+    euid = os.geteuid()
+    current = real
+    while True:
+        try:
+            st = os.stat(current)
+        except OSError:
+            return None
+        if current == real and (not stat.S_ISREG(st.st_mode) or not st.st_mode & 0o111):
+            return None
+        if st.st_mode & 0o022:
+            return None
+        if not (st.st_uid == 0 or (euid != 0 and st.st_uid != euid)):
+            return None
+        parent = os.path.dirname(current)
+        if parent == current:
+            return real
+        current = parent
 
 
 @functools.cache
 def trusted_git() -> str:
-    """Absolute path of a git the current user cannot replace.
+    """Resolved absolute path of a git the current user cannot replace.
 
-    Searched in `TRUSTED_GIT_DIRS`, or `APIMEND_GIT` if set; the file and its directory
-    must both be unwritable by this user. Resolved on first use, then cached."""
+    Searched in `TRUSTED_GIT_DIRS`, or `APIMEND_GIT` if set. The resolved path is
+    returned (and cached), never a symlink that could be re-pointed. Resolved on first
+    use."""
     override = os.environ.get("APIMEND_GIT")
     if override:
-        if os.path.isabs(override) and _unwritable(override) and os.access(override, os.X_OK):
-            return override
-        raise SandboxError(
-            f"APIMEND_GIT={override!r} must be an absolute path to an executable git "
-            "that neither the file nor its directory lets this user write"
-        )
+        real = _trusted_real(override) if os.path.isabs(override) else None
+        if real is None:
+            raise SandboxError(
+                f"APIMEND_GIT={override!r} must be an absolute path to an executable git "
+                "whose file and directories this user cannot write"
+            )
+        return real
     for directory in TRUSTED_GIT_DIRS:
-        candidate = os.path.join(directory, "git")
-        if _unwritable(candidate) and os.access(candidate, os.X_OK):
-            return candidate
+        real = _trusted_real(os.path.join(directory, "git"))
+        if real is not None:
+            return real
     raise SandboxError(
         "no trusted git found (it must be in a directory this user cannot write); "
         f"searched {', '.join(TRUSTED_GIT_DIRS)}; set APIMEND_GIT to an absolute path"
@@ -122,7 +142,7 @@ def _own_environment_paths(path: str) -> str:
 
 def _child_env(extra: Mapping[str, str] | None) -> dict[str, str]:
     env = {k: v for k, v in os.environ.items() if k in ENV_ALLOWLIST}
-    if "PATH" in env:
+    if "PATH" in env and sys.prefix != sys.base_prefix:  # only inside a venv
         env["PATH"] = _own_environment_paths(env["PATH"])
     env.update(extra or {})
     return env

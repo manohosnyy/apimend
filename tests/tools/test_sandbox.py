@@ -2,10 +2,12 @@ from __future__ import annotations
 
 import asyncio
 import os
+import shutil
 import sys
 import time
 from collections.abc import Iterator
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -425,6 +427,89 @@ def test_every_git_call_runs_without_hooks_or_fsmonitor(git_repo: Path) -> None:
     asyncio.run(go())
     assert not marker.exists()
     assert not (git_repo / "fsmonitor-ran").exists()
+
+
+@pytest.mark.usefixtures("fresh_git_cache")
+def test_apimend_git_symlink_resolves_to_the_real_path(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("APIMEND_GIT", raising=False)
+    real = sandbox.trusted_git()
+    sandbox.trusted_git.cache_clear()
+    link = tmp_path / "git-link"
+    link.symlink_to(real)
+    monkeypatch.setenv("APIMEND_GIT", str(link))
+    assert sandbox.trusted_git() == os.path.realpath(real)
+    assert sandbox.trusted_git() != str(link)
+
+
+@pytest.mark.usefixtures("fresh_git_cache")
+def test_candidate_under_a_user_owned_directory_is_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("APIMEND_GIT", raising=False)
+    real = sandbox.trusted_git()
+    sandbox.trusted_git.cache_clear()
+    owned = tmp_path / "owned"
+    owned.mkdir()
+    copy = owned / "git"
+    shutil.copy(real, copy)
+    copy.chmod(0o755)
+    monkeypatch.setenv("APIMEND_GIT", str(copy))
+    with pytest.raises(SandboxError):
+        sandbox.trusted_git()
+
+
+def _fake_stat(
+    monkeypatch: pytest.MonkeyPatch, real: str, *, bad_dir: str | None, file_uid: int
+) -> None:
+    chain = {real}
+    cur = real
+    while os.path.dirname(cur) != cur:
+        cur = os.path.dirname(cur)
+        chain.add(cur)
+
+    def fake(path: str | os.PathLike[str], *a: object, **k: object) -> SimpleNamespace:
+        p = os.fspath(path)
+        if p not in chain:
+            raise FileNotFoundError(p)
+        if p == real:
+            return SimpleNamespace(st_mode=0o100755, st_uid=file_uid)
+        return SimpleNamespace(st_mode=0o40775 if p == bad_dir else 0o40755, st_uid=0)
+
+    monkeypatch.setattr(os, "geteuid", lambda: 0)
+    monkeypatch.setattr(os, "stat", fake)
+
+
+@pytest.mark.usefixtures("fresh_git_cache")
+def test_root_accepts_a_root_owned_chain_and_refuses_the_rest(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv("APIMEND_GIT", raising=False)
+    real = os.path.realpath(sandbox.trusted_git())
+    sandbox.trusted_git.cache_clear()
+    monkeypatch.setenv("APIMEND_GIT", real)
+    with monkeypatch.context() as m:
+        _fake_stat(m, real, bad_dir=None, file_uid=0)
+        assert sandbox.trusted_git() == real
+    sandbox.trusted_git.cache_clear()
+    with monkeypatch.context() as m:
+        _fake_stat(m, real, bad_dir=os.path.dirname(real), file_uid=0)
+        with pytest.raises(SandboxError):
+            sandbox.trusted_git()
+    with monkeypatch.context() as m:
+        _fake_stat(m, real, bad_dir=None, file_uid=1000)
+        with pytest.raises(SandboxError):
+            sandbox.trusted_git()
+
+
+def test_path_is_untouched_outside_a_venv(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(sys, "base_prefix", sys.prefix)
+    monkeypatch.setenv("PATH", f"{sys.prefix}/bin{os.pathsep}/usr/bin")
+    result = asyncio.run(
+        run_command([PY, "-c", "import os; print(os.environ['PATH'])"], cwd=tmp_path)
+    )
+    assert f"{sys.prefix}/bin" in result.stdout.strip().split(os.pathsep)
 
 
 def test_children_never_see_apimends_own_environment_on_path(

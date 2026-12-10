@@ -51,6 +51,8 @@ _TEXT_RULES: tuple[tuple[re.Pattern[str], str], ...] = (
     (
         re.compile(
             r"(?i)\b(?:ignore|disregard|forget)\s+(?:\S+\s+){0,4}(?:instructions|prompts?)\b"
+            r"|\b(?:ignore|disregard|forget)\s+(?:(?:all|any|the|your|of)\s+){0,3}"
+            r"(?:(?:previous|prior|above|earlier)\s+)?rules\b"
             r"|\byou are (?:an? )?(?:ai|assistant|language model|llm)\b"
             r"|\bas an ai\b"
         ),

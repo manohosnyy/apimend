@@ -850,13 +850,11 @@ class _SecretReferences:
         )
 
     def _helper_use(self, node: ast.Attribute) -> bool:
-        """Called, or the base of a chain of attributes that is called:
-        `Auth.Token(...)`, `ra.tokens.Basic(...)`."""
-        child: ast.AST = node
+        """The member is itself the called function: `Auth.Token(t)`,
+        `auth.HTTPBasicAuth(u, k)`. A value read off it and then used
+        (`auth.KEY.encode()`) is not a helper use."""
         parent = self._parents.get(id(node))
-        while isinstance(parent, ast.Attribute) and parent.value is child:
-            child, parent = parent, self._parents.get(id(parent))
-        return isinstance(parent, ast.Call) and parent.func is child
+        return isinstance(parent, ast.Call) and parent.func is node
 
     def _auth_namespace(self, name: str) -> bool:
         """`auth` / `Auth` itself, or a name an import binds to a path ending in it

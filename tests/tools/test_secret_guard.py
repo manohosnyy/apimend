@@ -1408,7 +1408,7 @@ def test_a_value_read_off_an_aliased_auth_module_is_still_a_secret_read() -> Non
     assert "attribute requests.auth.live_api_key" in violation.detail
 
 
-def test_a_helper_reached_through_an_auth_namespace_attribute_is_exempt() -> None:
+def test_an_unchanged_member_read_off_an_auth_namespace_passes() -> None:
     before = "import requests.auth as ra\nr = ra.tokens.Basic(k)\n"
     after = "import requests.auth as ra\nr = ra.tokens.Bearer(k)\n"
     assert find_python_violations("m.py", before, after) == []
@@ -1461,3 +1461,16 @@ def test_a_dropped_attribute_assignment_with_a_literal_under_another_object_is_w
     after = 'other.client_id = "abc"\nuse(cfg.client_id)\n'
     [violation] = find_python_violations("m.py", before, after)
     assert violation.detail == "assignments removed from: cfg.client_id"
+
+
+def test_a_value_read_off_an_auth_namespace_then_called_is_still_a_secret_read() -> None:
+    before = "from x import auth\nk = auth.TEST_KEY.encode()\n"
+    after = "from x import auth\nk = auth.LIVE_KEY.encode()\n"
+    [violation] = find_python_violations("m.py", before, after)
+    assert "attribute x.auth.LIVE_KEY" in violation.detail
+
+
+def test_an_auth_helper_called_off_the_requests_auth_namespace_passes() -> None:
+    before = "from requests import auth\nr = get(u, auth=auth.HTTPBasicAuth(u, k))\n"
+    after = "from requests import auth\nr = get(u, auth=auth.HTTPDigestAuth(u, k))\n"
+    assert find_python_violations("m.py", before, after) == []

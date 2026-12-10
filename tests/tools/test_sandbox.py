@@ -1171,3 +1171,113 @@ def test_reap_orphans_is_a_no_op_without_subreaper(
     monkeypatch.setattr(sandbox, "_reap_orphans", boom)
     result = asyncio.run(run_command([PY, "-c", "pass"], cwd=tmp_path))
     assert result.returncode == 0
+
+
+# A grandchild that leaves the group, then keeps forking and letting the parent exit, so
+# its pid is never the same twice. Bounded by time and by count, so a broken reap can't
+# leave a runaway on CI: it writes the marker only if it outlives the run.
+_HOPPER_SCRIPT = """
+import os, sys, time
+marker = sys.argv[1]
+if os.fork() == 0:
+    os.setsid()
+    null = os.open(os.devnull, os.O_RDWR)
+    for fd in (0, 1, 2):
+        os.dup2(null, fd)
+    end = time.monotonic() + 3
+    for _ in range(20000):
+        if time.monotonic() > end:
+            break
+        try:
+            if os.fork() != 0:
+                os._exit(0)
+        except OSError:
+            os._exit(1)
+    open(marker, "w").close()
+    os._exit(0)
+"""
+
+
+@_linux_only
+def test_a_fork_hopping_grandchild_does_not_outlive_the_run(tmp_path: Path) -> None:
+    marker = tmp_path / "marker"
+    with suppress(SandboxError):  # stopped and reaped, or refused: either way it's gone
+        asyncio.run(run_command([PY, "-c", _HOPPER_SCRIPT, str(marker)], cwd=tmp_path))
+    time.sleep(3.5)
+    assert not marker.exists()
+
+
+def _fake_procs(
+    monkeypatch: pytest.MonkeyPatch, table: Callable[[], dict[int, tuple[int, str]]]
+) -> list[tuple[str, int, int]]:
+    """Stub the process table and every signal; returns (call, target, signal) in order."""
+    sent: list[tuple[str, int, int]] = []
+
+    def kill(pid: int, sig: int) -> None:
+        sent.append(("kill", pid, sig))
+
+    def killpg(group: int, sig: int) -> None:
+        sent.append(("killpg", group, sig))
+
+    def getpgid(pid: int) -> int:
+        return pid
+
+    def waitpid(pid: int, flags: int) -> tuple[int, int]:
+        return (0, 0)
+
+    monkeypatch.setattr(sandbox, "_proc_table", table)
+    monkeypatch.setattr(os, "kill", kill)
+    monkeypatch.setattr(os, "killpg", killpg)
+    monkeypatch.setattr(os, "getpgid", getpgid)
+    monkeypatch.setattr(os, "waitpid", waitpid)
+    return sent
+
+
+_reap = sandbox._reap_orphans  # pyright: ignore[reportPrivateUsage]
+
+
+def test_the_reap_stops_every_process_before_killing_any(monkeypatch: pytest.MonkeyPatch) -> None:
+    me = os.getpid()
+    empty: dict[int, tuple[int, str]] = {}
+    rounds = iter([{100: (me, "S"), 101: (100, "R"), 102: (101, "S")}])
+    sent = _fake_procs(monkeypatch, lambda: next(rounds, empty))
+
+    assert asyncio.run(_reap(set())) == 1
+
+    signals = [sig for _, _, sig in sent]
+    first_kill = signals.index(signal.SIGKILL)
+    assert set(signals[:first_kill]) == {signal.SIGSTOP}
+    assert set(signals[first_kill:]) == {signal.SIGKILL}
+    stopped = {pid for call, pid, sig in sent if call == "kill" and sig == signal.SIGSTOP}
+    assert stopped == {100, 101, 102}
+
+
+def test_the_reap_fails_closed_when_orphans_keep_coming(monkeypatch: pytest.MonkeyPatch) -> None:
+    me = os.getpid()
+    pids = iter(range(1000, 100000))
+    _fake_procs(monkeypatch, lambda: {next(pids): (me, "R")})  # a new pid every scan
+
+    with pytest.raises(SandboxError, match="could not be stopped"):
+        asyncio.run(_reap(set()))
+
+
+def test_the_reap_leaves_zombies_to_waitpid_and_live_commands_alone(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    me = os.getpid()
+    sent = _fake_procs(monkeypatch, lambda: {200: (me, "Z"), 300: (me, "S"), 301: (300, "S")})
+
+    assert asyncio.run(_reap({300})) == 0
+    assert sent == []
+
+
+def test_run_command_fails_closed_when_the_reap_fails(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    async def unstoppable(live: object) -> int:
+        raise SandboxError("processes left by the command could not be stopped")
+
+    monkeypatch.setattr(sandbox, "_become_subreaper", lambda: True)
+    monkeypatch.setattr(sandbox, "_reap_orphans", unstoppable)
+    with pytest.raises(SandboxError, match="could not be stopped"):
+        asyncio.run(run_command([PY, "-c", "pass"], cwd=tmp_path))

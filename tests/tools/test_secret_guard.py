@@ -1069,3 +1069,21 @@ def test_moving_an_imported_credential_read_within_its_statement_passes() -> Non
     before = 'import creds\nh = f"token {creds.key}"\n'
     after = 'import creds\nh = f"Bearer {creds.key}"\n'
     assert find_python_violations("m.py", before, after) == []
+
+
+def test_dropping_a_namespace_attribute_of_an_import_passes() -> None:
+    before = "import requests\nr = requests.get(u, auth=requests.auth.HTTPBasicAuth(a, b))\n"
+    after = "import requests\nr = requests.get(u, headers=h)\n"
+    assert find_python_violations("m.py", before, after) == []
+
+
+def test_dropping_an_imported_auth_namespace_passes() -> None:
+    before = "from requests import auth\nr = get(u, auth=auth.HTTPBasicAuth(a, b))\n"
+    after = "r = get(u, headers=h)\n"
+    assert find_python_violations("m.py", before, after) == []
+
+
+def test_dropping_an_imported_auth_callable_passes() -> None:
+    before = "from httpx import BasicAuth\nc = Client(auth=BasicAuth(a, b))\n"
+    after = "c = Client(headers=h)\n"
+    assert find_python_violations("m.py", before, after) == []

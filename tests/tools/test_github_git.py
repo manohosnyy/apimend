@@ -459,7 +459,7 @@ def _run_all_staging_users(checkout: Path) -> None:
             expected_sha="b" * 40,
             token=TOKEN,
         )
-        await push_branch(checkout, repo="acme/shop", branch=BRANCH, token=TOKEN)
+        await push_branch(checkout, repo="acme/shop", branch=BRANCH, sha="a" * 40, token=TOKEN)
         await delete_branch(repo="acme/shop", branch=BRANCH, sha="a" * 40, token=TOKEN)
 
     asyncio.run(scenario())
@@ -631,7 +631,12 @@ def test_a_planted_global_hook_never_runs_in_the_staging_repo(
     _push(checkout, remote, sha=sha, expected_sha=head)
     asyncio.run(
         push_branch(
-            checkout, repo="acme/shop", branch="apimend/new", token=TOKEN, server_url=remote.url
+            checkout,
+            repo="acme/shop",
+            branch="apimend/new",
+            sha=sha,
+            token=TOKEN,
+            server_url=remote.url,
         )
     )
 
@@ -689,3 +694,23 @@ def test_token_bearing_git_never_runs_a_planted_git(
     for env in envs:
         assert env["PATH"] == "/usr/bin:/bin"
         assert "GIT_EXEC_PATH" in env
+
+
+def test_push_branch_pushes_the_given_sha_not_the_local_ref(checkout: Path, remote: Remote) -> None:
+    head = _fetch(checkout, remote, [BRANCH])[BRANCH]
+    committed = _revise(checkout, head)
+    _git(checkout, "branch", "apimend/new", committed)
+    _git(checkout, "update-ref", "refs/heads/apimend/new", head)  # moved after the commit
+
+    asyncio.run(
+        push_branch(
+            checkout,
+            repo="acme/shop",
+            branch="apimend/new",
+            sha=committed,
+            token=TOKEN,
+            server_url=remote.url,
+        )
+    )
+
+    assert remote.sha("apimend/new") == committed

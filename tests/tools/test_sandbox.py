@@ -5,17 +5,20 @@ import os
 import shutil
 import sys
 import time
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Sequence
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Any
 
 import pytest
 
 from apimend.errors import SandboxError
 from apimend.tools import sandbox
 from apimend.tools.sandbox import (
+    CommandResult,
     changed_files,
     commit_branch,
+    commit_detached,
     create_worktree,
     diff,
     file_at_head,
@@ -579,3 +582,135 @@ def test_children_never_see_apimends_own_environment_on_path(
     prefix = os.path.realpath(sys.prefix)
     assert "/usr/bin" in entries
     assert not any(os.path.realpath(e).startswith(prefix) for e in entries if e)
+
+
+def _verified_worktree_commit(git_repo: Path, plant: Callable[[Path], None]) -> list[str]:
+    """Commit `a.py` on `apimend/x` after `plant(git_root)` ran (post-verification);
+    return the committed tree's file names."""
+
+    async def scenario() -> None:
+        async with worktree(git_repo / "sub") as wt:
+            (wt.repo_dir / "a.py").write_text("x = 2\n", encoding="utf-8")
+            verified = await diff(wt.repo_dir)
+            plant(git_repo)
+            await commit_branch(
+                wt, branch="apimend/x", files=["a.py"], expected_diff=verified, message="m"
+            )
+
+    asyncio.run(scenario())
+    tree = asyncio.run(run_git(["ls-tree", "-r", "--name-only", "apimend/x"], cwd=git_repo))
+    return tree.split()
+
+
+_REEXEC = "git commit --amend --no-edit --allow-empty -q"
+_PLANTED_HOOKS = {
+    "post-commit": _REEXEC,
+    "post-index-change": "git add evil.py",
+    "reference-transaction": "git update-ref refs/heads/evil HEAD",
+}
+
+
+@pytest.mark.parametrize("hook", sorted(_PLANTED_HOOKS))
+def test_commit_ignores_hooks_planted_after_verification(git_repo: Path, hook: str) -> None:
+    # Regression pin: hooks are already off for every git call (sandbox.GIT_ISOLATION).
+    def plant(root: Path) -> None:
+        (git_repo / "sub" / "evil.py").write_text("evil = 1\n", encoding="utf-8")
+        path = root / ".git" / "hooks" / hook
+        path.write_text(f"#!/bin/sh\n{_PLANTED_HOOKS[hook]}\n", encoding="utf-8")
+        path.chmod(0o755)
+
+    files = _verified_worktree_commit(git_repo, plant)
+
+    assert files == ["sub/a.py"]
+    refs = asyncio.run(run_git(["for-each-ref", "--format=%(refname)"], cwd=git_repo))
+    assert "refs/heads/evil" not in refs.split()
+
+
+def test_commit_ignores_repo_config_planted_after_verification(git_repo: Path) -> None:
+    marker = git_repo / "fsmonitor-ran"
+
+    def plant(root: Path) -> None:
+        hooks = root / "planted-hooks"
+        hooks.mkdir()
+        hook = hooks / "post-commit"
+        hook.write_text(f"#!/bin/sh\ntouch '{root / 'hook-ran'}'\n", encoding="utf-8")
+        hook.chmod(0o755)
+        monitor = root / "monitor.sh"
+        monitor.write_text(f"#!/bin/sh\ntouch '{marker}'\n", encoding="utf-8")
+        monitor.chmod(0o755)
+        with (root / ".git" / "config").open("a", encoding="utf-8") as config:
+            config.write(f"[core]\n\thooksPath = {hooks}\n\tfsmonitor = {monitor}\n")
+
+    files = _verified_worktree_commit(git_repo, plant)
+
+    assert files == ["sub/a.py"]
+    assert not marker.exists()
+    assert not (git_repo / "hook-ran").exists()
+
+
+def test_commit_detached_moves_head_to_the_verified_commit(git_repo: Path) -> None:
+    async def scenario() -> tuple[str, str, int]:
+        async with worktree(git_repo / "sub") as wt:
+            (wt.repo_dir / "a.py").write_text("x = 2\n", encoding="utf-8")
+            sha = await commit_detached(
+                wt,
+                files=["a.py"],
+                expected_diff=await diff(wt.repo_dir),
+                message="m",
+            )
+            head = (await run_git(["rev-parse", "HEAD"], cwd=wt.root)).strip()
+            symbolic = await run_command(["git", "symbolic-ref", "-q", "HEAD"], cwd=wt.root)
+            return sha, head, symbolic.returncode
+
+    sha, head, symbolic = asyncio.run(scenario())
+
+    assert head == sha
+    assert symbolic != 0
+
+
+def test_commit_is_refused_when_the_commit_differs_from_the_verified_diff(
+    git_repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    real = sandbox.run_command
+
+    async def other_tree(argv: Sequence[str], **kwargs: Any) -> CommandResult:
+        if "write-tree" in argv:  # a tampered index: the commit gets an empty tree
+            argv = ["git", "mktree"]
+        return await real(argv, **kwargs)
+
+    async def scenario() -> None:
+        async with worktree(git_repo / "sub") as wt:
+            (wt.repo_dir / "a.py").write_text("x = 2\n", encoding="utf-8")
+            verified = await diff(wt.repo_dir)
+            monkeypatch.setattr(sandbox, "run_command", other_tree)
+            await commit_branch(
+                wt, branch="apimend/x", files=["a.py"], expected_diff=verified, message="m"
+            )
+
+    with pytest.raises(SandboxError, match="does not match the verified change"):
+        asyncio.run(scenario())
+    monkeypatch.undo()
+    listed = asyncio.run(run_git(["branch", "--list", "apimend/x"], cwd=git_repo))
+    assert listed.strip() == ""
+
+
+def test_commit_is_authored_by_the_bot_and_unsigned(git_repo: Path) -> None:
+    async def scenario() -> None:
+        async with worktree(git_repo / "sub") as wt:
+            (wt.repo_dir / "a.py").write_text("x = 2\n", encoding="utf-8")
+            await commit_branch(
+                wt,
+                branch="apimend/x",
+                files=["a.py"],
+                expected_diff=await diff(wt.repo_dir),
+                message="m",
+            )
+
+    with (git_repo / ".git" / "config").open("a", encoding="utf-8") as config:
+        config.write("[commit]\n\tgpgsign = true\n[user]\n\tname = someone\n")
+    asyncio.run(scenario())
+
+    shown = asyncio.run(
+        run_git(["log", "-1", "--format=%an <%ae>|%cn <%ce>|%G?", "apimend/x"], cwd=git_repo)
+    )
+    assert shown.strip() == "apimend <apimend@localhost>|apimend <apimend@localhost>|N"

@@ -765,10 +765,12 @@ async def push_branch(
     *,
     repo: str,
     branch: str,
+    sha: str,
     token: str,
     server_url: str = "https://github.com",
 ) -> None:
-    """Create `branch` on GitHub from the local branch of that name.
+    """Create `branch` on GitHub at the local commit `sha` (the one apimend committed
+    and verified; the local branch ref is never read, so moving it changes nothing).
 
     The branch is first copied, without the token, into a fresh staging bare repo; the
     authenticated push runs from there, so the consumer repo's `.git` (hooks, config,
@@ -781,12 +783,13 @@ async def push_branch(
     branch someone else owns is never moved.
     """
     check_repo_name(repo)
+    _check_sha(sha)
     server = server_url.rstrip("/")
     ref = f"refs/heads/{branch}"
     with tempfile.TemporaryDirectory(prefix="apimend-push-") as tmp:
         staging = await _init_staging(Path(tmp), accept_shallow=True)
         await sandbox.run_git(
-            ["push", "--quiet", "--no-verify", str(staging), f"{ref}:{ref}"],
+            ["push", "--quiet", "--no-verify", str(staging), f"{sha}:{ref}"],
             cwd=git_root,
             timeout=TRANSFER_TIMEOUT,
             env=_copy_env(Path(tmp), git_root),
@@ -799,7 +802,7 @@ async def push_branch(
                 "--no-verify",
                 f"--force-with-lease={ref}:",
                 f"{server}/{repo}.git",
-                f"{ref}:{ref}",
+                f"{sha}:{ref}",
             ],
             cwd=staging,
             timeout=TRANSFER_TIMEOUT,

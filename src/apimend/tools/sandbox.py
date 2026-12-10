@@ -51,7 +51,12 @@ _OBJECT_ID_RE = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")  # SHA-1 or SHA-256
 TRUSTED_GIT_DIRS: Final = ("/usr/bin", "/bin", "/usr/local/bin")
 # No repo hook and no repo-configured fsmonitor command runs for any git invocation.
 GIT_ISOLATION: Final = ("-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false")
-_BOT_IDENTITY = ("-c", "user.name=apimend", "-c", "user.email=apimend@localhost")
+_BOT_ENV = {
+    "GIT_AUTHOR_NAME": "apimend",
+    "GIT_AUTHOR_EMAIL": "apimend@localhost",
+    "GIT_COMMITTER_NAME": "apimend",
+    "GIT_COMMITTER_EMAIL": "apimend@localhost",
+}
 
 
 class CommandResult(BaseModel):
@@ -388,26 +393,29 @@ async def _commit_verified(
     wt: Worktree, *, files: Sequence[str], expected_diff: str, message: str
 ) -> str:
     """Commit exactly `files` on the worktree's HEAD if the staged change equals
-    `expected_diff`; return the new commit's sha."""
+    `expected_diff`; return the new commit's sha. The worktree's HEAD is not moved."""
     await run_git(["--literal-pathspecs", "add", "--", *files], cwd=wt.repo_dir)
     staged = await run_git(["diff", "--cached", *_DIFF_OPTIONS], cwd=wt.repo_dir)
     if staged != expected_diff:
         await run_git(["reset", "--quiet"], cwd=wt.root)
         raise SandboxError("the fixed files changed after verification; nothing was committed")
-    await run_git(
-        [
-            *_BOT_IDENTITY,
-            "-c",
-            "commit.gpgsign=false",
-            "commit",
-            "--quiet",
-            "--no-verify",
-            "-m",
-            message,
-        ],
-        cwd=wt.root,
-    )
-    return (await run_git(["rev-parse", "HEAD"], cwd=wt.root)).strip()
+    # Plumbing, not `git commit`: no commit machinery (hooks, signing, config) runs, and
+    # the commit is then compared against the verified diff before anything refers to it.
+    parent = (await run_git(["rev-parse", "HEAD"], cwd=wt.root)).strip()
+    tree = (await run_git(["write-tree"], cwd=wt.root)).strip()
+    if tree == (await run_git(["rev-parse", f"{parent}^{{tree}}"], cwd=wt.root)).strip():
+        raise SandboxError("git commit failed: nothing to commit")
+    sha = (
+        await run_git(
+            ["-c", "commit.gpgsign=false", "commit-tree", tree, "-p", parent, "-m", message],
+            cwd=wt.root,
+            env=_BOT_ENV,
+        )
+    ).strip()
+    committed = await run_git(["diff", *_DIFF_OPTIONS, parent, sha], cwd=wt.repo_dir)
+    if committed != expected_diff:
+        raise SandboxError("the commit does not match the verified change; nothing was committed")
+    return sha
 
 
 async def commit_branch(
@@ -422,9 +430,9 @@ async def commit_branch(
 
     The commit is made on the detached worktree HEAD and the branch is created only
     afterwards, atomically (`update-ref` with an empty old value refuses an existing
-    ref), so a failed commit leaves no branch behind. The repo's commit hooks and
-    signing are skipped: hooks could change the verified files, and signing needs
-    agents the sandbox does not pass through. The user reviews the branch anyway.
+    ref), so a failed commit leaves no branch behind. The commit is built with
+    `write-tree`/`commit-tree` and re-checked against `expected_diff`, so no hook, signing
+    or config can change what it holds. The user reviews the branch anyway.
     """
     await _check_branch(wt.root, branch)
     sha = await _commit_verified(wt, files=files, expected_diff=expected_diff, message=message)
@@ -451,6 +459,8 @@ async def commit_detached(
     attached = await run_command(["git", "symbolic-ref", "--quiet", "HEAD"], cwd=wt.root)
     if attached.returncode == 0:
         raise SandboxError("the worktree HEAD is not detached; nothing was committed")
+    old_head = (await run_git(["rev-parse", "HEAD"], cwd=wt.root)).strip()
     sha = await _commit_verified(wt, files=files, expected_diff=expected_diff, message=message)
+    await run_git(["update-ref", "--no-deref", "HEAD", sha, old_head], cwd=wt.root)
     _log.info("sandbox.detached_committed", files=len(files))
     return sha

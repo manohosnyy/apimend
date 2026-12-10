@@ -406,6 +406,7 @@ async def _publish_pr(
         wt.git_root,
         repo=target.repo,
         branch=branch,
+        sha=sha,
         token=target.token,
         server_url=target.server_url,
     )

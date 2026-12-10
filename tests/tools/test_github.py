@@ -545,6 +545,10 @@ def local_repo(tmp_path: Path) -> Path:
     return repo
 
 
+def _tip(repo: Path, ref: str = "apimend/x") -> str:
+    return _git(repo, "rev-parse", ref).strip()
+
+
 @pytest.fixture
 def remote_root(tmp_path: Path) -> Path:
     root = tmp_path / "remote"
@@ -559,6 +563,7 @@ def test_push_branch_pushes_to_bare_remote(local_repo: Path, remote_root: Path) 
             local_repo,
             repo="acme/shop",
             branch="apimend/x",
+            sha=_tip(local_repo),
             token=TOKEN,
             server_url=remote_root.as_uri(),
         )
@@ -593,6 +598,7 @@ def test_push_branch_works_from_a_shallow_clone(tmp_path: Path, remote_root: Pat
             clone,
             repo="acme/shop",
             branch="apimend/x",
+            sha=_tip(clone),
             token=TOKEN,
             server_url=remote_root.as_uri(),
         )
@@ -605,6 +611,7 @@ def test_push_failure_message_never_contains_the_token(
     local_repo: Path, remote_root: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     encoded = base64.b64encode(f"x-access-token:{TOKEN}".encode()).decode()
+    tip = _tip(local_repo)
 
     async def failing(
         argv: Sequence[str],
@@ -624,7 +631,9 @@ def test_push_failure_message_never_contains_the_token(
     monkeypatch.setattr(sandbox, "run_command", failing)
 
     with pytest.raises(GitHubError, match="push of apimend/x failed") as info:
-        asyncio.run(push_branch(local_repo, repo="acme/shop", branch="apimend/x", token=TOKEN))
+        asyncio.run(
+            push_branch(local_repo, repo="acme/shop", branch="apimend/x", sha=tip, token=TOKEN)
+        )
     assert TOKEN not in str(info.value)
     assert encoded not in str(info.value)
 
@@ -632,7 +641,14 @@ def test_push_failure_message_never_contains_the_token(
 def test_push_rejects_an_existing_remote_branch(local_repo: Path, remote_root: Path) -> None:
     url = remote_root.as_uri()
     asyncio.run(
-        push_branch(local_repo, repo="acme/shop", branch="apimend/x", token=TOKEN, server_url=url)
+        push_branch(
+            local_repo,
+            repo="acme/shop",
+            branch="apimend/x",
+            sha=_tip(local_repo),
+            token=TOKEN,
+            server_url=url,
+        )
     )
     (local_repo / "a.txt").write_text("b\n")
     _git(local_repo, "checkout", "-q", "apimend/x")
@@ -641,13 +657,19 @@ def test_push_rejects_an_existing_remote_branch(local_repo: Path, remote_root: P
     with pytest.raises(GitHubError, match="apimend/x already exists on acme/shop"):
         asyncio.run(
             push_branch(
-                local_repo, repo="acme/shop", branch="apimend/x", token=TOKEN, server_url=url
+                local_repo,
+                repo="acme/shop",
+                branch="apimend/x",
+                sha=_tip(local_repo),
+                token=TOKEN,
+                server_url=url,
             )
         )
 
 
 def test_push_token_is_not_in_argv(local_repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     seen: list[tuple[tuple[str, ...], dict[str, str]]] = []
+    tip = _tip(local_repo)
 
     async def capture(
         argv: Sequence[str],
@@ -661,7 +683,7 @@ def test_push_token_is_not_in_argv(local_repo: Path, monkeypatch: pytest.MonkeyP
 
     monkeypatch.setattr(sandbox, "run_command", capture)
 
-    asyncio.run(push_branch(local_repo, repo="acme/shop", branch="apimend/x", token=TOKEN))
+    asyncio.run(push_branch(local_repo, repo="acme/shop", branch="apimend/x", sha=tip, token=TOKEN))
 
     # init + copy into the staging repo carry no token; only the last push does.
     assert all(not any(k.startswith("GIT_CONFIG_VALUE") for k in e) for _, e in seen[:-1])
@@ -672,7 +694,7 @@ def test_push_token_is_not_in_argv(local_repo: Path, monkeypatch: pytest.MonkeyP
         "--no-verify",
         "--force-with-lease=refs/heads/apimend/x:",
         "https://github.com/acme/shop.git",
-        "refs/heads/apimend/x:refs/heads/apimend/x",
+        f"{tip}:refs/heads/apimend/x",
     )
     assert not any(TOKEN in a for a in argv)
     assert env["GIT_TERMINAL_PROMPT"] == "0"
@@ -723,6 +745,7 @@ def test_push_never_runs_the_repos_hooks_with_the_token(
             local_repo,
             repo="acme/shop",
             branch="apimend/x",
+            sha=_tip(local_repo),
             token=TOKEN,
             server_url=remote_root.as_uri(),
         )
@@ -747,6 +770,7 @@ def test_push_ignores_global_git_config(
             local_repo,
             repo="acme/shop",
             branch="apimend/x",
+            sha=_tip(local_repo),
             token=TOKEN,
             server_url=remote_root.as_uri(),
         )

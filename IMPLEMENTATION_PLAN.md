@@ -275,7 +275,7 @@ Run as a test, not live: `test_s9_demo_one_release_three_outcomes` (manifest `te
 - [ ] Release: PyPI package, GitHub Marketplace Action, versioned JSON Schema for manifests.
   - Plumbing done in PR 1; publishing is the owner's per `docs/runbooks/release.md`.
 - [ ] Security review of the Action's permissions, sandbox and secret guard.
-  - PR 2 (sandbox and Action hardening) done; guard/prompt hardening, the two-job split and docs follow.
+  - PR 2 (sandbox and Action hardening) done; PR 2b (secret guard, prompt data blocks and registry free-text lint hardening) done; the two-job split and docs follow.
 
 **Done when**
 - [ ] A new user goes from zero to a draft PR on their repo in under 10 minutes following the README.

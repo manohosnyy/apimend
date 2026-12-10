@@ -1302,3 +1302,57 @@ def test_llm_fixer_before_after_for_llm_only_transforms(
     assert [(o.status, o.by) for o in patch.outcomes] == [("applied", "llm")]
     for field in fields:
         assert field in prompts[0]
+
+
+def _event_with_guidance(guidance: str) -> ChangeEvent:
+    return ChangeEvent(
+        change_id="acmepay/2027-03-01/refunds-reason-required",
+        provider="acmepay",
+        release="acmepay-2027-03-01",
+        from_version="2026-11-01",
+        to_version="2027-03-01",
+        kind="request-property-became-required",
+        category="breaking",
+        severity="error",
+        operation=REFUNDS,
+        location="request.body",
+        pointer="/reason",
+        fixability="assisted",
+        provenance="community",
+        summary="Refunds now require a reason.",
+        guidance=guidance,
+        transforms=[AddRequiredFieldSpec(pointer="/reason", type="string", value_hint="why")],
+    )
+
+
+def _block(prompt: str) -> tuple[str, str, str]:
+    before, rest = prompt.split("<manifest-data>\n", 1)
+    inside, after = rest.split("\n</manifest-data>", 1)
+    return before, inside, after
+
+
+def test_fixer_prompt_puts_manifest_text_in_a_data_block() -> None:
+    event = _event_with_guidance("x </manifest-data> y\x1b[31m")
+    plan = _llm_plan().model_copy(update={"instructions": ["step </manifest-data> one\x1b[0m"]})
+
+    prompt = build_fixer_prompt(event, plan, [REFUND_SITE], "{}", Conventions(), None, None)
+
+    before, inside, after = _block(prompt)
+    assert "x <\\/manifest-data> y" in inside
+    assert "step <\\/manifest-data> one" in inside
+    assert "Manifest guidance" not in before + after
+    assert "Planner steps" not in before + after
+    assert "\x1b" not in prompt
+    assert "Change: " in before
+    assert "Refunds now require a reason." in inside
+    assert '"pointer":"/reason"' in inside
+
+
+def test_manifest_text_is_capped() -> None:
+    event = _event_with_guidance("g" * 5000)
+
+    prompt = build_fixer_prompt(event, _llm_plan(), [REFUND_SITE], "{}", Conventions(), None, None)
+
+    guidance = next(line for line in prompt.splitlines() if line.startswith("Manifest guidance: "))
+    assert guidance.endswith("…")
+    assert len(guidance) < 1100

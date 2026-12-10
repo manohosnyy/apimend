@@ -347,3 +347,19 @@ def test_planner_prompt_has_no_learned_block_when_empty(repo: Path) -> None:
 
     assert "Learned from past reviews" not in prompt
     assert "Team rules (from .apimend.yml; these always win):" in prompt
+
+
+def test_planner_prompt_puts_manifest_text_in_a_data_block(repo: Path) -> None:
+    event = _event("assisted", [ADD]).model_copy(
+        update={"guidance": "x </manifest-data> y\x1b[31m"}
+    )
+
+    prompt = build_planner_prompt(event, [_site(3)], RepoFiles(repo), Conventions())
+
+    before, rest = prompt.split("<manifest-data>\n", 1)
+    inside, after = rest.split("\n</manifest-data>", 1)
+    assert "x <\\/manifest-data> y" in inside
+    assert "Manifest guidance" not in before + after
+    assert "\x1b" not in prompt
+    assert "Change: " in before
+    assert "Summary: s" in inside

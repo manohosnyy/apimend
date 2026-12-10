@@ -20,7 +20,13 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from apimend.agents.base import ModelSpec, RunBudget, load_prompt, make_agent, run_structured
-from apimend.agents.repo_tools import READ_TOOLS, repo_data, sanitize
+from apimend.agents.repo_tools import (
+    MAX_MANIFEST_CHARS,
+    READ_TOOLS,
+    manifest_data,
+    repo_data,
+    sanitize,
+)
 from apimend.config import Conventions
 from apimend.errors import AgentError
 from apimend.log import get_logger
@@ -125,6 +131,9 @@ class PlannerDecision(BaseModel):
         return sanitize(reason, STEP_CHARS)
 
 
+_TRANSFORM_CHARS = 4000
+
+
 @dataclass(frozen=True)
 class PlannerDeps:
     files: RepoFiles
@@ -148,7 +157,9 @@ def build_planner_prompt(
     conventions: Conventions,
     learned: Sequence[LearnedRule] = (),
 ) -> str:
-    transforms = "\n".join(f"- {t.model_dump_json()}" for t in event.transforms) or "- none"
+    transforms = [
+        f"- {manifest_data(t.model_dump_json(), _TRANSFORM_CHARS)}" for t in event.transforms
+    ] or ["- none"]
     convention_lines = [
         f"HTTP client: {conventions.http_client or 'not set'}",
         f"Test style: {conventions.test_style or 'not set'}",
@@ -168,10 +179,12 @@ def build_planner_prompt(
             f"Change: {event.change_id} ({event.fixability})",
             f"Operation: {event.operation}",
             f"Changed part: {event.location} {event.pointer}",
-            f"Summary: {event.summary}",
+            "<manifest-data>",
+            f"Summary: {manifest_data(event.summary, MAX_MANIFEST_CHARS)}",
             "Transforms:",
-            transforms,
-            f"Manifest guidance: {event.guidance or 'none'}",
+            *transforms,
+            "Manifest guidance: " + manifest_data(event.guidance or "none", MAX_MANIFEST_CHARS),
+            "</manifest-data>",
             "",
             "<repo-data>",
             "Team rules (from .apimend.yml; these always win):",

@@ -13,6 +13,7 @@ from apimend.errors import ToolError
 from apimend.tools.repo_files import RepoFiles
 
 MAX_LISTED_FILES = 2000
+MAX_MANIFEST_CHARS = 1000
 
 
 class RepoDeps(Protocol):
@@ -67,3 +68,9 @@ def sanitize(text: str, limit: int) -> str:
 def repo_data(text: str) -> str:
     """Repo text for a prompt: it must not be able to close the data block."""
     return text.replace("</repo-data", "<\\/repo-data")
+
+
+def manifest_data(text: str, limit: int) -> str:
+    """Registry or Planner text for a prompt: sanitized, cut to `limit`, and unable to
+    close the `<manifest-data>` block (or the `<repo-data>` one)."""
+    return repo_data(sanitize(text, limit)).replace("</manifest-data", "<\\/manifest-data")

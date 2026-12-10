@@ -8,6 +8,7 @@ timeout), and see only an allowlisted environment, so apimend's own credentials
 from __future__ import annotations
 
 import asyncio
+import ctypes
 import functools
 import os
 import posixpath
@@ -18,7 +19,8 @@ import stat
 import subprocess
 import sys
 import tempfile
-from collections.abc import AsyncGenerator, Mapping, Sequence
+import time
+from collections.abc import AsyncGenerator, Collection, Mapping, Sequence
 from contextlib import asynccontextmanager, suppress
 from dataclasses import dataclass
 from pathlib import Path
@@ -174,6 +176,99 @@ def _kill_group(proc: asyncio.subprocess.Process) -> None:
         os.killpg(proc.pid, signal.SIGKILL)
 
 
+# Linux only: a child that leaves its process group (setsid) escapes `_kill_group`. As a
+# child subreaper apimend inherits such orphans, so it can find, kill and reap them. Other
+# platforms keep the best-effort group kill.
+_PR_SET_CHILD_SUBREAPER: Final = 36
+_REAP_ROUNDS: Final = 50
+_REAP_PAUSE: Final = 0.01
+_subreaper: bool | None = None
+# Pids of `run_command` children still running. asyncio owns their wait status, so
+# `_reap_orphans` must never touch them. A pid leaves the set only after `proc.wait()`.
+_live_pids: set[int] = set()
+_spawning = 0  # spawns in flight: a forked child is not yet in `_live_pids`
+
+
+def _become_subreaper() -> bool:
+    """Make orphaned descendants of apimend's children reparent to apimend (Linux).
+    Done once; False on other platforms or if the kernel refuses."""
+    global _subreaper
+    if _subreaper is not None:
+        return _subreaper
+    ok = False
+    if sys.platform == "linux":
+        try:
+            libc = ctypes.CDLL(None, use_errno=True)
+            libc.prctl.argtypes = [
+                ctypes.c_int,
+                ctypes.c_ulong,
+                ctypes.c_ulong,
+                ctypes.c_ulong,
+                ctypes.c_ulong,
+            ]
+            libc.prctl.restype = ctypes.c_int
+            ok = int(libc.prctl(_PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0)) == 0
+        except (OSError, AttributeError):
+            ok = False
+    if not ok:
+        _log.warning("sandbox.subreaper_unavailable")
+    _subreaper = ok
+    return ok
+
+
+def _parent_pids() -> dict[int, int]:
+    """pid -> ppid for every process in /proc (field 4 of /proc/<pid>/stat)."""
+    parents: dict[int, int] = {}
+    try:
+        names = os.listdir("/proc")
+    except OSError:
+        return parents
+    for name in names:
+        if not name.isdigit():
+            continue
+        try:
+            with open(f"/proc/{name}/stat", encoding="utf-8", errors="replace") as handle:
+                text = handle.read()
+        except OSError:
+            continue  # exited while scanning
+        # The comm field is parenthesised and may hold spaces or ")": split after the last.
+        rest = text[text.rfind(")") + 2 :].split()
+        if len(rest) < 2 or not rest[1].lstrip("-").isdigit():
+            continue
+        parents[int(name)] = int(rest[1])
+    return parents
+
+
+def _reap_orphans(live: Collection[int]) -> int:
+    """Kill and reap every child of apimend not in `live`, with its descendants.
+    Returns how many such children were killed."""
+    me = os.getpid()
+    killed: set[int] = set()
+    for _ in range(_REAP_ROUNDS):
+        parents = _parent_pids()
+        children: dict[int, list[int]] = {}
+        for pid, ppid in parents.items():
+            children.setdefault(ppid, []).append(pid)
+        orphans = [pid for pid in children.get(me, []) if pid not in live]
+        if not orphans:
+            break
+        for orphan in orphans:
+            order: list[int] = []
+            stack = [orphan]
+            while stack:
+                pid = stack.pop()
+                order.append(pid)
+                stack.extend(children.get(pid, []))
+            for pid in reversed(order):  # descendants first
+                with suppress(ProcessLookupError, PermissionError):
+                    os.kill(pid, signal.SIGKILL)
+            killed.add(orphan)
+            with suppress(ChildProcessError, ProcessLookupError):
+                os.waitpid(orphan, os.WNOHANG)
+        time.sleep(_REAP_PAUSE)
+    return len(killed)
+
+
 async def run_command(
     argv: Sequence[str],
     *,
@@ -184,9 +279,12 @@ async def run_command(
 ) -> CommandResult:
     """Run `argv` (no shell). A non-zero exit is returned; a timeout or a missing
     executable raises `SandboxError`. Each stream keeps its last `max_output_bytes`."""
+    global _spawning
     args = tuple(argv)
     if args and args[0] == "git":
         args = (trusted_git(), *GIT_ISOLATION, *args[1:])
+    reaping = _become_subreaper()
+    _spawning += 1
     try:
         proc = await asyncio.create_subprocess_exec(
             *args,
@@ -201,6 +299,10 @@ async def run_command(
         raise SandboxError(f"executable not found: {args[0]}") from exc
     except OSError as exc:
         raise SandboxError(f"cannot start {args[0]}: {exc}") from exc
+    else:
+        _live_pids.add(proc.pid)
+    finally:
+        _spawning -= 1
 
     async def collect() -> tuple[str, str, int]:
         out, err = await asyncio.gather(
@@ -218,6 +320,13 @@ async def run_command(
     finally:
         # The direct child exited; descendants it left behind must not outlive the run.
         _kill_group(proc)
+        if proc.returncode is None:  # cancelled mid-run: let asyncio collect it first
+            await proc.wait()
+        _live_pids.discard(proc.pid)
+        if reaping:
+            while _spawning:  # a child being spawned is not in `_live_pids` yet
+                await asyncio.sleep(_REAP_PAUSE)
+            _reap_orphans(_live_pids)
     return CommandResult(argv=args, returncode=code, stdout=stdout, stderr=stderr)
 
 

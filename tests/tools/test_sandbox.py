@@ -833,3 +833,68 @@ def test_commit_with_nothing_to_commit_is_refused_without_a_branch(git_repo: Pat
         asyncio.run(scenario())
     listed = asyncio.run(run_git(["branch", "--list", "apimend/x"], cwd=git_repo))
     assert listed.strip() == ""
+
+
+# --- what a command leaves behind (Linux: apimend becomes a child subreaper) ---
+
+_linux_only = pytest.mark.skipif(sys.platform != "linux", reason="subreaper is Linux-only")
+
+# Forks; the child leaves the process group, waits, then writes a marker file.
+_DETACH_SCRIPT = """
+import os, sys, time
+marker = sys.argv[1]
+if os.fork() == 0:
+    os.setsid()
+    time.sleep(1)
+    open(marker, "w").close()
+    os._exit(0)
+{parent}
+"""
+
+
+@_linux_only
+def test_detached_grandchild_is_killed_on_exit(tmp_path: Path) -> None:
+    marker = tmp_path / "marker"
+    script = _DETACH_SCRIPT.format(parent="")
+    asyncio.run(run_command([PY, "-c", script, str(marker)], cwd=tmp_path))
+    time.sleep(1.5)
+    assert not marker.exists()
+
+
+@_linux_only
+def test_detached_grandchild_is_killed_on_timeout(tmp_path: Path) -> None:
+    marker = tmp_path / "marker"
+    script = _DETACH_SCRIPT.format(parent="time.sleep(5)")
+    with pytest.raises(SandboxError, match="timed out"):
+        asyncio.run(run_command([PY, "-c", script, str(marker)], cwd=tmp_path, timeout=0.5))
+    time.sleep(1.5)
+    assert not marker.exists()
+
+
+@_linux_only
+def test_concurrent_commands_do_not_kill_each_other(tmp_path: Path) -> None:
+    marker = tmp_path / "long-marker"
+    long_script = "import sys, time; time.sleep(1.5); open(sys.argv[1], 'w').close()"
+
+    async def both() -> tuple[CommandResult, CommandResult]:
+        return await asyncio.gather(
+            run_command([PY, "-c", long_script, str(marker)], cwd=tmp_path),
+            run_command([PY, "-c", "pass"], cwd=tmp_path),
+        )
+
+    long, quick = asyncio.run(both())
+    assert long.returncode == 0
+    assert quick.returncode == 0
+    assert marker.exists()
+
+
+def test_reap_orphans_is_a_no_op_without_subreaper(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    def boom(live: object) -> int:
+        raise AssertionError("_reap_orphans must not run without a subreaper")
+
+    monkeypatch.setattr(sandbox, "_become_subreaper", lambda: False)
+    monkeypatch.setattr(sandbox, "_reap_orphans", boom)
+    result = asyncio.run(run_command([PY, "-c", "pass"], cwd=tmp_path))
+    assert result.returncode == 0

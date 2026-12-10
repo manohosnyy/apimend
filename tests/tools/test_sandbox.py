@@ -3,9 +3,11 @@ from __future__ import annotations
 import asyncio
 import os
 import shutil
+import signal
 import sys
 import time
 from collections.abc import Callable, Iterator, Sequence
+from contextlib import suppress
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -845,11 +847,77 @@ import os, sys, time
 marker = sys.argv[1]
 if os.fork() == 0:
     os.setsid()
+    null = os.open(os.devnull, os.O_RDWR)
+    for fd in (0, 1, 2):
+        os.dup2(null, fd)
     time.sleep(1)
     open(marker, "w").close()
     os._exit(0)
 {parent}
 """
+
+# The detached grandchild keeps the inherited stdout/stderr (so it holds the pipes open),
+# records its pid, and sleeps; it writes the marker only if it survives that long.
+_HOLDER_SCRIPT = """
+import os, sys, time
+marker, pidfile = sys.argv[1], sys.argv[2]
+if os.fork() == 0:
+    os.setsid()
+    with open(pidfile, "w") as handle:
+        handle.write(str(os.getpid()))
+    time.sleep(5)
+    open(marker, "w").close()
+    os._exit(0)
+{parent}
+"""
+
+
+def _kill_holder(pidfile: Path) -> None:
+    if pidfile.exists() and pidfile.read_text().strip().isdigit():
+        with suppress(ProcessLookupError):
+            os.kill(int(pidfile.read_text()), signal.SIGKILL)
+
+
+@_linux_only
+def test_stdio_holding_grandchild_is_killed_on_timeout(tmp_path: Path) -> None:
+    marker, pidfile = tmp_path / "marker", tmp_path / "pid"
+    script = _HOLDER_SCRIPT.format(parent="")
+    argv = [PY, "-c", script, str(marker), str(pidfile)]
+    start = time.monotonic()
+    try:
+        with pytest.raises(SandboxError, match="timed out"):
+            asyncio.run(run_command(argv, cwd=tmp_path, timeout=0.5))
+        assert time.monotonic() - start < 3
+        time.sleep(5.5)
+        assert not marker.exists()
+    finally:
+        _kill_holder(pidfile)
+
+
+def test_timeout_is_bounded_when_a_grandchild_holds_the_pipes(tmp_path: Path) -> None:
+    marker, pidfile = tmp_path / "marker", tmp_path / "pid"
+    script = _HOLDER_SCRIPT.format(parent="")
+    argv = [PY, "-c", script, str(marker), str(pidfile)]
+    start = time.monotonic()
+    try:
+        with pytest.raises(SandboxError, match="timed out"):
+            asyncio.run(run_command(argv, cwd=tmp_path, timeout=0.5))
+        assert time.monotonic() - start < 4
+    finally:
+        _kill_holder(pidfile)
+
+
+def test_cancelling_is_bounded_when_a_grandchild_holds_the_pipes(tmp_path: Path) -> None:
+    marker, pidfile = tmp_path / "marker", tmp_path / "pid"
+    script = _HOLDER_SCRIPT.format(parent="time.sleep(30)")
+    argv = [PY, "-c", script, str(marker), str(pidfile)]
+    start = time.monotonic()
+    try:
+        with pytest.raises(TimeoutError):
+            asyncio.run(asyncio.wait_for(run_command(argv, cwd=tmp_path), 0.3))
+        assert time.monotonic() - start < 4
+    finally:
+        _kill_holder(pidfile)
 
 
 @_linux_only
@@ -891,7 +959,7 @@ def test_concurrent_commands_do_not_kill_each_other(tmp_path: Path) -> None:
 def test_reap_orphans_is_a_no_op_without_subreaper(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    def boom(live: object) -> int:
+    async def boom(live: object) -> int:
         raise AssertionError("_reap_orphans must not run without a subreaper")
 
     monkeypatch.setattr(sandbox, "_become_subreaper", lambda: False)

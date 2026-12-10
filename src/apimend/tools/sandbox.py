@@ -19,7 +19,6 @@ import stat
 import subprocess
 import sys
 import tempfile
-import time
 from collections.abc import AsyncGenerator, Collection, Mapping, Sequence
 from contextlib import asynccontextmanager, suppress
 from dataclasses import dataclass
@@ -53,7 +52,17 @@ _OBJECT_ID_RE = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")  # SHA-1 or SHA-256
 # a `git` that receives the push token), and never from a directory the user can write.
 TRUSTED_GIT_DIRS: Final = ("/usr/bin", "/bin", "/usr/local/bin")
 # No repo hook and no repo-configured fsmonitor command runs for any git invocation.
-GIT_ISOLATION: Final = ("-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false")
+# Git's own background maintenance must not detach: the reap after a command would kill it.
+GIT_ISOLATION: Final = (
+    "-c",
+    "core.hooksPath=/dev/null",
+    "-c",
+    "core.fsmonitor=false",
+    "-c",
+    "gc.autoDetach=false",
+    "-c",
+    "maintenance.autoDetach=false",
+)
 _BOT_ENV = {
     "GIT_AUTHOR_NAME": "apimend",
     "GIT_AUTHOR_EMAIL": "apimend@localhost",
@@ -182,6 +191,9 @@ def _kill_group(proc: asyncio.subprocess.Process) -> None:
 _PR_SET_CHILD_SUBREAPER: Final = 36
 _REAP_ROUNDS: Final = 50
 _REAP_PAUSE: Final = 0.01
+_POLL: Final = 0.01
+_KILL_WAIT: Final = 2.0  # how long to wait for a SIGKILLed child to be collected
+_TAIL_GRACE: Final = 1.0
 _subreaper: bool | None = None
 # Pids of `run_command` children still running. asyncio owns their wait status, so
 # `_reap_orphans` must never touch them. A pid leaves the set only after `proc.wait()`.
@@ -196,6 +208,7 @@ def _become_subreaper() -> bool:
     if _subreaper is not None:
         return _subreaper
     ok = False
+    errno = 0
     if sys.platform == "linux":
         try:
             libc = ctypes.CDLL(None, use_errno=True)
@@ -208,10 +221,14 @@ def _become_subreaper() -> bool:
             ]
             libc.prctl.restype = ctypes.c_int
             ok = int(libc.prctl(_PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0)) == 0
+            errno = ctypes.get_errno()
         except (OSError, AttributeError):
             ok = False
     if not ok:
-        _log.warning("sandbox.subreaper_unavailable")
+        if sys.platform == "linux":
+            _log.warning("sandbox.subreaper_unavailable", errno=errno)
+        else:
+            _log.debug("sandbox.subreaper_unavailable", platform=sys.platform)
     _subreaper = ok
     return ok
 
@@ -239,12 +256,14 @@ def _parent_pids() -> dict[int, int]:
     return parents
 
 
-def _reap_orphans(live: Collection[int]) -> int:
+async def _reap_orphans(live: Collection[int]) -> int:
     """Kill and reap every child of apimend not in `live`, with its descendants.
     Returns how many such children were killed."""
     me = os.getpid()
     killed: set[int] = set()
     for _ in range(_REAP_ROUNDS):
+        while _spawning:  # a child being spawned is not in `live` yet; scan only when none is
+            await asyncio.sleep(_REAP_PAUSE)
         parents = _parent_pids()
         children: dict[int, list[int]] = {}
         for pid, ppid in parents.items():
@@ -265,7 +284,7 @@ def _reap_orphans(live: Collection[int]) -> int:
             killed.add(orphan)
             with suppress(ChildProcessError, ProcessLookupError):
                 os.waitpid(orphan, os.WNOHANG)
-        time.sleep(_REAP_PAUSE)
+        await asyncio.sleep(_REAP_PAUSE)
     return len(killed)
 
 
@@ -304,30 +323,55 @@ async def run_command(
     finally:
         _spawning -= 1
 
-    async def collect() -> tuple[str, str, int]:
-        out, err = await asyncio.gather(
-            _tail(proc.stdout, max_output_bytes), _tail(proc.stderr, max_output_bytes)
-        )
-        return out, err, await proc.wait()
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + timeout
+    tails = [
+        asyncio.ensure_future(_tail(proc.stdout, max_output_bytes)),
+        asyncio.ensure_future(_tail(proc.stderr, max_output_bytes)),
+    ]
+
+    async def abort() -> None:
+        # Nothing here waits without a bound: a descendant that escaped the group and
+        # holds the pipes open must not hold us.
+        _kill_group(proc)
+        try:
+            end = loop.time() + _KILL_WAIT
+            while proc.returncode is None and loop.time() < end:
+                await asyncio.sleep(_POLL)
+        finally:
+            if proc.returncode is not None:
+                _live_pids.discard(proc.pid)
+            if reaping:
+                await _reap_orphans(_live_pids)
+        await asyncio.wait(tails, timeout=_TAIL_GRACE)
+        for task in tails:
+            task.cancel()
+        await asyncio.gather(*tails, return_exceptions=True)
 
     try:
-        stdout, stderr, code = await asyncio.wait_for(collect(), timeout)
-    except TimeoutError as exc:
-        _kill_group(proc)
-        await proc.wait()
-        _log.warning("sandbox.timeout", executable=args[0], timeout=timeout)
-        raise SandboxError(f"{args[0]} timed out after {timeout:.0f}s") from exc
-    finally:
-        # The direct child exited; descendants it left behind must not outlive the run.
-        _kill_group(proc)
-        if proc.returncode is None:  # cancelled mid-run: let asyncio collect it first
-            await proc.wait()
-        _live_pids.discard(proc.pid)
-        if reaping:
-            while _spawning:  # a child being spawned is not in `_live_pids` yet
-                await asyncio.sleep(_REAP_PAUSE)
-            _reap_orphans(_live_pids)
-    return CommandResult(argv=args, returncode=code, stdout=stdout, stderr=stderr)
+        # The child watcher sets `returncode` whether or not the pipes are still open.
+        while proc.returncode is None and loop.time() < deadline:
+            await asyncio.sleep(_POLL)
+        if proc.returncode is not None:
+            # The direct child exited; descendants it left behind must not outlive the run.
+            _kill_group(proc)
+            _live_pids.discard(proc.pid)
+            if reaping:
+                await _reap_orphans(_live_pids)
+            _, pending = await asyncio.wait(tails, timeout=max(deadline - loop.time(), 0))
+            if not pending:
+                return CommandResult(
+                    argv=args,
+                    returncode=proc.returncode,
+                    stdout=tails[0].result(),
+                    stderr=tails[1].result(),
+                )
+    except BaseException:  # includes cancellation
+        await abort()
+        raise
+    await abort()
+    _log.warning("sandbox.timeout", executable=args[0], timeout=timeout)
+    raise SandboxError(f"{args[0]} timed out after {timeout:g}s")
 
 
 async def run_git(

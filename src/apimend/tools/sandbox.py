@@ -306,10 +306,10 @@ def _become_subreaper() -> bool:
     return ok
 
 
-def _proc_table() -> dict[int, tuple[int, str]]:
-    """pid -> (ppid, state) for every process in /proc (fields 4 and 3 of
+def _proc_table() -> dict[int, tuple[int, str, int]]:
+    """pid -> (ppid, state, pgrp) for every process in /proc (fields 4, 3 and 5 of
     /proc/<pid>/stat)."""
-    table: dict[int, tuple[int, str]] = {}
+    table: dict[int, tuple[int, str, int]] = {}
     try:
         names = os.listdir("/proc")
     except OSError:
@@ -324,9 +324,9 @@ def _proc_table() -> dict[int, tuple[int, str]]:
             continue  # exited while scanning
         # The comm field is parenthesised and may hold spaces or ")": split after the last.
         rest = text[text.rfind(")") + 2 :].split()
-        if len(rest) < 2 or not rest[1].lstrip("-").isdigit():
+        if len(rest) < 3 or not all(field.lstrip("-").isdigit() for field in rest[1:3]):
             continue
-        table[int(name)] = (int(rest[1]), rest[0])
+        table[int(name)] = (int(rest[1]), rest[0], int(rest[2]))
     return table
 
 
@@ -344,12 +344,17 @@ def _signal_all(pids: Sequence[int], groups: Collection[int], sig: int) -> None:
 
 async def _reap_orphans(live: Collection[int]) -> int:
     """Stop, then kill and reap, every child of apimend not in `live`, with its
-    descendants and their process groups. Returns how many such children were killed.
+    descendants and their process groups. Returns how many live such children were
+    killed.
 
     Each round stops everything it finds before it kills anything: a stopped process
     cannot fork, so one that keeps forking and exiting to change its pid is held still.
-    If orphans still appear after `_REAP_ROUNDS` rounds, `SandboxError`: the run stops
-    rather than going on with something of the repo's still running."""
+    The scan of /proc is not atomic, so such a process can be read only as the zombies it
+    left: a zombie's process group is stopped and killed too (its successor is in it),
+    and a round that found zombies is followed by another. Only a scan that finds no
+    child outside `live` ends the reap. If orphans still appear after `_REAP_ROUNDS`
+    rounds, `SandboxError`: the run stops rather than going on with something of the
+    repo's still running."""
     me = os.getpid()
     own_group = os.getpgrp()
     killed: set[int] = set()
@@ -359,19 +364,15 @@ async def _reap_orphans(live: Collection[int]) -> int:
             await asyncio.sleep(_REAP_PAUSE)
         table = _proc_table()
         children: dict[int, list[int]] = {}
-        for pid, (ppid, _) in table.items():
+        for pid, (ppid, _, _) in table.items():
             children.setdefault(ppid, []).append(pid)
         mine = [pid for pid in children.get(me, []) if pid not in live]
-        for pid in mine:
-            if table[pid][1] in _DEAD:
-                with suppress(ChildProcessError, ProcessLookupError):
-                    os.waitpid(pid, os.WNOHANG)
-        orphans = [pid for pid in mine if table[pid][1] not in _DEAD]
-        if not orphans:
+        if not mine:
             return len(killed)
         if rounds == _REAP_ROUNDS:
-            _log.warning("sandbox.reap_failed", left=len(orphans))
+            _log.warning("sandbox.reap_failed", left=len(mine))
             raise SandboxError("processes left by the command could not be stopped")
+        orphans = [pid for pid in mine if table[pid][1] not in _DEAD]
         order: list[int] = []  # parents before children
         stack = list(orphans)
         while stack:
@@ -379,18 +380,17 @@ async def _reap_orphans(live: Collection[int]) -> int:
             order.append(pid)
             stack.extend(children.get(pid, []))
         # A live command's group is its leader's pid (`start_new_session`): never signalled.
-        groups: set[int] = set()
-        for pid in order:
-            with suppress(ProcessLookupError, PermissionError):
-                group = os.getpgid(pid)
-                if group not in live and group != own_group:
-                    groups.add(group)
+        groups = {
+            table[pid][2]
+            for pid in (*mine, *order)
+            if pid in table and table[pid][2] not in live and table[pid][2] != own_group
+        }
         _signal_all(order, groups, signal.SIGSTOP)
         _signal_all(order[::-1], groups, signal.SIGKILL)
-        for orphan in orphans:
-            killed.add(orphan)
+        killed.update(orphans)
+        for pid in mine:
             with suppress(ChildProcessError, ProcessLookupError):
-                os.waitpid(orphan, os.WNOHANG)
+                os.waitpid(pid, os.WNOHANG)
         rounds += 1
         await asyncio.sleep(_REAP_PAUSE)
 

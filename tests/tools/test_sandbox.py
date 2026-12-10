@@ -1251,11 +1251,16 @@ def test_a_fork_hopping_grandchild_does_not_outlive_the_run(tmp_path: Path) -> N
     assert not marker.exists()
 
 
+_Table = dict[int, tuple[int, str, int]]  # pid -> (ppid, state, pgrp)
+
+
 def _fake_procs(
-    monkeypatch: pytest.MonkeyPatch, table: Callable[[], dict[int, tuple[int, str]]]
-) -> list[tuple[str, int, int]]:
-    """Stub the process table and every signal; returns (call, target, signal) in order."""
+    monkeypatch: pytest.MonkeyPatch, table: Callable[[], _Table]
+) -> tuple[list[tuple[str, int, int]], list[int]]:
+    """Stub the process table and every signal. Returns the (call, target, signal) sent,
+    in order, and the pids waited for; a waited-for pid leaves later scans."""
     sent: list[tuple[str, int, int]] = []
+    reaped: list[int] = []
 
     def kill(pid: int, sig: int) -> None:
         sent.append(("kill", pid, sig))
@@ -1263,18 +1268,18 @@ def _fake_procs(
     def killpg(group: int, sig: int) -> None:
         sent.append(("killpg", group, sig))
 
-    def getpgid(pid: int) -> int:
-        return pid
-
     def waitpid(pid: int, flags: int) -> tuple[int, int]:
-        return (0, 0)
+        reaped.append(pid)
+        return (pid, 0)
 
-    monkeypatch.setattr(sandbox, "_proc_table", table)
+    def scan() -> _Table:
+        return {pid: entry for pid, entry in table().items() if pid not in reaped}
+
+    monkeypatch.setattr(sandbox, "_proc_table", scan)
     monkeypatch.setattr(os, "kill", kill)
     monkeypatch.setattr(os, "killpg", killpg)
-    monkeypatch.setattr(os, "getpgid", getpgid)
     monkeypatch.setattr(os, "waitpid", waitpid)
-    return sent
+    return sent, reaped
 
 
 _reap = sandbox._reap_orphans  # pyright: ignore[reportPrivateUsage]
@@ -1282,9 +1287,9 @@ _reap = sandbox._reap_orphans  # pyright: ignore[reportPrivateUsage]
 
 def test_the_reap_stops_every_process_before_killing_any(monkeypatch: pytest.MonkeyPatch) -> None:
     me = os.getpid()
-    empty: dict[int, tuple[int, str]] = {}
-    rounds = iter([{100: (me, "S"), 101: (100, "R"), 102: (101, "S")}])
-    sent = _fake_procs(monkeypatch, lambda: next(rounds, empty))
+    empty: _Table = {}
+    rounds = iter([{100: (me, "S", 100), 101: (100, "R", 100), 102: (101, "S", 102)}])
+    sent, _ = _fake_procs(monkeypatch, lambda: next(rounds, empty))
 
     assert asyncio.run(_reap(set())) == 1
 
@@ -1294,25 +1299,62 @@ def test_the_reap_stops_every_process_before_killing_any(monkeypatch: pytest.Mon
     assert set(signals[first_kill:]) == {signal.SIGKILL}
     stopped = {pid for call, pid, sig in sent if call == "kill" and sig == signal.SIGSTOP}
     assert stopped == {100, 101, 102}
+    groups = {pid for call, pid, sig in sent if call == "killpg" and sig == signal.SIGSTOP}
+    assert groups == {100, 102}
 
 
 def test_the_reap_fails_closed_when_orphans_keep_coming(monkeypatch: pytest.MonkeyPatch) -> None:
     me = os.getpid()
     pids = iter(range(1000, 100000))
-    _fake_procs(monkeypatch, lambda: {next(pids): (me, "R")})  # a new pid every scan
+
+    def table() -> _Table:
+        pid = next(pids)
+        return {pid: (me, "R", pid)}  # a new pid every scan
+
+    _fake_procs(monkeypatch, table)
 
     with pytest.raises(SandboxError, match="could not be stopped"):
         asyncio.run(_reap(set()))
 
 
-def test_the_reap_leaves_zombies_to_waitpid_and_live_commands_alone(
+def test_the_reap_waits_for_zombies_and_leaves_live_commands_alone(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     me = os.getpid()
-    sent = _fake_procs(monkeypatch, lambda: {200: (me, "Z"), 300: (me, "S"), 301: (300, "S")})
+    sent, reaped = _fake_procs(
+        monkeypatch, lambda: {200: (me, "Z", 200), 300: (me, "S", 300), 301: (300, "S", 300)}
+    )
 
     assert asyncio.run(_reap({300})) == 0
-    assert sent == []
+    assert reaped == [200]
+    assert not [target for _, target, _ in sent if target in {300, 301}]
+
+
+def test_the_reap_stops_the_group_of_a_zombie_whose_successor_it_never_saw(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # A process that forks and exits faster than /proc can be read leaves only zombies
+    # in the scan; its live successor is in the same process group.
+    me = os.getpid()
+    empty: _Table = {}
+    rounds = iter([{500: (me, "Z", 500), 501: (me, "Z", 500)}])
+    sent, reaped = _fake_procs(monkeypatch, lambda: next(rounds, empty))
+
+    asyncio.run(_reap(set()))
+
+    assert sent.index(("killpg", 500, signal.SIGSTOP)) < sent.index(("killpg", 500, signal.SIGKILL))
+    assert sorted(reaped) == [500, 501]
+
+
+def test_a_scan_that_found_zombies_is_followed_by_another(monkeypatch: pytest.MonkeyPatch) -> None:
+    me = os.getpid()
+    empty: _Table = {}
+    rounds = iter([{500: (me, "Z", 500)}, {600: (me, "R", 700)}])
+    sent, _ = _fake_procs(monkeypatch, lambda: next(rounds, empty))
+
+    assert asyncio.run(_reap(set())) == 1
+    assert ("kill", 600, signal.SIGKILL) in sent
+    assert ("killpg", 700, signal.SIGKILL) in sent
 
 
 def test_run_command_fails_closed_when_the_reap_fails(

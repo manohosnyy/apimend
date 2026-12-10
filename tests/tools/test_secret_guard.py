@@ -1038,3 +1038,34 @@ def test_new_and_deleted_files_skip_the_deletion_rule() -> None:
     for before, after in ((None, "key = 'x'\n"), ("key = 'x'\nkey = load()\n", None)):
         details = [v.detail for v in _removed(before, after)]
         assert not any("assignments removed" in d for d in details)
+
+
+def test_swapping_an_imported_credential_name_is_a_violation() -> None:
+    before = "from creds import stripe_test_key\nk = stripe_test_key\n"
+    after = "from creds import stripe_live_key\nk = stripe_live_key\n"
+    [violation] = find_python_violations("m.py", before, after)
+    assert violation.rule == "secret_reference_changed"
+    assert "import creds.stripe_live_key" in violation.detail
+
+
+def test_swapping_a_module_attribute_credential_is_a_violation() -> None:
+    before = "import creds\nk = creds.stripe_test_key\n"
+    after = "import creds\nk = creds.stripe_live_key\n"
+    [violation] = find_python_violations("m.py", before, after)
+    assert violation.rule == "secret_reference_changed"
+    assert "attribute creds.stripe_live_key" in violation.detail
+
+
+def test_self_attributes_and_non_credential_imports_pass() -> None:
+    before = "from urls import BASE\nclass C:\n    def f(self):\n        return self.api_key\n"
+    after = (
+        "from urls import BASE_V2\n"
+        "class C:\n    def f(self):\n        a = self.api_key\n        return self.api_key\n"
+    )
+    assert find_python_violations("m.py", before, after) == []
+
+
+def test_moving_an_imported_credential_read_within_its_statement_passes() -> None:
+    before = 'import creds\nh = f"token {creds.key}"\n'
+    after = 'import creds\nh = f"Bearer {creds.key}"\n'
+    assert find_python_violations("m.py", before, after) == []

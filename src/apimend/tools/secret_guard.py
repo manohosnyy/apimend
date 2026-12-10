@@ -604,6 +604,7 @@ class _SecretReferences:
         self._env_objects = set(_ENV_OBJECTS)
         self._env_getters = set(_ENV_GETTERS)
         self._stores: set[str] = set()
+        self._imported: set[str] = set()
         self._consumed: set[int] = set()
         self._parents = _parents(tree)
         assigned = _assignments(tree)
@@ -623,9 +624,11 @@ class _SecretReferences:
         for node in ast.walk(tree):
             if isinstance(node, ast.Import):
                 self._os |= {a.asname for a in node.names if a.name == "os" and a.asname}
+                self._imported |= {(a.asname or a.name).split(".")[0] for a in node.names}
             elif isinstance(node, ast.ImportFrom):
                 for alias in node.names:
                     bound = alias.asname or alias.name
+                    self._imported.add(bound)
                     if node.module == "os" and alias.name in _ENV_OBJECTS:
                         self._env_objects.add(bound)
                     elif node.module == "os" and alias.name in _ENV_GETTERS:
@@ -733,6 +736,20 @@ class _SecretReferences:
         elif text is not None and _credential_like(text):
             self._add(node, form.format(store=_last_name(base) or "?", key=text))
 
+    def _imported_attribute(self, node: ast.Attribute) -> None:
+        """`creds.stripe_key`: a credential-like attribute of an imported module. Settings-like
+        stores and the environment object are handled by their own rules."""
+        base = node.value
+        if (
+            isinstance(node.ctx, ast.Load)
+            and isinstance(base, ast.Name)
+            and base.id in self._imported
+            and not self._is_store(base)
+            and not self._is_env_object(base)
+            and _credential_like(node.attr)
+        ):
+            self._add(node, f"attribute {base.id}.{node.attr}")
+
     def _collect(self, tree: ast.Module) -> None:
         nodes = list(ast.walk(tree))
         for node in nodes:
@@ -748,6 +765,13 @@ class _SecretReferences:
                 self._store(node, node.value, node.slice, "{store}[{key}]")
             elif isinstance(node, ast.Attribute):
                 self._store(node, node.value, node.attr, "{store}.{key}")
+                self._imported_attribute(node)
+            elif isinstance(node, ast.ImportFrom):
+                module = "." * node.level + (node.module or "")
+                for alias in node.names:
+                    if _credential_like(alias.name):
+                        # `from creds import stripe_key`: a credential name taken by import.
+                        self._add(node, f"import {module}.{alias.name}")
             if (
                 isinstance(node, ast.Name)
                 and isinstance(node.ctx, ast.Load)

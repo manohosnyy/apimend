@@ -26,7 +26,13 @@ from apimend.agents.base import (
     make_agent,
     run_structured,
 )
-from apimend.agents.repo_tools import READ_TOOLS, repo_data, sanitize
+from apimend.agents.repo_tools import (
+    MAX_MANIFEST_CHARS,
+    READ_TOOLS,
+    manifest_data,
+    repo_data,
+    sanitize,
+)
 from apimend.errors import AgentError, BudgetExceededError
 from apimend.log import get_logger
 from apimend.models import (
@@ -269,8 +275,11 @@ def build_prompt(
     )
     lines = [
         f"Changed operation: {operation} (change {event.change_id})",
-        f"Summary: {event.summary}",
-        f"Changed part: {event.location} {event.pointer}",
+        f"Changed part: {event.location}",
+        "<manifest-data>",
+        f"Pointer: {manifest_data(event.pointer, MAX_MANIFEST_CHARS)}",
+        f"Summary: {manifest_data(event.summary, MAX_MANIFEST_CHARS)}",
+        "</manifest-data>",
         f"API servers: {', '.join(servers) or 'none'}",
     ]
     if event.sdk_symbols:

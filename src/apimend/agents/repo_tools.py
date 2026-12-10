@@ -66,22 +66,47 @@ def sanitize(text: str, limit: int) -> str:
     return collapsed if len(collapsed) <= limit else collapsed[: limit - 1] + "…"
 
 
-_LT_LIKE = "<\uff1c\ufe64"
+# `<` and the characters that render like it (single guillemet, angle brackets).
+_LT_LIKE = "<\uff1c\ufe64\u2039\u2329\u3008\u27e8"
 _DASHES = {ord(c): "-" for c in "\u2010\u2011\u2012\u2013\u2014\u2015\u2212\ufe63\uff0d"}
 _CLOSE_TARGETS = ("/manifest-data", "/repo-data")
-_SLASH_LIKE = str.maketrans({"\u2044": "/", "\uff0f": "/"})
+_SLASH_LIKE = str.maketrans(dict.fromkeys("\u2044\uff0f\u2215\u29f8\u2571", "/"))
+# Unicode's Default_Ignorable_Code_Point characters that are not format (Cf) ones:
+# combining grapheme joiner, Hangul fillers, Khmer inherent vowels, Mongolian
+# variation selectors, variation selectors and the reserved ignorable ranges.
+_IGNORABLE_RANGES = (
+    (0x034F, 0x034F),
+    (0x115F, 0x1160),
+    (0x17B4, 0x17B5),
+    (0x180B, 0x180F),
+    (0x2065, 0x2065),
+    (0x3164, 0x3164),
+    (0xFE00, 0xFE0F),
+    (0xFFA0, 0xFFA0),
+    (0xFFF0, 0xFFF8),
+    (0xE0000, 0xE0FFF),
+)
+
+
+def _ignorable(ch: str) -> bool:
+    """Renders as nothing: a format character or another default-ignorable one."""
+    if unicodedata.category(ch) == "Cf":
+        return True
+    cp = ord(ch)
+    return any(low <= cp <= high for low, high in _IGNORABLE_RANGES)
 
 
 def _closes_a_data_block(text: str, start: int) -> bool:
     """Whether the text from `start` (just after a `<`-like character) reads as
-    `/manifest-data` or `/repo-data` once compatibility forms are folded and invisible
-    characters, spaces and look-alike hyphens are ignored. It stops at the first
+    `/manifest-data` or `/repo-data` once compatibility forms and the listed slash and
+    hyphen look-alikes are folded and default-ignorable characters and spaces are
+    skipped. It stops at the first
     significant character that rules a match out, so padding costs one pass."""
     probe = ""
     for pos in range(start, len(text)):
         ch = text[pos]
         for folded in unicodedata.normalize("NFKC", ch).translate(_DASHES).translate(_SLASH_LIKE):
-            if unicodedata.category(folded) == "Cf" or folded.isspace():
+            if _ignorable(folded) or folded.isspace():
                 continue
             probe += folded.casefold()
             if not any(t.startswith(probe) or probe.startswith(t) for t in _CLOSE_TARGETS):
@@ -116,5 +141,6 @@ def repo_data(text: str) -> str:
 
 def manifest_data(text: str, limit: int) -> str:
     """Registry or Planner text for a prompt: sanitized, cut to `limit`, and unable to
-    close the `<manifest-data>` block (or the `<repo-data>` one)."""
-    return _escape_close_tags(sanitize(unicodedata.normalize("NFKC", text), limit))
+    close the `<manifest-data>` block (or the `<repo-data>` one). It is not normalized:
+    the Fixer copies values from it into code (`µs`, full-width text)."""
+    return _escape_close_tags(sanitize(text, limit))

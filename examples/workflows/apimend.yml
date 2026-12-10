@@ -30,6 +30,8 @@ jobs:
           # apimend passes it to git itself, only for its own push.
           persist-credentials: false
       - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6.8.0
+        with:
+          enable-cache: false
       - name: Install the repo's own environment (its tests run during verification)
         run: uv sync --locked
       # Third-party actions are pinned to commit SHAs (this job can push and open PRs);

@@ -43,8 +43,9 @@ inputs:
     default: ""
   github-token:
     description: >
-      Token for pushing the branch and opening PRs and issues. Never passed to the
-      repo's tests.
+      Token for pushing the branch and opening PRs and issues. Kept out of the
+      environment the repo's tests start with. Code in your repository or its
+      dependencies can still reach it during a run.
     required: false
     default: ${{ github.token }}
   model-env:
@@ -60,6 +61,8 @@ runs:
   using: composite
   steps:
     - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6.8.0
+      with:
+        enable-cache: false
     # The token goes to apimend through a private file it deletes on start, so it is
     # never in the environment of the process that runs the repo's tests (which could
     # read a parent's environment through /proc).

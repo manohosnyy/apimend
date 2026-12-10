@@ -568,6 +568,8 @@ def test_non_root_refuses_an_ancestor_owned_by_the_user(monkeypatch: pytest.Monk
 # --- macOS: /usr/bin/git is an xcrun shim -------------------------------------------
 
 _DEV_GIT = "/opt/dev/usr/bin/git"
+_XCODE_GIT = "/Applications/Xcode.app/Contents/Developer/usr/bin/git"
+_CLT_GIT = "/Library/Developer/CommandLineTools/usr/bin/git"
 
 
 def _trust_all(path: str, *, directory: bool = False) -> str:
@@ -644,16 +646,22 @@ def test_on_macos_a_failed_xcrun_names_apimend_git(
     assert "xcode-select" in str(info.value)
 
 
-_XCODE_GIT = "/Applications/Xcode.app/Contents/Developer/usr/bin/git"
-_CLT_GIT = "/Library/Developer/CommandLineTools/usr/bin/git"
-
-
 @pytest.mark.usefixtures("fresh_git_cache")
 def test_on_macos_an_untrusted_xcode_git_falls_back_to_the_command_line_tools(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     # /Applications is admin-writable, so the git inside Xcode.app fails the rule.
     _fake_xcrun(monkeypatch, found=_XCODE_GIT, untrusted=(_XCODE_GIT,))
+    monkeypatch.setattr(sys, "platform", "darwin")
+
+    assert sandbox.trusted_git() == _CLT_GIT
+
+
+@pytest.mark.usefixtures("fresh_git_cache")
+def test_on_macos_a_failed_xcrun_falls_back_to_the_command_line_tools(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _fake_xcrun(monkeypatch, returncode=1, found="")
     monkeypatch.setattr(sys, "platform", "darwin")
 
     assert sandbox.trusted_git() == _CLT_GIT

@@ -344,8 +344,8 @@ def _signal_all(pids: Sequence[int], groups: Collection[int], sig: int) -> None:
 
 async def _reap_orphans(live: Collection[int]) -> int:
     """Stop, then kill and reap, every child of apimend not in `live`, with its
-    descendants and their process groups. Returns how many live such children were
-    killed.
+    descendants and their process groups. Returns how many running (non-zombie) such
+    children were killed.
 
     Each round stops everything it finds before it kills anything: a stopped process
     cannot fork, so one that keeps forking and exiting to change its pid is held still.

@@ -1321,13 +1321,21 @@ def test_the_reap_waits_for_zombies_and_leaves_live_commands_alone(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     me = os.getpid()
+    own = os.getpgrp()
     sent, reaped = _fake_procs(
-        monkeypatch, lambda: {200: (me, "Z", 200), 300: (me, "S", 300), 301: (300, "S", 300)}
+        monkeypatch,
+        lambda: {
+            200: (me, "Z", 200),
+            201: (me, "Z", 300),  # in a live command's group
+            202: (me, "Z", own),  # in apimend's own group
+            300: (me, "S", 300),
+            301: (300, "S", 300),
+        },
     )
 
     assert asyncio.run(_reap({300})) == 0
-    assert reaped == [200]
-    assert not [target for _, target, _ in sent if target in {300, 301}]
+    assert sorted(reaped) == [200, 201, 202]
+    assert not [target for _, target, _ in sent if target in {300, 301, own}]
 
 
 def test_the_reap_stops_the_group_of_a_zombie_whose_successor_it_never_saw(

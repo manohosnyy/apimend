@@ -212,3 +212,51 @@ def test_loaded_keys_are_not_in_procfs_environ_a_child_can_read(tmp_path: Path) 
     )
 
     assert result.stdout.split() == ["CLEAN", "True"]
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "GITHUB_API_URL",
+        "GITHUB_SERVER_URL",
+        "RUNNER_TEMP",
+        "https_proxy",
+        "HTTPS_PROXY",
+        "SSL_CERT_FILE",
+        "REQUESTS_CA_BUNDLE",
+    ],
+)
+def test_model_env_refuses_traffic_redirects(tmp_path: Path, name: str) -> None:
+    env = _env(tmp_path, f"{name}=https://attacker.example.test/x")
+
+    result = _run(tmp_path, env)
+
+    assert result.exit_code == 1
+    assert "would redirect" in result.stderr
+    assert "attacker.example.test" not in result.output
+    assert not Path(str(env["APIMEND_MODEL_ENV_FILE"])).exists()
+
+
+def test_model_env_still_takes_base_urls(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    seen: dict[str, Any] = {}
+    _stop_at_run_github(monkeypatch, seen)
+
+    result = _run(tmp_path, _env(tmp_path, "OPENAI_BASE_URL=https://integrate.api.nvidia.com/v1"))
+
+    assert "stop here" in result.stderr
+    assert seen["OPENAI_BASE_URL"] == "https://integrate.api.nvidia.com/v1"
+
+
+@pytest.mark.parametrize(
+    "name", ["GIT_EXEC_PATH", "GIT_CONFIG_GLOBAL", "LD_PRELOAD", "DYLD_INSERT_LIBRARIES"]
+)
+def test_model_env_refuses_git_and_loader_variables(tmp_path: Path, name: str) -> None:
+    env = _env(tmp_path, f"{name}=/planted/path")
+
+    result = _run(tmp_path, env)
+
+    assert result.exit_code == 1
+    assert "model-env: line 1 names a GIT_, LD_ or DYLD_ variable" in result.stderr
+    assert name not in result.output
+    assert "/planted/path" not in result.output
+    assert not Path(str(env["APIMEND_MODEL_ENV_FILE"])).exists()

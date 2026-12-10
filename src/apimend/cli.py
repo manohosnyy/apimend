@@ -293,6 +293,22 @@ def scan(
 
 _OWN_CREDENTIALS = frozenset({"GITHUB_TOKEN", "GH_TOKEN"})
 _OWN_PREFIXES = ("ACTIONS_", "APIMEND_GITHUB_")
+# Names that would send apimend's GitHub or network traffic somewhere else.
+_REDIRECT_PREFIXES = ("GITHUB_", "RUNNER_")
+# Names that would change which code git or the dynamic loader runs for apimend itself.
+_LOADER_PREFIXES = ("GIT_", "LD_", "DYLD_")
+_REDIRECT_NAMES = frozenset(
+    {
+        "HTTP_PROXY",
+        "HTTPS_PROXY",
+        "ALL_PROXY",
+        "NO_PROXY",
+        "SSL_CERT_FILE",
+        "SSL_CERT_DIR",
+        "REQUESTS_CA_BUNDLE",
+        "CURL_CA_BUNDLE",
+    }
+)
 
 
 _ENV_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
@@ -334,6 +350,13 @@ def _load_model_env() -> frozenset[str]:
             raise ConfigError(f"model-env: line {number} names an APIMEND_ setting")
         if name.startswith(_OWN_PREFIXES):
             raise ConfigError(f"model-env: line {number} names an ACTIONS_ variable")
+        if name.upper() in _REDIRECT_NAMES or name.startswith(_REDIRECT_PREFIXES):
+            raise ConfigError(
+                f"model-env: line {number} names a variable that would redirect "
+                "apimend's GitHub or network traffic"
+            )
+        if name.upper().startswith(_LOADER_PREFIXES):
+            raise ConfigError(f"model-env: line {number} names a GIT_, LD_ or DYLD_ variable")
         if not value:
             raise ConfigError(
                 f"model-env: line {number} has an empty value (is the secret or variable set?)"

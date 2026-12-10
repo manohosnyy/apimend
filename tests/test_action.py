@@ -316,10 +316,6 @@ def test_respond_workflow_has_per_pr_concurrency_and_no_persisted_credentials() 
         "pull-requests": "write",
         "issues": "write",
     }
-    assert workflow["concurrency"] == {
-        "group": "apimend-pr-${{ github.event.issue.number || github.event.pull_request.number }}",
-        "cancel-in-progress": False,
-    }
     job = workflow["jobs"]["respond"]
     assert "Bot" in job["if"]
     assert "issue.pull_request" in job["if"]
@@ -364,3 +360,36 @@ def test_action_entrypoint_target_exists_and_is_executable() -> None:
     assert target == ENTRYPOINT
     assert target.is_file()
     assert os.access(target, os.X_OK)
+
+
+@pytest.mark.parametrize("path", [ACTION, WORKFLOW, RESPOND_WORKFLOW])
+def test_setup_uv_never_saves_a_cache(path: Path) -> None:
+    document = _yaml(path)
+    steps = (
+        document["runs"]["steps"]
+        if path == ACTION
+        else [s for job in document["jobs"].values() for s in job["steps"]]
+    )
+    uv_steps = [s for s in steps if str(s.get("uses", "")).startswith("astral-sh/setup-uv@")]
+
+    assert uv_steps
+    assert all(s["with"]["enable-cache"] is False for s in uv_steps)
+
+
+def test_respond_workflow_runs_only_for_trusted_commenters() -> None:
+    workflow = _yaml(RESPOND_WORKFLOW)
+    job = workflow["jobs"]["respond"]
+
+    assert "author_association" in job["if"]
+    assert all(role in job["if"] for role in ("OWNER", "MEMBER", "COLLABORATOR"))
+    assert "concurrency" not in workflow
+    assert job["concurrency"] == {
+        "group": "apimend-pr-${{ github.event.issue.number || github.event.pull_request.number }}",
+        "cancel-in-progress": False,
+    }
+
+
+def test_github_token_description_makes_no_promise_it_cannot_keep() -> None:
+    description = _yaml(ACTION)["inputs"]["github-token"]["description"]
+
+    assert "Never passed" not in description

@@ -14,19 +14,21 @@ permissions:
   pull-requests: write
   issues: write
 
-# One run per PR at a time, so two comments never race to push the same branch.
-concurrency:
-  group: apimend-pr-${{ github.event.issue.number || github.event.pull_request.number }}
-  cancel-in-progress: false
-
 jobs:
   respond:
+    # One run per PR at a time, so two comments never race to push the same branch. On
+    # the job, after `if:`, so a skipped run (an outsider's comment) never joins the group.
+    concurrency:
+      group: apimend-pr-${{ github.event.issue.number || github.event.pull_request.number }}
+      cancel-in-progress: false
     # Only saves runner minutes: apimend re-checks the commenter, the PR and the event.
     # A missing field is null in an expression, so each side is true when it does not apply.
     # The label sits on `issue` for comments and on `pull_request` for reviews.
     if: >-
       github.event.comment.user.type != 'Bot' &&
       github.event.review.user.type != 'Bot' &&
+      contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'),
+      github.event.comment.author_association || github.event.review.author_association) &&
       (github.event_name != 'issue_comment' || github.event.issue.pull_request) &&
       (contains(github.event.issue.labels.*.name, 'apimend') ||
       contains(github.event.pull_request.labels.*.name, 'apimend'))
@@ -43,6 +45,8 @@ jobs:
           # Keep the token out of .git/config, where the repo's tests could read it.
           persist-credentials: false
       - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6.8.0
+        with:
+          enable-cache: false
       - name: Install the repo's own environment (its tests run during verification)
         run: uv sync --locked
       - uses: manohosnyy/apimend@v0.1.0

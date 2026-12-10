@@ -215,11 +215,36 @@ def _inert_refs(text: str) -> str:
     return _MENTION_OR_REF.sub(lambda m: m.group(0) + WORD_JOINER, text)
 
 
+def _links_inert(text: str) -> str:
+    """Escape backslashes and brackets so untrusted text cannot form a link or image."""
+    return text.replace("\\", "\\\\").replace("[", "\\[").replace("]", "\\]")
+
+
+_WWW = re.compile(r"\bwww\.", re.IGNORECASE)
+
+
+def _inert_urls(text: str) -> str:
+    """Break `scheme://` and `www.` so GitHub does not autolink bare URLs."""
+    return _WWW.sub(lambda m: m.group(0)[:-1] + "\\[.\\]", text.replace("://", "\\[:\\]//"))
+
+
+def _untrusted(text: str) -> str:
+    """Untrusted text (manifest, model or tool output) as one inert line: escaped, no link,
+    no mention or reference, no autolinked URL. Brackets are escaped before the table
+    escape, so the backslash in `\\|` is not doubled."""
+    return _inert_urls(_inert_refs(_cell(_links_inert(text))))
+
+
+def _untrusted_block(text: str) -> str:
+    """The same as `_untrusted`, keeping newlines (for the multi-line summary)."""
+    return _inert_urls(_inert_refs(_text(_links_inert(text))))
+
+
 def _learned_section(state: RunState) -> list[str]:
     if not state.learned_rules:
         return []
     lines = ["## Learned from past reviews", ""]
-    lines += [f"- {_inert_refs(_cell(r.text))} (from #{r.pr})" for r in state.learned_rules]
+    lines += [f"- {_untrusted(r.text)} (from #{r.pr})" for r in state.learned_rules]
     lines += [
         "",
         "A rule in `.apimend.yml` `conventions:` overrides these; "
@@ -232,7 +257,7 @@ def _learned_section(state: RunState) -> list[str]:
 def _notes_section(state: RunState) -> list[str]:
     if not state.notes:
         return []
-    return ["## Notes", "", *(f"- {_cell(n)}" for n in state.notes), ""]
+    return ["## Notes", "", *(f"- {_untrusted(n)}" for n in state.notes), ""]
 
 
 def _scalar(value: object) -> str:
@@ -255,19 +280,19 @@ def _transform_notes(event: ChangeEvent, test_files: Sequence[str] = ()) -> list
         elif isinstance(spec, RemoveFieldSpec):
             if spec.replacement_note:
                 notes.append(
-                    f"**Removed:** `{_code(spec.pointer)}`: {_cell(spec.replacement_note)}"
+                    f"**Removed:** `{_code(spec.pointer)}`: {_untrusted(spec.replacement_note)}"
                 )
         elif isinstance(spec, ChangeTypeSpec):
             note = (
                 f"**Type change:** `{_code(spec.pointer)}` "
-                f"{_cell(spec.from_type)} → {_cell(spec.to_type)}"
+                f"{_untrusted(spec.from_type)} → {_untrusted(spec.to_type)}"
             )
             if spec.convert:
-                note += f" ({_cell(spec.convert)})"
+                note += f" ({_untrusted(spec.convert)})"
             notes.append(note)
         elif isinstance(spec, ErrorContractChangeSpec):
             parts = [
-                f"{label} {_cell(', '.join(codes))}"
+                f"{label} {_untrusted(', '.join(codes))}"
                 for label, codes in (
                     ("added", spec.added_codes),
                     ("removed", spec.removed_codes),
@@ -302,13 +327,13 @@ def _change_section(state: RunState, event: ChangeEvent, decision: Decision) -> 
     meta = f"**Operation:** `{_code(str(event.operation))}` · **Fixability:** `{event.fixability}`"
     if event.sunset_at:
         meta += f" · **Sunset:** {event.sunset_at.isoformat()}"
-    lines = [f"### `{event.change_id}`", "", _text(event.summary.strip()), "", meta, ""]
+    lines = [f"### `{event.change_id}`", "", _untrusted_block(event.summary.strip()), "", meta, ""]
     lines += [f"**Routing:** {_cell('; '.join(decision.reasons))}", ""]
     lines += [f"**Edited by:** {edited_by(list(outcomes.values()))}", ""]
     if needs_admin(event):
         lines += ["**Admin action needed:** no code change in this repo fixes this.", ""]
     if event.guidance:
-        lines += [f"> {_cell(event.guidance.strip())}", ""]
+        lines += [f"> {_untrusted(event.guidance.strip())}", ""]
     test_files = state.patch.test_expectations.get(event.change_id, []) if state.patch else []
     notes = _transform_notes(event, test_files)
     if notes:
@@ -323,7 +348,7 @@ def _change_section(state: RunState, event: ChangeEvent, decision: Decision) -> 
     for site in impact.call_sites if impact else []:
         outcome = outcomes.get((site.file, site.line, site.column))
         status = outcome.status if outcome else "not changed"
-        detail = _cell(outcome.detail) if outcome else ""
+        detail = _untrusted(outcome.detail) if outcome else ""
         lines.append(
             f"| {_cell(site.file)}:{site.line}:{site.column} | {_cell(site.client)} | {status} "
             f"| {detail} |"
@@ -335,7 +360,7 @@ def _verification_section(report: VerificationReport | None) -> list[str]:
     if report is None:
         return ["## Verification", "", "No fix was applied, so nothing was verified.", ""]
     lines = ["## Verification", "", "| Check | Status | Summary |", "|---|---|---|"]
-    lines += [f"| {c.name} | {c.status} | {_cell(c.summary)} |" for c in report.checks]
+    lines += [f"| {c.name} | {c.status} | {_untrusted(c.summary)} |" for c in report.checks]
     lines.append("")
     if report.contract_violations:
         lines += ["**Contract violations**", ""]
@@ -348,7 +373,7 @@ def _verification_section(report: VerificationReport | None) -> list[str]:
         # Model text: escaped, never masked (it carries no request values).
         lines += ["**Critic objections**", ""]
         lines += [
-            f"- {_cell(o.file or '?')}:{o.line or '?'}: {_cell(o.problem)}"
+            f"- {_untrusted(o.file or '?')}:{o.line or '?'}: {_untrusted(o.problem)}"
             for o in report.objections
         ]
         lines.append("")
@@ -514,26 +539,17 @@ _OPPORTUNITIES_HEADING = "## Related API opportunities"
 _FOOTER = "---\n\n" + _NEVER_MERGES
 
 
-def _links_inert(text: str) -> str:
-    """Escape backslashes and brackets so manifest text cannot form a link or image."""
-    return text.replace("\\", "\\\\").replace("[", "\\[").replace("]", "\\]")
-
-
-def _manifest(text: str) -> str:
-    """Manifest text (community-written) as one inert line: escaped, no link, no mention."""
-    return _inert_refs(_links_inert(_cell(text)))
-
-
 def _digest_entry(entry: DigestEntry) -> list[str]:
     lines = [
-        f"### {_manifest(entry.provider)} {_manifest(entry.release)}: {_manifest(entry.change_id)}",
+        f"### {_untrusted(entry.provider)} {_untrusted(entry.release)}: "
+        f"{_untrusted(entry.change_id)}",
         "",
         # A fixed prefix: a summary alone on its line could open a fence or a heading.
-        f"**Summary:** {_manifest(entry.summary)}",
+        f"**Summary:** {_untrusted(entry.summary)}",
         "",
-        f"**Benefit:** {_manifest(entry.benefit)}",
+        f"**Benefit:** {_untrusted(entry.benefit)}",
         "",
-        f"Suggested when: {_manifest(entry.suggest_when)}",
+        f"Suggested when: {_untrusted(entry.suggest_when)}",
         "",
     ]
     if entry.sites:
@@ -589,7 +605,7 @@ def with_opportunities(body: str, opportunities: Sequence[Opportunity]) -> str:
         [
             _OPPORTUNITIES_HEADING,
             "",
-            *(f"- {_manifest(o.summary)}: {_manifest(o.benefit)}" for o in opportunities),
+            *(f"- {_untrusted(o.summary)}: {_untrusted(o.benefit)}" for o in opportunities),
             "",
             "",
         ]

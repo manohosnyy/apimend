@@ -27,7 +27,7 @@ from apimend.orchestrator.github_run import GitHubTarget, RunResult, run_github
 from apimend.registry.loader import load_manifest
 from apimend.registry.schema import Manifest
 from apimend.tools.github import GitHubClient, parse_meta, render_meta
-from apimend.tools.memory_text import clean_text
+from apimend.tools.memory_text import WORD_JOINER, clean_text
 from apimend.tools.openapi_spec import load_spec, load_spec_document
 from apimend.tools.sandbox import run_git
 
@@ -431,7 +431,7 @@ def test_changed_manifest_reproposes_on_r2_branch_with_note(
     assert len(pulls) == 2
     assert pulls[1].json["head"] == f"{BRANCH}-r2"
     assert result.branch == f"{BRANCH}-r2"
-    note = f"{CHANGE}: re-proposed: the manifest changed since #1 was closed"
+    note = f"{CHANGE}: re-proposed: the manifest changed since #{WORD_JOINER}1 was closed"
     assert note in pulls[1].json["body"]
     meta = parse_meta(pulls[1].json["body"])
     assert meta is not None

@@ -675,3 +675,47 @@ def test_updated_test_expectations_come_from_the_updater_once_per_change() -> No
     assert "Test expectations updated in: `tests/test_billing.py`\n" in pr.body
     assert "test_llm_edit" not in pr.body
     assert "auth.json" not in pr.body
+
+
+_UNTRUSTED_PAYLOADS = [
+    "@acme/security",
+    "[here](https://evil.example)",
+    "![x](https://evil.example/i.png)",
+    "<https://evil.example>",
+    "see https://evil.example now",
+    "www.evil.example",
+]
+
+
+def _untrusted_state(field: str, payload: str) -> RunState:
+    state = _state({A: "draft_pr"}, detail=payload if field == "outcome detail" else "")
+    event = state.events[0]
+    if field == "summary":
+        event = event.model_copy(update={"summary": payload})
+    elif field == "guidance":
+        event = event.model_copy(update={"guidance": payload})
+    update: dict[str, object] = {"events": [event]}
+    if field == "critic objection":
+        assert state.verification is not None
+        objection = CriticObjection(change_id=A, file=payload, line=10, problem=payload)
+        update["verification"] = state.verification.model_copy(update={"objections": [objection]})
+    return state.model_copy(update=update)
+
+
+@pytest.mark.parametrize("field", ["summary", "guidance", "outcome detail", "critic objection"])
+@pytest.mark.parametrize("payload", _UNTRUSTED_PAYLOADS)
+def test_untrusted_text_is_inert_in_the_pr_body(field: str, payload: str) -> None:
+    [pr] = _compose(_untrusted_state(field, payload))
+
+    assert "https://evil.example" not in pr.body
+    assert "www.evil.example" not in pr.body
+    assert "@acme" not in pr.body
+    assert "<https" not in pr.body
+    # Every `](` is escaped, so no link or image can form.
+    assert all(pr.body[i - 1] == "\\" for i in (m.start() for m in re.finditer(r"\]\(", pr.body)))
+
+
+def test_evidence_urls_stay_links() -> None:
+    [pr] = _compose(_state({A: "draft_pr"}))
+
+    assert f"- {EVIDENCE}" in pr.body

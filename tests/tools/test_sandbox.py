@@ -5,7 +5,7 @@ import os
 import shutil
 import sys
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -461,7 +461,13 @@ def test_candidate_under_a_user_owned_directory_is_refused(
 
 
 def _fake_stat(
-    monkeypatch: pytest.MonkeyPatch, real: str, *, bad_dir: str | None, file_uid: int
+    monkeypatch: pytest.MonkeyPatch,
+    real: str,
+    *,
+    bad_dir: str | None,
+    file_uid: int,
+    euid: int = 0,
+    dir_uids: dict[str, int] | None = None,
 ) -> None:
     chain = {real}
     cur = real
@@ -475,9 +481,12 @@ def _fake_stat(
             raise FileNotFoundError(p)
         if p == real:
             return SimpleNamespace(st_mode=0o100755, st_uid=file_uid)
-        return SimpleNamespace(st_mode=0o40775 if p == bad_dir else 0o40755, st_uid=0)
+        return SimpleNamespace(
+            st_mode=0o40775 if p == bad_dir else 0o40755,
+            st_uid=(dir_uids or {}).get(p, 0),
+        )
 
-    monkeypatch.setattr(os, "geteuid", lambda: 0)
+    monkeypatch.setattr(os, "geteuid", lambda: euid)
     monkeypatch.setattr(os, "stat", fake)
 
 
@@ -499,6 +508,53 @@ def test_root_accepts_a_root_owned_chain_and_refuses_the_rest(
             sandbox.trusted_git()
     with monkeypatch.context() as m:
         _fake_stat(m, real, bad_dir=None, file_uid=1000)
+        with pytest.raises(SandboxError):
+            sandbox.trusted_git()
+
+
+def _access_only(path: str | None, *, default: bool = False) -> Callable[..., bool]:
+    def fake(p: str | os.PathLike[str], mode: int) -> bool:
+        return default or os.fspath(p) == path
+
+    return fake
+
+
+def _real_git(monkeypatch: pytest.MonkeyPatch) -> str:
+    monkeypatch.delenv("APIMEND_GIT", raising=False)
+    real = os.path.realpath(sandbox.trusted_git())
+    sandbox.trusted_git.cache_clear()
+    monkeypatch.setenv("APIMEND_GIT", real)
+    return real
+
+
+@pytest.mark.usefixtures("fresh_git_cache")
+def test_non_root_refuses_an_acl_writable_ancestor(monkeypatch: pytest.MonkeyPatch) -> None:
+    real = _real_git(monkeypatch)
+    acl_dir = os.path.dirname(real)
+    with monkeypatch.context() as m:
+        _fake_stat(m, real, bad_dir=None, file_uid=0, euid=1000)
+        m.setattr(os, "access", _access_only(acl_dir))
+        with pytest.raises(SandboxError):
+            sandbox.trusted_git()
+
+
+@pytest.mark.usefixtures("fresh_git_cache")
+def test_root_ignores_access(monkeypatch: pytest.MonkeyPatch) -> None:
+    real = _real_git(monkeypatch)
+    with monkeypatch.context() as m:
+        _fake_stat(m, real, bad_dir=None, file_uid=0, euid=0)
+        m.setattr(os, "access", _access_only(None, default=True))
+        assert sandbox.trusted_git() == real
+
+
+@pytest.mark.usefixtures("fresh_git_cache")
+def test_non_root_refuses_an_ancestor_owned_by_the_user(monkeypatch: pytest.MonkeyPatch) -> None:
+    real = _real_git(monkeypatch)
+    with monkeypatch.context() as m:
+        _fake_stat(
+            m, real, bad_dir=None, file_uid=0, euid=1000, dir_uids={os.path.dirname(real): 1000}
+        )
+        m.setattr(os, "access", _access_only(None))
         with pytest.raises(SandboxError):
             sandbox.trusted_git()
 

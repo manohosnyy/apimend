@@ -81,6 +81,10 @@ def _trusted_real(path: str) -> str | None:
             return None
         if not (st.st_uid == 0 or (euid != 0 and st.st_uid != euid)):
             return None
+        # access(2) honours ACLs, which owner and mode bits do not show. Root passes it
+        # for everything, so it only means something for a non-root user.
+        if euid != 0 and os.access(current, os.W_OK):
+            return None
         parent = os.path.dirname(current)
         if parent == current:
             return real

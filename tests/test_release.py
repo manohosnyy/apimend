@@ -49,6 +49,9 @@ def test_release_checks_tag_against_version_before_publishing() -> None:
     check = names.index("Check the tag matches the version")
     build = next(i for i, r in enumerate(runs) if r.strip() == "uv build")
     assert check < build
+    check_run = runs[check]
+    assert "uv version --short" in check_run
+    assert "$GITHUB_REF_NAME" in check_run
     assert wf["jobs"]["publish"]["needs"] == "build"
     assert wf["jobs"]["github-release"]["needs"] == "publish"
 
@@ -122,3 +125,21 @@ def test_release_setup_uv_never_uses_the_actions_cache() -> None:
     ]
     assert len(setups) == 2
     assert all(s.get("with", {}).get("enable-cache") is False for s in setups)
+
+
+def test_publish_job_downloads_the_built_artifact_and_never_builds() -> None:
+    steps = _steps(_workflow(RELEASE), "publish")
+
+    assert any(str(s.get("uses", "")).startswith("actions/download-artifact@") for s in steps)
+    assert all("uv build" not in s.get("run", "") for s in steps)
+
+
+def test_wheel_smoke_steps_run_under_bash_for_pipefail() -> None:
+    found = 0
+    for path in (RELEASE, CI):
+        for job in _workflow(path)["jobs"].values():
+            for step in job["steps"]:
+                if "apimend registry list" in step.get("run", ""):
+                    found += 1
+                    assert step.get("shell") == "bash", (path, step)
+    assert found == 2

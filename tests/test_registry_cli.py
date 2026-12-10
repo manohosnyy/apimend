@@ -48,7 +48,7 @@ def test_registry_draft_writes_file(tmp_path: Path) -> None:
     path = out / "acmepay" / "acmepay-2026-11-01.yaml"
     assert str(path) in result.stdout
     assert "no watcher model: skeleton only" in result.stderr
-    data = yaml.safe_load(path.read_text())
+    data = yaml.safe_load(path.read_text(encoding="utf-8"))
     assert data["release"]["provenance"] == "generated"
     assert str(data["release"]["published"]) == "2026-10-15"
 
@@ -73,7 +73,7 @@ def test_registry_draft_refuses_existing_output_before_drafting(
     assert result.exit_code == 1
     assert "exists" in result.stderr
     assert calls == []
-    assert existing.read_text() == "kept: true\n"
+    assert existing.read_text(encoding="utf-8") == "kept: true\n"
 
 
 def test_registry_draft_too_large_writes_nothing(
@@ -97,7 +97,7 @@ def test_registry_draft_only(tmp_path: Path) -> None:
     result = runner.invoke(app, [*DRAFT, "--out", str(out), "--only", "/v1/charges/"])
 
     assert result.exit_code == 0, result.output
-    data = yaml.safe_load((out / "acmepay" / "acmepay-2026-11-01.yaml").read_text())
+    data = yaml.safe_load((out / "acmepay" / "acmepay-2026-11-01.yaml").read_text(encoding="utf-8"))
     assert {c["target"]["operation"] for c in data["changes"]} == {"GET /v1/charges/{charge_id}"}
 
 
@@ -140,7 +140,9 @@ def test_registry_draft_rejects_traversal_version(tmp_path: Path) -> None:
 def _offline_manifests() -> list[Path]:
     """Packaged manifests without spec pins: checkable against the fixture specs."""
     # `fixture_from_spec:` (a verification flag) is not a spec pin
-    return [p for p in registry_manifests() if "\n  from_spec:" not in p.read_text()]
+    return [
+        p for p in registry_manifests() if "\n  from_spec:" not in p.read_text(encoding="utf-8")
+    ]
 
 
 def test_registry_check_offline_manifests() -> None:
@@ -169,7 +171,7 @@ def test_registry_check_package_registry(monkeypatch: pytest.MonkeyPatch) -> Non
 
 def test_registry_check_reports_problems(tmp_path: Path) -> None:
     source = registry_manifests()[0].parent / "acmepay-2026-11-01.yaml"
-    data = yaml.safe_load(source.read_text())
+    data = yaml.safe_load(source.read_text(encoding="utf-8"))
     data["changes"][0]["kind"] = "made-up-kind"
     path = tmp_path / "acmepay" / "acmepay-2026-11-01.yaml"
     path.parent.mkdir()
@@ -195,7 +197,7 @@ def test_registry_schema_out_writes_file(tmp_path: Path) -> None:
     out = tmp_path / "manifest.json"
     result = runner.invoke(app, ["registry", "schema", "--out", str(out)])
     assert result.exit_code == 0, result.output
-    assert out.read_text() == schema_text()
+    assert out.read_text(encoding="utf-8") == schema_text()
     assert str(out) in result.stdout
 
 
@@ -208,3 +210,12 @@ def test_registry_list() -> None:
     (github,) = [line for line in lines if line.startswith("github/github-2026-03-10")]
     assert "2022-11-28 -> 2026-03-10" in github
     assert "community" in github
+
+
+def test_registry_schema_out_unwritable(tmp_path: Path) -> None:
+    out = tmp_path / "missing" / "s.json"
+    result = runner.invoke(app, ["registry", "schema", "--out", str(out)])
+
+    assert result.exit_code == 1
+    assert "error: cannot write" in result.output
+    assert "Traceback" not in result.output

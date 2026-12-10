@@ -30,7 +30,7 @@ def _errors(document: Any) -> list[Any]:
 
 
 def test_checked_in_schema_is_current() -> None:
-    assert (ROOT / "schemas/manifest-0.3.json").read_text() == schema_text(), (
+    assert (ROOT / "schemas/manifest-0.3.json").read_text(encoding="utf-8") == schema_text(), (
         "schemas/manifest-0.3.json is stale: "
         "run uv run apimend registry schema --out schemas/manifest-0.3.json"
     )
@@ -51,12 +51,12 @@ def test_schema_version_matches_manifest_format() -> None:
 
 @pytest.mark.parametrize("path", MANIFESTS, ids=lambda p: f"{p.parent.name}/{p.name}")
 def test_every_registry_manifest_validates(path: Path) -> None:
-    assert _errors(yaml.safe_load(path.read_text())) == []
+    assert _errors(yaml.safe_load(path.read_text(encoding="utf-8"))) == []
 
 
 def _github_manifest() -> dict[str, Any]:
     path = next(p for p in MANIFESTS if p.parent.name == "github")
-    return cast("dict[str, Any]", yaml.safe_load(path.read_text()))
+    return cast("dict[str, Any]", yaml.safe_load(path.read_text(encoding="utf-8")))
 
 
 def _extra_key(data: dict[str, Any]) -> None:

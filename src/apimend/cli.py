@@ -921,7 +921,7 @@ def registry_list() -> None:
             release = manifest.release
             typer.echo(
                 f"{manifest_id}  {release.from_version} -> {release.to_version}  "
-                f"{release.provenance}  {len(manifest.changes)} changes"
+                f"{release.provenance}  {_plural(len(manifest.changes), 'change')}"
             )
 
 
@@ -938,5 +938,8 @@ def registry_schema(
         if out is None:
             typer.echo(text, nl=False)
             return
-        out.write_text(text, encoding="utf-8")
+        try:
+            out.write_text(text, encoding="utf-8")
+        except OSError as exc:
+            raise ConfigError(f"cannot write {out}: {exc}") from exc
         typer.echo(str(out))

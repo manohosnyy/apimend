@@ -109,4 +109,5 @@ jobs:
       - name: Build
         run: uv build
       - name: Smoke-test the wheel
+        shell: bash
         run: uv run --isolated --no-project --with dist/*.whl apimend registry list | grep -F github/github-2026-03-10

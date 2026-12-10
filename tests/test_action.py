@@ -352,3 +352,15 @@ def test_action_runs_the_entrypoint_from_its_own_path() -> None:
     main = next(s for s in _yaml(ACTION)["runs"]["steps"] if s.get("name") == "apimend run")
 
     assert main["run"] == '"$GITHUB_ACTION_PATH/action/entrypoint.sh"'
+
+
+def test_action_entrypoint_target_exists_and_is_executable() -> None:
+    main = next(s for s in _yaml(ACTION)["runs"]["steps"] if s.get("name") == "apimend run")
+    prefix = '"$GITHUB_ACTION_PATH/'
+    assert main["run"].startswith(prefix)
+    assert main["run"].endswith('"')
+    target = ROOT / main["run"][len(prefix) : -1]
+
+    assert target == ENTRYPOINT
+    assert target.is_file()
+    assert os.access(target, os.X_OK)

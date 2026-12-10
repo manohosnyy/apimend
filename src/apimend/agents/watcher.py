@@ -85,7 +85,12 @@ from apimend.registry.schema import (
     Transform,
     Versioning,
 )
-from apimend.registry.validation import SpecPair, change_problems
+from apimend.registry.validation import (
+    MAX_FREE_TEXT_CHARS,
+    SpecPair,
+    change_problems,
+    free_text_problem,
+)
 from apimend.tools.openapi_diff import MappedChange, OasdiffChange, map_change
 from apimend.tools.openapi_spec import SpecIndex, operation_excerpt
 from apimend.tools.sources import ProviderSource, ResolvedSpec
@@ -218,7 +223,6 @@ def _json_pointer(pointer: str) -> str:
 
 MAX_DRAFT_CHANGES = 200
 SUMMARY_CHARS = 300
-GUIDANCE_CHARS = 1_000
 MANIFEST_VERSION = "0.3.1"
 _SLUG_CHARS = 60
 
@@ -246,13 +250,35 @@ def _in_scope(path: str | None, only: Sequence[str]) -> bool:
     return not only or (path is not None and any(path.startswith(p) for p in only))
 
 
+def _oasdiff_text(text: str, limit: int, fallback: str, label: str, notes: list[str]) -> str:
+    """oasdiff text as manifest free text: sanitized and cut to `limit`. Text the
+    registry's free-text lint rejects (a URL, an @-mention, ...) is replaced by
+    `fallback`, with a note, so the draft still passes registry checks."""
+    clean = sanitize(text, limit)
+    problem = free_text_problem(clean)
+    if problem is None:
+        return clean
+    notes.append(f"{label}: oasdiff text replaced ({problem})")
+    return fallback
+
+
 def _change(
-    inputs: DraftInputs, mapped: MappedChange, change_slug: str, kinds: KindRegistry
+    inputs: DraftInputs,
+    mapped: MappedChange,
+    change_slug: str,
+    kinds: KindRegistry,
+    notes: list[str],
 ) -> Change:
     kind = kinds.registry_kind(mapped.kind)
     fixability = "report_only" if kind and kind.max_fixability == "report_only" else "assisted"
+    change_id = f"{inputs.source.id}/{inputs.to_spec.version}/{change_slug}"
+    fallback = f"oasdiff reports a {mapped.kind} change; see the spec diff."
+    summary = _oasdiff_text(mapped.text, SUMMARY_CHARS, fallback, f"{change_id} summary", notes)
+    guidance = _oasdiff_text(
+        mapped.text, MAX_FREE_TEXT_CHARS, fallback, f"{change_id} manual.guidance", notes
+    )
     return Change(
-        id=f"{inputs.source.id}/{inputs.to_spec.version}/{change_slug}",
+        id=change_id,
         kind=mapped.kind,
         category=mapped.category,
         severity=mapped.severity,
@@ -264,12 +290,8 @@ def _change(
             pointer=mapped.pointer,
         ),
         fixability=fixability,
-        summary=sanitize(mapped.text, SUMMARY_CHARS),
-        migration=Migration(
-            transforms=[
-                ManualTransform(manual=Manual(guidance=sanitize(mapped.text, GUIDANCE_CHARS)))
-            ]
-        ),
+        summary=summary,
+        migration=Migration(transforms=[ManualTransform(manual=Manual(guidance=guidance))]),
         evidence=[inputs.to_spec.url],
     )
 
@@ -317,11 +339,12 @@ def draft_skeleton(
 
     used: Counter[str] = Counter()
     changes: list[Change] = []
+    text_notes: list[str] = []
     for mapped in mapped_changes:
         base = slug(mapped.kind, mapped.operation.path, mapped.pointer)
         used[base] += 1
         change_slug = base if used[base] == 1 else f"{base}-{used[base]}"
-        changes.append(_change(inputs, mapped, change_slug, kinds))
+        changes.append(_change(inputs, mapped, change_slug, kinds, text_notes))
 
     source = inputs.source
     manifest = Manifest(
@@ -352,7 +375,7 @@ def draft_skeleton(
     ]
     if merged:
         notes.append(f"merged {merged} duplicate oasdiff entries (same kind, operation, pointer)")
-    return manifest, notes
+    return manifest, notes + text_notes
 
 
 # --- drafting: LLM enrichment --------------------------------------------------------
@@ -484,7 +507,7 @@ def _clean_transform(transform: Transform) -> dict[str, Any] | None:
         return None
     data = transform.model_dump(mode="json", by_alias=True, exclude_none=True)
     if isinstance(transform, ManualTransform):
-        data["manual"]["guidance"] = sanitize(transform.manual.guidance, GUIDANCE_CHARS)
+        data["manual"]["guidance"] = sanitize(transform.manual.guidance, MAX_FREE_TEXT_CHARS)
     elif isinstance(transform, AddRequiredFieldTransform):
         data["add_required_field"]["type"] = sanitize(transform.add_required_field.type, 40)
         data["add_required_field"]["value_hint"] = sanitize(
@@ -521,7 +544,7 @@ def _clean_transform(transform: Transform) -> dict[str, Any] | None:
 def _migration(
     transforms: Sequence[Transform], guidance: str | None, hint: str | None
 ) -> dict[str, Any]:
-    clean = sanitize(guidance, GUIDANCE_CHARS) if guidance else None
+    clean = sanitize(guidance, MAX_FREE_TEXT_CHARS) if guidance else None
     cleaned = [_clean_transform(t) for t in transforms]
     kept = [c for c in cleaned if c is not None]
     # One unusable transform voids the migration: the change fails validation and the

@@ -446,3 +446,46 @@ def test_drafted_rename_symbol_with_a_bad_path_is_dropped() -> None:
     for to in ("acmepay", "acmepay.class.x", "acmepay.x()", "acmepay..x", "os.system"):
         body = RenameSymbol.model_construct(from_="acmepay.Charge.create", to=to)
         assert _clean_transform(RenameSymbolTransform.model_construct(rename_symbol=body)) is None
+
+
+def test_long_oasdiff_text_is_cut_to_the_free_text_cap() -> None:
+    from apimend.registry.validation import MAX_FREE_TEXT_CHARS, free_text_problem
+
+    text = "removed the request property `source` " + "x" * 900
+    manifest, notes = draft_skeleton(
+        inputs(), [_entry("request-property-removed", "/v1/a", text)], load_kinds()
+    )
+
+    [change] = manifest.changes
+    transform = change.migration.transforms[0]
+    assert isinstance(transform, ManualTransform)
+    assert len(transform.manual.guidance) <= MAX_FREE_TEXT_CHARS
+    assert free_text_problem(transform.manual.guidance) is None
+    assert free_text_problem(change.summary) is None
+    assert not any("oasdiff text replaced" in n for n in notes)
+
+
+@pytest.mark.parametrize(
+    ("text", "problem"),
+    [
+        ("removed the request property @type", "contains an @-mention"),
+        ("see https://acmepay.example/x for the change", "contains a URL"),
+    ],
+)
+def test_oasdiff_text_the_lint_rejects_is_replaced_with_a_note(text: str, problem: str) -> None:
+    from apimend.registry.validation import free_text_problem
+
+    manifest, notes = draft_skeleton(
+        inputs(), [_entry("request-property-removed", "/v1/a", text)], load_kinds()
+    )
+
+    [change] = manifest.changes
+    transform = change.migration.transforms[0]
+    assert isinstance(transform, ManualTransform)
+    assert free_text_problem(change.summary) is None
+    assert free_text_problem(transform.manual.guidance) is None
+    assert "request-property-removed" in change.summary
+    replaced = [n for n in notes if "oasdiff text replaced" in n]
+    assert len(replaced) == 2
+    assert all(change.id in n and problem in n for n in replaced)
+    assert validate_manifest(manifest, kinds=load_kinds(), specs=None, known_change_ids=()) == []

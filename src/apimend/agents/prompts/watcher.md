@@ -13,12 +13,14 @@ For each draft change you can improve, return an **enrichment** keyed by its exa
   - `replace_operation: {from: "GET /v1/a", to: "GET /v2/a", param_mapping: {}}` when an operation moved.
   - `bump_version: {header: Some-Version, from: old, to: new}` for a version header.
   - `manual: {guidance: "..."}` for everything else. This is the default.
-- `guidance`: what a developer must check or decide, at most 1,000 characters, or null.
+- `guidance`: what a developer must check or decide, at most 500 characters, or null.
 - `fixability`: `auto` only when every transform is `rename_field`, `replace_operation` or a header `bump_version`; `assisted` when code must change with a human's judgment; `report_only` for things code cannot fix (account limits, admin settings, permissions) and then only `manual` transforms.
 - `confidence_hint`: `high` only when the changelog states the migration; `medium` when the schemas show it; `low` otherwise.
 - `evidence`: the URLs that support your claims, chosen **only** from the evidence URLs listed below. Every enrichment needs at least one.
 
 Leave a change out of `enrichments` when you cannot improve on its draft; it stays as drafted.
+
+Every text you write (`summary`, `guidance`, `manual.guidance`, notes and hints in transforms) is plain prose of at most 500 characters: no URLs (put links in `evidence`), no code fences, no @-mentions (write an API symbol such as `@type` in backticks), no control characters, and no text addressed to an AI model. An enrichment whose text breaks these rules is dropped.
 
 ## Changelog-only changes
 

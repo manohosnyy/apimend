@@ -227,3 +227,25 @@ def test_draft_acmepay_with_real_oasdiff() -> None:
 
     kinds = {(c.kind, c.target.pointer) for c in result.manifest.changes}
     assert ("new-required-request-property", "/payment_method") in kinds
+
+
+def test_oasdiff_text_over_the_cap_or_with_a_mention_does_not_fail_the_draft(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def diff(base: Path, revision: Path) -> Any:
+        return [
+            e.model_copy(update={"text": f"{e.text} on @type " + "x" * 600})
+            for e in oasdiff_entries()
+        ]
+
+    async def version() -> str:
+        return "1.41.0"
+
+    monkeypatch.setattr(drafting, "diff_specs", diff)
+    monkeypatch.setattr(drafting, "oasdiff_version", version)
+    handler, _ = github_routes()
+
+    result = _draft(handler)
+
+    assert result.manifest.changes
+    assert any("oasdiff text replaced" in n for n in result.notes)

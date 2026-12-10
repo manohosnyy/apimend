@@ -597,8 +597,8 @@ class _SecretReferences:
     or `_NON_LITERAL`), credential-like keys read from a settings-like store, UPPER_SNAKE
     credential-like string arguments of any call (`get_secret("ACME_KEY")`) and reads of
     credential-like UPPER_SNAKE names (`ACME_SK`), and credential-like names imported or
-    read from an imported module (`from creds import key`, `creds.key`); the bare name
-    `auth` is a helper namespace and not tracked."""
+    read from an imported module (`from creds import key`, `creds.key`); the name
+    `auth` is not tracked where it is used as a namespace or called."""
 
     def __init__(self, tree: ast.Module) -> None:
         self._found: list[tuple[int, int, str, str]] = []
@@ -738,6 +738,13 @@ class _SecretReferences:
         elif text is not None and _credential_like(text):
             self._add(node, form.format(store=_last_name(base) or "?", key=text))
 
+    def _namespace_use(self, node: ast.AST) -> bool:
+        """Used as a helper namespace or called: `requests.auth.X`, `auth(...)`."""
+        parent = self._parents.get(id(node))
+        return (isinstance(parent, ast.Attribute) and parent.value is node) or (
+            isinstance(parent, ast.Call) and parent.func is node
+        )
+
     def _imported_attribute(self, node: ast.Attribute) -> None:
         """`creds.stripe_key`: a credential-like attribute of an imported module. Settings-like
         stores and the environment object are handled by their own rules."""
@@ -748,13 +755,18 @@ class _SecretReferences:
             and base.id in self._imported
             and not self._is_store(base)
             and not self._is_env_object(base)
-            and node.attr.lower() != "auth"
             and _credential_like(node.attr)
+            and not (node.attr.lower() == "auth" and self._namespace_use(node))
         ):
             self._add(node, f"attribute {base.id}.{node.attr}")
 
     def _collect(self, tree: ast.Module) -> None:
         nodes = list(ast.walk(tree))
+        # Imported names used other than as a namespace or callable (`auth` is exempt then).
+        value_uses: dict[str, bool] = {}
+        for n in nodes:
+            if isinstance(n, ast.Name) and not self._namespace_use(n):
+                value_uses[n.id] = True
         for node in nodes:
             if isinstance(node, ast.Subscript) and self._is_env_object(node.value):
                 self._consumed.add(id(node.value))
@@ -772,7 +784,10 @@ class _SecretReferences:
             elif isinstance(node, ast.ImportFrom):
                 module = "." * node.level + (node.module or "")
                 for alias in node.names:
-                    if _credential_like(alias.name) and alias.name.lower() != "auth":
+                    if _credential_like(alias.name) and not (
+                        alias.name.lower() == "auth"
+                        and not value_uses.get(alias.asname or alias.name)
+                    ):
                         # `from creds import stripe_key`: a credential name taken by import.
                         self._add(node, f"import {module}.{alias.name}")
             if (

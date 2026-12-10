@@ -1101,3 +1101,17 @@ def test_swapping_an_imported_credential_that_is_then_called_is_a_violation() ->
     after = "from creds import live_key\nk = live_key.reveal()\n"
     [violation] = find_python_violations("m.py", before, after)
     assert "import creds.live_key" in violation.detail
+
+
+def test_swapping_the_module_an_auth_value_is_imported_from_is_a_violation() -> None:
+    before = 'from a import auth\nh = {"Authorization": auth}\n'
+    after = 'from b import auth\nh = {"Authorization": auth}\n'
+    [violation] = find_python_violations("m.py", before, after)
+    assert "import b.auth" in violation.detail
+
+
+def test_swapping_the_module_of_an_auth_attribute_value_is_a_violation() -> None:
+    before = 'import x, y\nh = {"Authorization": x.auth}\n'
+    after = 'import x, y\nh = {"Authorization": y.auth}\n'
+    [violation] = find_python_violations("m.py", before, after)
+    assert "attribute y.auth" in violation.detail

@@ -20,6 +20,8 @@ uv run apimend fix examples/sample-repo --local \
 git show apimend/acmepay-2026-11-01         # the verified fix; details in apimend-report.md
 ```
 
+Any `--manifest` also takes the id of a bundled manifest, e.g. `--manifest acmepay/acmepay-2026-11-01`; `apimend registry list` shows them.
+
 ### LLM Analyst (S4)
 
 ```bash
@@ -64,7 +66,7 @@ A version is the provider's API version (Stripe `info.version`, GitHub's API dat
 
 ## GitHub Action
 
-Copy [`examples/workflows/apimend.yml`](examples/workflows/apimend.yml) to `.github/workflows/` in the repository to keep current, and put the manifest in the repository, plus both specs unless the manifest pins them (`spec` / `to-spec` inputs). Enable *Settings → Actions → General → Allow GitHub Actions to create and approve pull requests*. Optional `.apimend.yml`:
+Copy [`examples/workflows/apimend.yml`](examples/workflows/apimend.yml) to `.github/workflows/` in the repository to keep current, and put the manifest in the repository, plus both specs unless the manifest pins them (`spec` / `to-spec` inputs). Enable *Settings → Actions → General → Allow GitHub Actions to create and approve pull requests*. The example pins `manohosnyy/apimend@v0.1.0`, which resolves once that release is published; until then pin a commit SHA. Optional `.apimend.yml`:
 
 ```yaml
 version: 1
@@ -74,7 +76,7 @@ autonomy: draft_pr   # report | issue | draft_pr | pr  (apimend never merges)
 Model keys for LLM roles go in the action's `model-env` input, one `NAME=value` per line, never in the step's `env:`:
 
 ```yaml
-      - uses: manohosnyy/apimend/action@<sha>
+      - uses: manohosnyy/apimend@<sha>
         with:
           manifest: apimend/acme-2026-11-01.yaml
           model-env: |

@@ -7,22 +7,16 @@ manifests read `<spec_dir>/<provider>/openapi-<version>.json` (the fixture layou
 from __future__ import annotations
 
 from collections.abc import Sequence
-from importlib import resources
 from pathlib import Path
 
 from apimend.errors import ApimendError, ManifestError
 from apimend.registry.kinds import load_kinds
 from apimend.registry.loader import load_manifest
+from apimend.registry.loader import registry_manifests as registry_manifests  # re-export
 from apimend.registry.schema import Manifest, SpecPin
 from apimend.registry.validation import SpecPair, layout_problems, validate_manifest
 from apimend.tools.openapi_spec import load_spec_document
 from apimend.tools.sources import Fetcher, fetch_pinned_spec
-
-
-def registry_manifests() -> list[Path]:
-    """The manifests shipped in the package (`registry/providers/<provider>/*.yaml`)."""
-    root = Path(str(resources.files("apimend.registry") / "providers"))
-    return sorted(root.glob("*/*.yaml"))
 
 
 async def _pinned(

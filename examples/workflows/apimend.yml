@@ -33,9 +33,9 @@ jobs:
       - name: Install the repo's own environment (its tests run during verification)
         run: uv sync --locked
       # Third-party actions are pinned to commit SHAs (this job can push and open PRs);
-      # let Dependabot or Renovate update the pins. Pin apimend to a commit SHA too once
-      # it has releases; @main tracks unreleased code.
-      - uses: manohosnyy/apimend/action@main
+      # let Dependabot or Renovate update the pins. Pin apimend to a release tag, or better
+      # its commit SHA.
+      - uses: manohosnyy/apimend@v0.1.0
         with:
           manifest: apimend/acmepay-2026-11-01.yaml
           spec: apimend/openapi-2026-05-01.json

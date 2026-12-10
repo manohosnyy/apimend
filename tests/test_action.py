@@ -1,4 +1,4 @@
-"""The composite GitHub Action (`action/`) and the example workflow that uses it."""
+"""The composite GitHub Action (`action.yml`) and the example workflows that use it."""
 
 from __future__ import annotations
 
@@ -15,10 +15,13 @@ import yaml
 from apimend.tools.sandbox import run_command
 
 ROOT = Path(__file__).resolve().parents[1]
-ACTION_DIR = ROOT / "action"
-ENTRYPOINT = ACTION_DIR / "entrypoint.sh"
+ACTION = ROOT / "action.yml"
+ENTRYPOINT = ROOT / "action" / "entrypoint.sh"
 WORKFLOW = ROOT / "examples/workflows/apimend.yml"
 RESPOND_WORKFLOW = ROOT / "examples/workflows/apimend-respond.yml"
+
+
+_APIMEND_USES = re.compile(r"^manohosnyy/apimend@v\d+\.\d+\.\d+$")
 
 
 def _yaml(path: Path) -> dict[Any, Any]:
@@ -26,7 +29,7 @@ def _yaml(path: Path) -> dict[Any, Any]:
 
 
 def test_action_is_composite_with_required_inputs() -> None:
-    action = _yaml(ACTION_DIR / "action.yml")
+    action = _yaml(ACTION)
 
     assert action["runs"]["using"] == "composite"
     inputs = action["inputs"]
@@ -39,7 +42,7 @@ def test_action_is_composite_with_required_inputs() -> None:
 
 
 def test_action_run_scripts_never_interpolate_inputs() -> None:
-    steps = _yaml(ACTION_DIR / "action.yml")["runs"]["steps"]
+    steps = _yaml(ACTION)["runs"]["steps"]
     run_steps = [s for s in steps if "run" in s]
 
     assert run_steps
@@ -50,7 +53,7 @@ def test_action_run_scripts_never_interpolate_inputs() -> None:
 
 
 def test_token_reaches_apimend_only_through_a_file_it_deletes() -> None:
-    steps = _yaml(ACTION_DIR / "action.yml")["runs"]["steps"]
+    steps = _yaml(ACTION)["runs"]["steps"]
     names = [s.get("name") for s in steps]
     stash = steps[names.index("Hand the token to apimend")]
     main = steps[names.index("apimend run")]
@@ -69,7 +72,7 @@ def test_token_reaches_apimend_only_through_a_file_it_deletes() -> None:
 
 
 def test_model_keys_reach_apimend_only_through_a_file_it_deletes() -> None:
-    action = _yaml(ACTION_DIR / "action.yml")
+    action = _yaml(ACTION)
     assert action["inputs"]["model-env"]["required"] is False
     assert action["inputs"]["model-env"]["default"] == ""
     steps = action["runs"]["steps"]
@@ -96,7 +99,7 @@ def test_example_workflows_pass_model_keys_through_model_env_not_env() -> None:
         assert "model-env: |" in text, path
         for job in _yaml(path)["jobs"].values():
             for step in job["steps"]:
-                if str(step.get("uses", "")).startswith("manohosnyy/apimend/action"):
+                if str(step.get("uses", "")).startswith("manohosnyy/apimend@"):
                     assert "env" not in step, path
 
 
@@ -123,7 +126,7 @@ def test_example_workflow_is_least_privilege_with_concurrency() -> None:
     steps = workflow["jobs"]["apimend"]["steps"]
     checkout = next(s for s in steps if str(s.get("uses", "")).startswith("actions/checkout"))
     assert checkout["with"]["persist-credentials"] is False
-    assert any(str(s.get("uses", "")).endswith("/apimend/action@main") for s in steps)
+    assert any(_APIMEND_USES.match(str(s.get("uses", ""))) for s in steps)
 
 
 def _run_entrypoint(tmp_path: Path, **inputs: str) -> list[str]:
@@ -134,7 +137,7 @@ def _run_entrypoint(tmp_path: Path, **inputs: str) -> list[str]:
     stub.chmod(0o755)
     env = {
         "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}",
-        "GITHUB_ACTION_PATH": str(ACTION_DIR),
+        "GITHUB_ACTION_PATH": str(ROOT),
         "INPUT_MANIFEST": "m.yaml",
         "INPUT_SPEC": "old.json",
         "INPUT_TO_SPEC": "new.json",
@@ -156,7 +159,7 @@ def test_entrypoint_builds_the_expected_argv(tmp_path: Path) -> None:
         "run",
         "--locked",
         "--project",
-        f"{ACTION_DIR}/..",
+        str(ROOT),
         "apimend",
         "run",
         ".",
@@ -218,7 +221,7 @@ def test_entrypoint_rejects_invalid_pass_env_names(tmp_path: Path, names: str) -
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
     env = {
-        "GITHUB_ACTION_PATH": str(ACTION_DIR),
+        "GITHUB_ACTION_PATH": str(ROOT),
         "INPUT_MANIFEST": "m",
         "INPUT_SPEC": "s",
         "INPUT_TO_SPEC": "t",
@@ -244,10 +247,12 @@ def _uses(steps: list[dict[str, Any]]) -> list[str]:
     ("workflow", "job"), [(WORKFLOW, "apimend"), (RESPOND_WORKFLOW, "respond")]
 )
 def test_third_party_actions_are_pinned_to_commit_shas(workflow: Path, job: str) -> None:
-    action_steps = _yaml(ACTION_DIR / "action.yml")["runs"]["steps"]
+    action_steps = _yaml(ACTION)["runs"]["steps"]
     workflow_steps = _yaml(workflow)["jobs"][job]["steps"]
     third_party = [
-        u for u in _uses(action_steps) + _uses(workflow_steps) if "/apimend/action@" not in u
+        u
+        for u in _uses(action_steps) + _uses(workflow_steps)
+        if not u.startswith("manohosnyy/apimend@")
     ]
 
     assert _uses(workflow_steps)
@@ -279,7 +284,7 @@ def test_entrypoint_command_defaults_to_run(tmp_path: Path) -> None:
 
 def test_entrypoint_rejects_unknown_command(tmp_path: Path) -> None:
     env = {
-        "GITHUB_ACTION_PATH": str(ACTION_DIR),
+        "GITHUB_ACTION_PATH": str(ROOT),
         "INPUT_COMMAND": "fix",
         "INPUT_MANIFEST": "m",
         "INPUT_WORKING_DIRECTORY": ".",
@@ -291,7 +296,7 @@ def test_entrypoint_rejects_unknown_command(tmp_path: Path) -> None:
 
 
 def test_action_has_command_input_passed_as_env() -> None:
-    action = _yaml(ACTION_DIR / "action.yml")
+    action = _yaml(ACTION)
     main = next(s for s in action["runs"]["steps"] if s.get("name") == "apimend run")
 
     assert action["inputs"]["command"]["default"] == "run"
@@ -325,5 +330,37 @@ def test_respond_workflow_has_per_pr_concurrency_and_no_persisted_credentials() 
     assert checkout["with"]["persist-credentials"] is False
     assert checkout["with"]["fetch-depth"] == 0
     assert checkout["with"]["ref"] == "${{ github.event.repository.default_branch }}"
-    action = next(s for s in steps if str(s.get("uses", "")).endswith("/apimend/action@main"))
+    action = next(s for s in steps if _APIMEND_USES.match(str(s.get("uses", ""))))
     assert action["with"]["command"] == "respond"
+
+
+def test_action_metadata_meets_marketplace_rules() -> None:
+    assert ACTION.exists()
+    assert not (ROOT / "action" / "action.yml").exists()
+    assert not (ROOT / "action.yaml").exists()
+    action = _yaml(ACTION)
+
+    assert action["name"] == "apimend"
+    description = str(action["description"])
+    assert "\n" not in description.strip()
+    assert len(description) <= 125
+    assert action["branding"]["icon"]
+    assert action["branding"]["color"]
+
+
+def test_action_runs_the_entrypoint_from_its_own_path() -> None:
+    main = next(s for s in _yaml(ACTION)["runs"]["steps"] if s.get("name") == "apimend run")
+
+    assert main["run"] == '"$GITHUB_ACTION_PATH/action/entrypoint.sh"'
+
+
+def test_action_entrypoint_target_exists_and_is_executable() -> None:
+    main = next(s for s in _yaml(ACTION)["runs"]["steps"] if s.get("name") == "apimend run")
+    prefix = '"$GITHUB_ACTION_PATH/'
+    assert main["run"].startswith(prefix)
+    assert main["run"].endswith('"')
+    target = ROOT / main["run"][len(prefix) : -1]
+
+    assert target == ENTRYPOINT
+    assert target.is_file()
+    assert os.access(target, os.X_OK)

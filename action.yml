@@ -1,7 +1,5 @@
 name: apimend
-description: >
-  Dependabot for APIs: fix code affected by an API change, verify the fix against the
-  new OpenAPI spec, and open a draft PR (or an issue, or only a job summary).
+description: "Dependabot for APIs: fix code broken by an API change, verify it against the new OpenAPI spec, open a PR."
 branding:
   icon: git-pull-request
   color: blue
@@ -13,7 +11,9 @@ inputs:
     required: false
     default: run
   manifest:
-    description: Migration manifest (YAML) for the API release.
+    description: >
+      Migration manifest for the API release: a YAML file path, or the id of a bundled
+      registry manifest such as github/github-2026-03-10 (see `apimend registry list`).
     required: true
   spec:
     description: >
@@ -78,7 +78,7 @@ runs:
     - name: apimend run
       shell: bash
       # Inputs reach the script only as environment variables, never interpolated into it.
-      run: '"$GITHUB_ACTION_PATH/entrypoint.sh"'
+      run: '"$GITHUB_ACTION_PATH/action/entrypoint.sh"'
       env:
         APIMEND_GITHUB_TOKEN_FILE: ${{ runner.temp }}/apimend-token
         APIMEND_MODEL_ENV_FILE: ${{ runner.temp }}/apimend-model-env

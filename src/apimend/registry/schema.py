@@ -14,10 +14,9 @@ half-understood.
 
 from __future__ import annotations
 
-import json
 import keyword
 from datetime import date
-from typing import Annotated, Any, Literal, Self
+from typing import Annotated, Literal, Self
 
 from pydantic import (
     BaseModel,
@@ -592,12 +591,3 @@ class Manifest(_Strict):
                 raise ValueError(f"duplicate change id {change.id!r}")
             seen.add(change.id)
         return self
-
-
-def manifest_json_schema() -> dict[str, Any]:
-    """JSON Schema for manifests, for non-Python tooling and editor autocomplete."""
-    return Manifest.model_json_schema(by_alias=True)
-
-
-if __name__ == "__main__":
-    print(json.dumps(manifest_json_schema(), indent=2))

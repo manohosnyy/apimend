@@ -45,7 +45,7 @@ jobs:
       - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6.8.0
       - name: Install the repo's own environment (its tests run during verification)
         run: uv sync --locked
-      - uses: manohosnyy/apimend/action@main
+      - uses: manohosnyy/apimend@v0.1.0
         with:
           command: respond
           manifest: apimend/acmepay-2026-11-01.yaml

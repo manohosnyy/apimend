@@ -11,11 +11,11 @@ from jsonschema import Draft202012Validator
 from pydantic import ValidationError
 
 from apimend.models import OperationRef
+from apimend.registry.json_schema import manifest_json_schema
 from apimend.registry.schema import (
     ChangeDefaultTransform,
     Manifest,
     RenameFieldTransform,
-    manifest_json_schema,
 )
 
 ACMEPAY_MANIFEST = (

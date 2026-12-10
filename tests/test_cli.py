@@ -568,3 +568,32 @@ def test_fix_local_ignores_a_symlinked_state_file(
     assert "planner reached" in result.stderr, result.stderr
     assert "warning: ignoring .apimend/state.json (symlink)" in result.stderr
     assert seen == [[]]
+
+
+def test_scan_accepts_registry_id(tmp_path: Path) -> None:
+    by_path = runner.invoke(app, ["scan", "examples/sample-repo", "--static", *SCAN_OPTIONS])
+    by_id = runner.invoke(
+        app,
+        [
+            "scan",
+            "examples/sample-repo",
+            "--static",
+            "--manifest",
+            "acmepay/acmepay-2026-11-01",
+            "--spec",
+            SCAN_OPTIONS[3],
+        ],
+    )
+
+    assert by_id.exit_code == by_path.exit_code
+    assert by_id.stdout == by_path.stdout
+
+
+def test_scan_unknown_manifest_is_a_user_error(tmp_path: Path) -> None:
+    result = runner.invoke(
+        app, ["scan", str(tmp_path), "--manifest", "apimend/acme.yml", "--spec", SCAN_OPTIONS[3]]
+    )
+
+    assert result.exit_code == 1
+    assert "no manifest file apimend/acme.yml" in result.stderr
+    assert "no registry manifest with that id" in result.stderr

@@ -8,15 +8,19 @@ timeout), and see only an allowlisted environment, so apimend's own credentials
 from __future__ import annotations
 
 import asyncio
+import functools
 import os
 import re
 import shutil
 import signal
+import subprocess
+import sys
 import tempfile
 from collections.abc import AsyncGenerator, Mapping, Sequence
 from contextlib import asynccontextmanager, suppress
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Final
 
 from pydantic import BaseModel, ConfigDict
 
@@ -41,6 +45,11 @@ MAX_OUTPUT_BYTES = 1_048_576  # keep the last 1 MiB of each stream
 DEFAULT_TIMEOUT = 60.0
 _CHUNK = 65_536
 _OBJECT_ID_RE = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")  # SHA-1 or SHA-256
+# Git is found here, never through PATH (a writable directory early on PATH could plant
+# a `git` that receives the push token), and never from a directory the user can write.
+TRUSTED_GIT_DIRS: Final = ("/usr/bin", "/bin", "/usr/local/bin")
+# No repo hook and no repo-configured fsmonitor command runs for any git invocation.
+GIT_ISOLATION: Final = ("-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false")
 _BOT_IDENTITY = ("-c", "user.name=apimend", "-c", "user.email=apimend@localhost")
 
 
@@ -53,8 +62,68 @@ class CommandResult(BaseModel):
     stderr: str
 
 
+def _unwritable(path: str) -> bool:
+    real = os.path.realpath(path)
+    return os.path.isfile(real) and not (
+        os.access(real, os.W_OK) or os.access(os.path.dirname(real), os.W_OK)
+    )
+
+
+@functools.cache
+def trusted_git() -> str:
+    """Absolute path of a git the current user cannot replace.
+
+    Searched in `TRUSTED_GIT_DIRS`, or `APIMEND_GIT` if set; the file and its directory
+    must both be unwritable by this user. Resolved on first use, then cached."""
+    override = os.environ.get("APIMEND_GIT")
+    if override:
+        if os.path.isabs(override) and _unwritable(override) and os.access(override, os.X_OK):
+            return override
+        raise SandboxError(
+            f"APIMEND_GIT={override!r} must be an absolute path to an executable git "
+            "that neither the file nor its directory lets this user write"
+        )
+    for directory in TRUSTED_GIT_DIRS:
+        candidate = os.path.join(directory, "git")
+        if _unwritable(candidate) and os.access(candidate, os.X_OK):
+            return candidate
+    raise SandboxError(
+        "no trusted git found (it must be in a directory this user cannot write); "
+        f"searched {', '.join(TRUSTED_GIT_DIRS)}; set APIMEND_GIT to an absolute path"
+    )
+
+
+@functools.cache
+def git_exec_path() -> str:
+    """The trusted git's `--exec-path`, so token-bearing git finds its helpers without PATH."""
+    git = trusted_git()
+    try:
+        done = subprocess.run(  # noqa: S603 - fixed argv, no shell
+            [git, "--exec-path"], capture_output=True, text=True, timeout=10, check=False
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise SandboxError(f"cannot run {git} --exec-path: {exc}") from exc
+    path = done.stdout.strip()
+    if done.returncode != 0 or not path:
+        raise SandboxError(f"{git} --exec-path failed")
+    return path
+
+
+def _own_environment_paths(path: str) -> str:
+    prefix = os.path.realpath(sys.prefix)
+    kept: list[str] = []
+    for entry in path.split(os.pathsep):
+        real = os.path.realpath(entry) if entry else entry
+        if real and (real == prefix or real.startswith(prefix + os.sep)):
+            continue
+        kept.append(entry)
+    return os.pathsep.join(kept)
+
+
 def _child_env(extra: Mapping[str, str] | None) -> dict[str, str]:
     env = {k: v for k, v in os.environ.items() if k in ENV_ALLOWLIST}
+    if "PATH" in env:
+        env["PATH"] = _own_environment_paths(env["PATH"])
     env.update(extra or {})
     return env
 
@@ -86,6 +155,8 @@ async def run_command(
     """Run `argv` (no shell). A non-zero exit is returned; a timeout or a missing
     executable raises `SandboxError`. Each stream keeps its last `max_output_bytes`."""
     args = tuple(argv)
+    if args and args[0] == "git":
+        args = (trusted_git(), *GIT_ISOLATION, *args[1:])
     try:
         proc = await asyncio.create_subprocess_exec(
             *args,

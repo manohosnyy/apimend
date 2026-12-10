@@ -677,10 +677,9 @@ class GitHubClient:
         _log.info("github.ref_updated", branch=branch)
 
 
-# Git runs with no hooks and none of the user's global or system config: the repo's
-# tests ran as this same user and could have planted a hook, a credential helper or a
-# proxy in any of them, and git would hand the token to it.
-_ISOLATED_GIT = ("-c", "core.hooksPath=/dev/null")
+# Git runs with no hooks (see `sandbox.GIT_ISOLATION`) and none of the user's global or
+# system config: the repo's tests ran as this same user and could have planted a hook, a
+# credential helper or a proxy in any of them, and git would hand the token to it.
 _ISOLATED_ENV = {"GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"}
 _REJECTED = ("stale info", "already exists", "rejected", "fetch first")
 # A lease push refused because the branch is not where apimend read it. Narrower than
@@ -701,6 +700,8 @@ def _token_env(server: str, token: str) -> tuple[dict[str, str], str]:
     key = f"http.{server}/.extraheader"
     env = {
         **_ISOLATED_ENV,
+        "PATH": "/usr/bin:/bin",
+        "GIT_EXEC_PATH": sandbox.git_exec_path(),
         "GIT_TERMINAL_PROMPT": "0",
         "GIT_CONFIG_COUNT": "2",
         "GIT_CONFIG_KEY_0": key,
@@ -719,7 +720,7 @@ async def _init_staging(tmp: Path, *, accept_shallow: bool = False) -> Path:
     would otherwise be copied in and honoured by the authenticated command."""
     staging = tmp / "staging.git"
     await sandbox.run_git(
-        [*_ISOLATED_GIT, "init", "--quiet", "--bare", "--template=", str(staging)],
+        ["init", "--quiet", "--bare", "--template=", str(staging)],
         cwd=tmp,
         env=_ISOLATED_ENV,
     )
@@ -727,7 +728,7 @@ async def _init_staging(tmp: Path, *, accept_shallow: bool = False) -> Path:
         # actions/checkout clones with depth 1: let the staging repo take a shallow
         # history. GitHub already has the commits below the shallow boundary.
         await sandbox.run_git(
-            [*_ISOLATED_GIT, "config", "receive.shallowUpdate", "true"],
+            ["config", "receive.shallowUpdate", "true"],
             cwd=staging,
             env=_ISOLATED_ENV,
         )
@@ -785,7 +786,7 @@ async def push_branch(
     with tempfile.TemporaryDirectory(prefix="apimend-push-") as tmp:
         staging = await _init_staging(Path(tmp), accept_shallow=True)
         await sandbox.run_git(
-            [*_ISOLATED_GIT, "push", "--quiet", "--no-verify", str(staging), f"{ref}:{ref}"],
+            ["push", "--quiet", "--no-verify", str(staging), f"{ref}:{ref}"],
             cwd=git_root,
             timeout=TRANSFER_TIMEOUT,
             env=_copy_env(Path(tmp), git_root),
@@ -794,7 +795,6 @@ async def push_branch(
         result = await sandbox.run_command(
             [
                 "git",
-                *_ISOLATED_GIT,
                 "push",
                 "--no-verify",
                 f"--force-with-lease={ref}:",
@@ -830,7 +830,6 @@ async def delete_branch(
         result = await sandbox.run_command(
             [
                 "git",
-                *_ISOLATED_GIT,
                 "push",
                 "--no-verify",
                 f"--force-with-lease={ref}:{sha}",
@@ -892,7 +891,6 @@ async def fetch_refs(
         result = await sandbox.run_command(
             [
                 "git",
-                *_ISOLATED_GIT,
                 "fetch",
                 "--quiet",
                 "--no-tags",
@@ -913,7 +911,6 @@ async def fetch_refs(
         local = await sandbox.run_command(
             [
                 "git",
-                *_ISOLATED_GIT,
                 "fetch",
                 "--quiet",
                 "--no-tags",
@@ -976,7 +973,7 @@ async def push_commit(
     with tempfile.TemporaryDirectory(prefix="apimend-push-") as tmp:
         staging = await _init_staging(Path(tmp), accept_shallow=True)
         await sandbox.run_git(
-            [*_ISOLATED_GIT, "push", "--quiet", "--no-verify", str(staging), f"{sha}:{ref}"],
+            ["push", "--quiet", "--no-verify", str(staging), f"{sha}:{ref}"],
             cwd=git_root,
             timeout=TRANSFER_TIMEOUT,
             env=_copy_env(Path(tmp), git_root),
@@ -985,7 +982,6 @@ async def push_commit(
         result = await sandbox.run_command(
             [
                 "git",
-                *_ISOLATED_GIT,
                 "push",
                 "--no-verify",
                 f"--force-with-lease={ref}:{expected_sha}",

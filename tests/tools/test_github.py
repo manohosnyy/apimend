@@ -668,8 +668,6 @@ def test_push_token_is_not_in_argv(local_repo: Path, monkeypatch: pytest.MonkeyP
     argv, env = seen[-1]
     assert argv == (
         "git",
-        "-c",
-        "core.hooksPath=/dev/null",
         "push",
         "--no-verify",
         "--force-with-lease=refs/heads/apimend/x:",

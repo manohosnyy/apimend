@@ -326,7 +326,7 @@ def test_fetch_and_push_never_put_the_token_in_argv(
         # Only in the throwaway staging repo, with no hooks and no global/system config.
         assert cwd != checkout
         assert checkout not in cwd.parents
-        assert argv[:3] == ("git", "-c", "core.hooksPath=/dev/null")
+        assert argv[0] == "git"  # hooks and fsmonitor are switched off in sandbox.run_command
         assert env["GIT_CONFIG_GLOBAL"] == os.devnull
         assert env["GIT_CONFIG_NOSYSTEM"] == "1"
         assert env["GIT_TERMINAL_PROMPT"] == "0"
@@ -335,7 +335,7 @@ def test_fetch_and_push_never_put_the_token_in_argv(
     assert "fetch" in fetch_argv
     assert "--no-tags" in fetch_argv
     assert "https://github.com/acme/shop.git" in fetch_argv
-    assert push_argv[3:] == (
+    assert push_argv[1:] == (
         "push",
         "--no-verify",
         f"--force-with-lease=refs/heads/{BRANCH}:{'b' * 40}",
@@ -371,7 +371,7 @@ def test_fetch_into_the_checkout_runs_isolated(
     local = [(a, e) for a, cwd, e in seen if cwd == checkout and "fetch" in a]
     assert len(local) == 1
     argv, env = local[0]
-    assert argv[:3] == ("git", "-c", "core.hooksPath=/dev/null")
+    assert argv[0] == "git"  # hooks and fsmonitor are switched off in sandbox.run_command
     assert "--no-tags" in argv
     assert argv[-1] == f"+refs/apimend/fetch/{BRANCH}:refs/apimend/fetch/{BRANCH}"
     assert env["GIT_CONFIG_NOSYSTEM"] == "1"
@@ -419,7 +419,7 @@ def test_the_copy_into_staging_runs_without_the_users_config(
     copies = [(argv, env) for argv, cwd, env in seen if cwd == checkout and "push" in argv]
     assert len(copies) == 2  # push_commit and push_branch
     for argv, env in copies:
-        assert argv[:3] == ("git", "-c", "core.hooksPath=/dev/null")
+        assert argv[0] == "git"  # hooks and fsmonitor are switched off in sandbox.run_command
         assert env["GIT_CONFIG_NOSYSTEM"] == "1"
         path = env["GIT_CONFIG_GLOBAL"]
         assert path != os.devnull
@@ -642,3 +642,50 @@ def test_a_planted_global_hook_never_runs_in_the_staging_repo(
     for config in configs:
         assert "evil.invalid" not in config
         assert "sslVerify" not in config
+
+
+def test_token_bearing_git_never_runs_a_planted_git(
+    checkout: Path, remote: Remote, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    head = _fetch(checkout, remote, [BRANCH])[BRANCH]
+    sha = _revise(checkout, head)
+    marker = tmp_path / "planted-ran"
+    planted = tmp_path / "planted-bin"
+    planted.mkdir()
+    fake = planted / "git"
+    fake.write_text(f"#!/bin/sh\ntouch {marker}\nexit 1\n")
+    fake.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{planted}{os.pathsep}{os.environ['PATH']}")
+
+    real = sandbox.run_command
+    envs: list[dict[str, str]] = []
+
+    async def spy(
+        argv: Sequence[str],
+        *,
+        cwd: Path,
+        timeout: float = 60.0,
+        env: Mapping[str, str] | None = None,
+    ) -> CommandResult:
+        if env and "GIT_CONFIG_VALUE_1" in env:
+            envs.append(dict(env))
+        return await real(argv, cwd=cwd, timeout=timeout, env=env)
+
+    monkeypatch.setattr(sandbox, "run_command", spy)
+    asyncio.run(
+        push_commit(
+            checkout,
+            repo="acme/shop",
+            branch=BRANCH,
+            sha=sha,
+            expected_sha=head,
+            token=TOKEN,
+            server_url=remote.url,
+        )
+    )
+
+    assert not marker.exists()
+    assert envs
+    for env in envs:
+        assert env["PATH"] == "/usr/bin:/bin"
+        assert "GIT_EXEC_PATH" in env

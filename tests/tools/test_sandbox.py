@@ -4,6 +4,7 @@ import asyncio
 import os
 import sys
 import time
+from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
@@ -343,3 +344,97 @@ def test_reset_discards_tracked_edits(sample_git_repo: Path) -> None:
     asyncio.run(sandbox.reset(sample_git_repo))
 
     assert target.read_text(encoding="utf-8") == original
+
+
+def _fake_git(directory: Path, marker: Path) -> Path:
+    directory.mkdir(parents=True, exist_ok=True)
+    fake = directory / "git"
+    fake.write_text(f"#!/bin/sh\ntouch {marker}\nexit 1\n")
+    fake.chmod(0o755)
+    return fake
+
+
+@pytest.fixture
+def fresh_git_cache() -> Iterator[None]:
+    sandbox.trusted_git.cache_clear()
+    sandbox.git_exec_path.cache_clear()
+    yield
+    sandbox.trusted_git.cache_clear()
+    sandbox.git_exec_path.cache_clear()
+
+
+@pytest.mark.usefixtures("fresh_git_cache")
+def test_trusted_git_skips_path(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    marker = tmp_path / "planted-ran"
+    _fake_git(tmp_path / "bin", marker)
+    monkeypatch.setenv("PATH", f"{tmp_path / 'bin'}{os.pathsep}{os.environ['PATH']}")
+    out = asyncio.run(run_git(["--version"], cwd=tmp_path))
+    assert out.startswith("git version")
+    assert not marker.exists()
+
+
+@pytest.mark.usefixtures("fresh_git_cache")
+def test_trusted_git_refuses_writable_candidates(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _fake_git(tmp_path, tmp_path / "marker")
+    monkeypatch.setattr(sandbox, "TRUSTED_GIT_DIRS", (str(tmp_path),))
+    monkeypatch.delenv("APIMEND_GIT", raising=False)
+    with pytest.raises(SandboxError) as info:
+        sandbox.trusted_git()
+    assert "APIMEND_GIT" in str(info.value)
+    assert str(tmp_path) in str(info.value)
+
+
+@pytest.mark.usefixtures("fresh_git_cache")
+def test_apimend_git_override_is_checked(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("APIMEND_GIT", raising=False)
+    real = sandbox.trusted_git()
+    sandbox.trusted_git.cache_clear()
+
+    writable = _fake_git(tmp_path, tmp_path / "marker")
+    monkeypatch.setenv("APIMEND_GIT", str(writable))
+    with pytest.raises(SandboxError):
+        sandbox.trusted_git()
+
+    sandbox.trusted_git.cache_clear()
+    monkeypatch.setenv("APIMEND_GIT", real)
+    assert sandbox.trusted_git() == real
+
+
+def test_every_git_call_runs_without_hooks_or_fsmonitor(git_repo: Path) -> None:
+    marker = git_repo / "hook-ran"
+    hook = git_repo / ".git" / "hooks" / "post-checkout"
+    hook.write_text(f"#!/bin/sh\ntouch {marker}\n")
+    hook.chmod(0o755)
+    asyncio.run(
+        run_git(
+            ["config", "core.fsmonitor", f"touch {git_repo / 'fsmonitor-ran'}; echo"], cwd=git_repo
+        )
+    )
+    (git_repo / "sub" / "a.py").write_text("x = 2\n", encoding="utf-8")
+
+    async def go() -> None:
+        wt = await create_worktree(git_repo)
+        try:
+            await diff(wt.repo_dir)
+        finally:
+            await sandbox.remove_worktree(wt)
+        await diff(git_repo)
+
+    asyncio.run(go())
+    assert not marker.exists()
+    assert not (git_repo / "fsmonitor-ran").exists()
+
+
+def test_children_never_see_apimends_own_environment_on_path(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("PATH", f"{sys.prefix}/bin{os.pathsep}/usr/bin")
+    result = asyncio.run(
+        run_command([PY, "-c", "import os; print(os.environ['PATH'])"], cwd=tmp_path)
+    )
+    entries = result.stdout.strip().split(os.pathsep)
+    prefix = os.path.realpath(sys.prefix)
+    assert "/usr/bin" in entries
+    assert not any(os.path.realpath(e).startswith(prefix) for e in entries if e)

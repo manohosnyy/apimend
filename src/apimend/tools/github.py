@@ -17,8 +17,10 @@ import binascii
 import json
 import os
 import re
+import stat
 import tempfile
 from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
 from pathlib import Path
 from types import TracebackType
 from typing import Any, Literal, Self, cast
@@ -690,6 +692,7 @@ _C_LOCALE = {"LC_ALL": "C"}
 _FETCH_NS = "refs/apimend/fetch/"
 _MISSING_REF_RE = re.compile(r"couldn't find remote ref (\S+)")
 _SHA1_HEX_RE = re.compile(r"[0-9a-f]{40}")
+_OBJECT_ID_RE = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")  # SHA-1 or SHA-256
 # Deliberately narrower than git's ref-name rules: plain names only, so a branch can
 # never be read as an option (`-x`), a refspec (`+a`, `a:b`) or a revision (`a~1`, `@{-1}`).
 _BRANCH_PART_RE = re.compile(r"[A-Za-z0-9_+-][A-Za-z0-9._+-]*")
@@ -712,27 +715,99 @@ def _token_env(server: str, token: str) -> tuple[dict[str, str], str]:
     return env, encoded
 
 
-async def _init_staging(tmp: Path, *, accept_shallow: bool = False) -> Path:
+@dataclass(frozen=True)
+class _Staging:
+    path: Path
+    config: bytes | None  # the `config` apimend's own `git init` wrote
+
+
+def _read_config(staging: Path) -> bytes | None:
+    try:
+        return (staging / "config").read_bytes()
+    except FileNotFoundError:
+        return None
+
+
+async def _init_staging(tmp: Path) -> _Staging:
     """A fresh bare repo in `tmp` for the token-bearing git to run in.
 
     No template (`--template=`) and no global or system config: the repo's tests share
     HOME and could plant an `init.templateDir` whose `config` (a proxy, `sslVerify`)
-    would otherwise be copied in and honoured by the authenticated command."""
+    would otherwise be copied in and honoured by the authenticated command. The config
+    git wrote is kept, so `_check_staging` can compare against it."""
     staging = tmp / "staging.git"
     await sandbox.run_git(
         ["init", "--quiet", "--bare", "--template=", str(staging)],
         cwd=tmp,
         env=_ISOLATED_ENV,
     )
-    if accept_shallow:
-        # actions/checkout clones with depth 1: let the staging repo take a shallow
-        # history. GitHub already has the commits below the shallow boundary.
-        await sandbox.run_git(
-            ["config", "receive.shallowUpdate", "true"],
-            cwd=staging,
-            env=_ISOLATED_ENV,
+    try:
+        return _Staging(staging, _read_config(staging))
+    except OSError as exc:
+        raise GitHubError(f"cannot read the staging repository's config: {exc.strerror}") from exc
+
+
+def _check_staging(staging: _Staging) -> None:
+    """Right before a token-bearing command: the staging repo's config must still be the
+    bytes apimend's `git init` wrote, and nothing may point git at other config
+    (`commondir`, `config.worktree`). Otherwise nothing is sent."""
+    path = staging.path
+    try:
+        intact = _read_config(path) == staging.config
+    except OSError:
+        intact = False
+    if not intact or any(os.path.lexists(path / n) for n in ("commondir", "config.worktree")):
+        raise GitHubError(
+            "the staging repository changed before the authenticated command; nothing was sent"
         )
-    return staging
+
+
+def _read_shallow(path: Path) -> str | None:
+    """The checkout's shallow boundary (commit ids, one per line), or None if it is not
+    shallow. Anything else in the file is refused rather than copied."""
+    try:
+        st = path.lstat()
+    except FileNotFoundError:
+        return None
+    except OSError as exc:
+        raise GitHubError(f"cannot read the checkout's shallow file: {exc.strerror}") from exc
+    if not stat.S_ISREG(st.st_mode):
+        raise GitHubError("the checkout's shallow file is not a regular file")
+    try:
+        lines = path.read_bytes().decode("ascii").splitlines()
+    except (OSError, UnicodeDecodeError) as exc:
+        raise GitHubError("cannot read the checkout's shallow file") from exc
+    if not all(_OBJECT_ID_RE.fullmatch(line) for line in lines):
+        raise GitHubError("the checkout's shallow file holds something other than commit ids")
+    return "".join(f"{line}\n" for line in lines)
+
+
+async def _stage_commit(git_root: Path, tmp: Path, staging: Path, *, ref: str, sha: str) -> None:
+    """Point `ref` in `staging` at the checkout's commit `sha`, with no git client
+    running in the checkout.
+
+    The repo's tests could have written the checkout's `.git/config`; a transport run
+    there (push or fetch with the checkout as the client) would honour what they planted
+    (`insteadOf` rewrites, `core.sshCommand`) and could change the staging repo before
+    the token-bearing command. So the staging repo borrows the checkout's object store
+    through `objects/info/alternates` (objects are addressed by id: borrowing can't
+    change what `sha` is), takes a copy of its shallow boundary (actions/checkout
+    clones with depth 1), and sets the ref itself. The one git call in the checkout
+    reads where its object store is; it moves no data."""
+    common = await sandbox.run_git(
+        ["rev-parse", "--git-common-dir"], cwd=git_root, env=_copy_env(tmp, git_root)
+    )
+    common_dir = (git_root / common.strip()).resolve()
+    objects = str(common_dir / "objects")
+    if "\n" in objects or not objects.startswith("/"):
+        raise GitHubError("the checkout's object store has a path git can't borrow from")
+    info = staging / "objects" / "info"
+    info.mkdir(parents=True, exist_ok=True)
+    (info / "alternates").write_text(f"{objects}\n", encoding="utf-8")
+    shallow = _read_shallow(common_dir / "shallow")
+    if shallow is not None:
+        (staging / "shallow").write_text(shallow, encoding="ascii")
+    await sandbox.run_git(["update-ref", ref, sha, ""], cwd=staging, env=_ISOLATED_ENV)
 
 
 def _quote_config(value: str) -> str:
@@ -741,13 +816,12 @@ def _quote_config(value: str) -> str:
 
 
 def _copy_env(tmp: Path, git_root: Path) -> dict[str, str]:
-    """Environment for the token-free git that copies commits between the checkout and
-    the staging repo (pushes into it, or fetches back out of it).
+    """Environment for the token-free git that runs in the checkout: the read of its
+    object store's path, and `fetch_refs`' copy back out of the staging repo.
 
-    Over local transport git strips `-c` options before spawning the staging side
-    (receive-pack), so `core.hooksPath=/dev/null` does not reach it; with the user's
-    global config, a global hooksPath hook would run in staging and could plant a proxy
-    in its config for the token-bearing command. `GIT_CONFIG_GLOBAL` is inherited, so it
+    Over local transport git strips `-c` options before spawning the staging side, so
+    `core.hooksPath=/dev/null` does not reach it; with the user's global config, a
+    global hooksPath hook could run there. `GIT_CONFIG_GLOBAL` is inherited, so it
     points at a file in `tmp` (deleted with the staging repo) that holds only the
     checkout's `safe.directory` (CI sets that globally for container checkouts)."""
     config = tmp / "copy.gitconfig"
@@ -772,9 +846,11 @@ async def push_branch(
     """Create `branch` on GitHub at the local commit `sha` (the one apimend committed
     and verified; the local branch ref is never read, so moving it changes nothing).
 
-    The branch is first copied, without the token, into a fresh staging bare repo; the
-    authenticated push runs from there, so the consumer repo's `.git` (hooks, config,
-    `insteadOf` rewrites) never sees the token. The token goes through git's
+    The commit is made visible, without the token and without a git client in the
+    checkout, in a fresh staging bare repo (`_stage_commit`); the authenticated push
+    runs from there, so the consumer repo's `.git` (hooks, config, `insteadOf`
+    rewrites) never sees the token, and `_check_staging` refuses to send it if the
+    staging config changed. The token goes through git's
     environment config, not argv: the first entry clears any `extraheader` a checkout
     persisted (two Authorization headers are rejected), the second sets ours.
 
@@ -787,14 +863,10 @@ async def push_branch(
     server = server_url.rstrip("/")
     ref = f"refs/heads/{branch}"
     with tempfile.TemporaryDirectory(prefix="apimend-push-") as tmp:
-        staging = await _init_staging(Path(tmp), accept_shallow=True)
-        await sandbox.run_git(
-            ["push", "--quiet", "--no-verify", str(staging), f"{sha}:{ref}"],
-            cwd=git_root,
-            timeout=TRANSFER_TIMEOUT,
-            env=_copy_env(Path(tmp), git_root),
-        )
+        staging = await _init_staging(Path(tmp))
+        await _stage_commit(git_root, Path(tmp), staging.path, ref=ref, sha=sha)
         env, encoded = _token_env(server, token)
+        _check_staging(staging)
         result = await sandbox.run_command(
             [
                 "git",
@@ -804,7 +876,7 @@ async def push_branch(
                 f"{server}/{repo}.git",
                 f"{sha}:{ref}",
             ],
-            cwd=staging,
+            cwd=staging.path,
             timeout=TRANSFER_TIMEOUT,
             env=env,
         )
@@ -830,6 +902,7 @@ async def delete_branch(
     with tempfile.TemporaryDirectory(prefix="apimend-push-") as tmp:
         staging = await _init_staging(Path(tmp))
         env, encoded = _token_env(server, token)
+        _check_staging(staging)
         result = await sandbox.run_command(
             [
                 "git",
@@ -839,7 +912,7 @@ async def delete_branch(
                 f"{server}/{repo}.git",
                 f":{ref}",
             ],
-            cwd=staging,
+            cwd=staging.path,
             timeout=TRANSFER_TIMEOUT,
             env=env,
         )
@@ -891,6 +964,7 @@ async def fetch_refs(
     with tempfile.TemporaryDirectory(prefix="apimend-fetch-") as tmp:
         staging = await _init_staging(Path(tmp))
         env, encoded = _token_env(server, token)
+        _check_staging(staging)
         result = await sandbox.run_command(
             [
                 "git",
@@ -900,7 +974,7 @@ async def fetch_refs(
                 f"{server}/{repo}.git",
                 *(f"+refs/heads/{b}:{_FETCH_NS}{b}" for b in branches),
             ],
-            cwd=staging,
+            cwd=staging.path,
             timeout=TRANSFER_TIMEOUT,
             env={**env, **_C_LOCALE},
         )
@@ -911,6 +985,10 @@ async def fetch_refs(
                 if missing and missing.group(1) == f"refs/heads/{b}":
                     raise GitHubError(f"branch {b} not found on {repo}")
             raise GitHubError(f"fetch of {names} failed: {detail}")
+        # The one transport with the checkout as the client. It runs before any of the
+        # repo's code: `respond` fetches the PR's branches first, once, before the worktree
+        # is made and the tests run (`orchestrator/revise.py`). Its token-bearing half is
+        # done by then, in staging. Keep it there if that order ever changes.
         local = await sandbox.run_command(
             [
                 "git",
@@ -918,7 +996,7 @@ async def fetch_refs(
                 "--quiet",
                 "--no-tags",
                 "--no-write-fetch-head",
-                str(staging),
+                str(staging.path),
                 *(f"+{_FETCH_NS}{b}:{_FETCH_NS}{b}" for b in branches),
             ],
             cwd=git_root,
@@ -974,14 +1052,10 @@ async def push_commit(
     server = server_url.rstrip("/")
     ref = f"refs/heads/{branch}"
     with tempfile.TemporaryDirectory(prefix="apimend-push-") as tmp:
-        staging = await _init_staging(Path(tmp), accept_shallow=True)
-        await sandbox.run_git(
-            ["push", "--quiet", "--no-verify", str(staging), f"{sha}:{ref}"],
-            cwd=git_root,
-            timeout=TRANSFER_TIMEOUT,
-            env=_copy_env(Path(tmp), git_root),
-        )
+        staging = await _init_staging(Path(tmp))
+        await _stage_commit(git_root, Path(tmp), staging.path, ref=ref, sha=sha)
         env, encoded = _token_env(server, token)
+        _check_staging(staging)
         result = await sandbox.run_command(
             [
                 "git",
@@ -991,7 +1065,7 @@ async def push_commit(
                 f"{server}/{repo}.git",
                 f"{sha}:{ref}",
             ],
-            cwd=staging,
+            cwd=staging.path,
             timeout=TRANSFER_TIMEOUT,
             env={**env, **_C_LOCALE},
         )

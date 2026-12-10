@@ -714,3 +714,122 @@ def test_commit_is_authored_by_the_bot_and_unsigned(git_repo: Path) -> None:
         run_git(["log", "-1", "--format=%an <%ae>|%cn <%ce>|%G?", "apimend/x"], cwd=git_repo)
     )
     assert shown.strip() == "apimend <apimend@localhost>|apimend <apimend@localhost>|N"
+
+
+async def _stage_outside(wt: sandbox.Worktree) -> None:
+    (wt.root / "evil.py").write_text("evil = 1\n", encoding="utf-8")
+    await run_git(["add", "evil.py"], cwd=wt.root)
+
+
+async def _move_head(wt: sandbox.Worktree) -> None:
+    (wt.root / "evil.py").write_text("evil = 1\n", encoding="utf-8")
+    await run_git(["add", "evil.py"], cwd=wt.root)
+    await run_git(
+        ["-c", "user.name=t", "-c", "user.email=t@e", "commit", "-qm", "evil"], cwd=wt.root
+    )
+
+
+def test_file_staged_outside_the_repo_dir_is_not_committed(git_repo: Path) -> None:
+    async def scenario() -> None:
+        async with worktree(git_repo / "sub") as wt:
+            (wt.repo_dir / "a.py").write_text("x = 2\n", encoding="utf-8")
+            verified = await diff(wt.repo_dir)
+            await _stage_outside(wt)
+            await commit_branch(
+                wt, branch="apimend/x", files=["a.py"], expected_diff=verified, message="m"
+            )
+
+    asyncio.run(scenario())
+
+    tree = asyncio.run(run_git(["ls-tree", "-r", "--name-only", "apimend/x"], cwd=git_repo))
+    assert tree.split() == ["sub/a.py"]
+
+
+@pytest.mark.parametrize("detached", [False, True])
+def test_commit_refuses_a_worktree_head_that_moved_after_verification(
+    git_repo: Path, detached: bool
+) -> None:
+    async def scenario() -> None:
+        async with worktree(git_repo / "sub") as wt:
+            (wt.repo_dir / "a.py").write_text("x = 2\n", encoding="utf-8")
+            verified = await diff(wt.repo_dir)
+            await _move_head(wt)
+            if detached:
+                await commit_detached(wt, files=["a.py"], expected_diff=verified, message="m")
+            else:
+                await commit_branch(
+                    wt, branch="apimend/x", files=["a.py"], expected_diff=verified, message="m"
+                )
+
+    with pytest.raises(SandboxError, match="HEAD moved"):
+        asyncio.run(scenario())
+    listed = asyncio.run(run_git(["branch", "--list", "apimend/x"], cwd=git_repo))
+    assert listed.strip() == ""
+
+
+def test_commit_refuses_a_tree_with_files_outside_the_named_ones(
+    git_repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    real = sandbox.run_command
+
+    async def extra_file(argv: Sequence[str], **kwargs: Any) -> CommandResult:
+        if "write-tree" in argv:  # an entry outside sub/, invisible to the --relative diff
+            blob = await real(["git", "hash-object", "-w", "--stdin"], cwd=kwargs["cwd"])
+            await real(
+                [
+                    "git",
+                    "update-index",
+                    "--add",
+                    "--cacheinfo",
+                    f"100644,{blob.stdout.strip()},x.py",
+                ],
+                cwd=kwargs["cwd"],
+                env=kwargs.get("env"),
+            )
+        return await real(argv, **kwargs)
+
+    async def scenario() -> None:
+        async with worktree(git_repo / "sub") as wt:
+            (wt.repo_dir / "a.py").write_text("x = 2\n", encoding="utf-8")
+            verified = await diff(wt.repo_dir)
+            monkeypatch.setattr(sandbox, "run_command", extra_file)
+            await commit_branch(
+                wt, branch="apimend/x", files=["a.py"], expected_diff=verified, message="m"
+            )
+
+    with pytest.raises(SandboxError, match="does not match the verified change"):
+        asyncio.run(scenario())
+    monkeypatch.undo()
+    listed = asyncio.run(run_git(["branch", "--list", "apimend/x"], cwd=git_repo))
+    assert listed.strip() == ""
+
+
+def test_commit_of_a_deleted_file_removes_it_from_the_tree(git_repo: Path) -> None:
+    async def scenario() -> None:
+        async with worktree(git_repo / "sub") as wt:
+            (wt.repo_dir / "a.py").unlink()
+            await commit_branch(
+                wt,
+                branch="apimend/x",
+                files=["a.py"],
+                expected_diff=await diff(wt.repo_dir),
+                message="m",
+            )
+
+    asyncio.run(scenario())
+
+    tree = asyncio.run(run_git(["ls-tree", "-r", "--name-only", "apimend/x"], cwd=git_repo))
+    assert tree.split() == []
+
+
+def test_commit_with_nothing_to_commit_is_refused_without_a_branch(git_repo: Path) -> None:
+    async def scenario() -> None:
+        async with worktree(git_repo / "sub") as wt:
+            await commit_branch(
+                wt, branch="apimend/x", files=["a.py"], expected_diff="", message="m"
+            )
+
+    with pytest.raises(SandboxError, match="nothing to commit"):
+        asyncio.run(scenario())
+    listed = asyncio.run(run_git(["branch", "--list", "apimend/x"], cwd=git_repo))
+    assert listed.strip() == ""

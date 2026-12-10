@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import functools
 import os
+import posixpath
 import re
 import shutil
 import signal
@@ -392,28 +393,50 @@ async def check_new_branch(repo: Path, branch: str) -> None:
 async def _commit_verified(
     wt: Worktree, *, files: Sequence[str], expected_diff: str, message: str
 ) -> str:
-    """Commit exactly `files` on the worktree's HEAD if the staged change equals
-    `expected_diff`; return the new commit's sha. The worktree's HEAD is not moved."""
-    await run_git(["--literal-pathspecs", "add", "--", *files], cwd=wt.repo_dir)
-    staged = await run_git(["diff", "--cached", *_DIFF_OPTIONS], cwd=wt.repo_dir)
-    if staged != expected_diff:
-        await run_git(["reset", "--quiet"], cwd=wt.root)
-        raise SandboxError("the fixed files changed after verification; nothing was committed")
-    # Plumbing, not `git commit`: no commit machinery (hooks, signing, config) runs, and
-    # the commit is then compared against the verified diff before anything refers to it.
-    parent = (await run_git(["rev-parse", "HEAD"], cwd=wt.root)).strip()
-    tree = (await run_git(["write-tree"], cwd=wt.root)).strip()
-    if tree == (await run_git(["rev-parse", f"{parent}^{{tree}}"], cwd=wt.root)).strip():
+    """Commit exactly `files` on `wt.base_commit` if their change equals `expected_diff`;
+    return the new commit's sha. The worktree's HEAD and index are not touched.
+
+    The repo's tests ran in this worktree, so its HEAD and index are not trusted: the
+    parent is always `wt.base_commit` (a moved HEAD is refused), and the tree is built
+    from a private index seeded from that commit, holding only `files`.
+    """
+    head = (await run_git(["rev-parse", "HEAD"], cwd=wt.root)).strip()
+    if head != wt.base_commit:
+        raise SandboxError("the worktree HEAD moved after verification; nothing was committed")
+    base = wt.base_commit
+    scratch = Path(tempfile.mkdtemp(prefix="apimend-index-"))
+    try:
+        index_env = {"GIT_INDEX_FILE": str(scratch / "index")}
+        await run_git(["read-tree", base], cwd=wt.root, env=index_env)
+        await run_git(
+            ["update-index", "--add", "--remove", "--", *files], cwd=wt.repo_dir, env=index_env
+        )
+        staged = await run_git(
+            ["diff", "--cached", *_DIFF_OPTIONS, base], cwd=wt.repo_dir, env=index_env
+        )
+        if staged != expected_diff:
+            raise SandboxError("the fixed files changed after verification; nothing was committed")
+        tree = (await run_git(["write-tree"], cwd=wt.root, env=index_env)).strip()
+    finally:
+        shutil.rmtree(scratch, ignore_errors=True)
+    if tree == (await run_git(["rev-parse", f"{base}^{{tree}}"], cwd=wt.root)).strip():
         raise SandboxError("git commit failed: nothing to commit")
+    # Plumbing, not `git commit`: no commit machinery (hooks, signing, config) runs, and
+    # the commit is checked against the verified change before any ref points at it.
     sha = (
         await run_git(
-            ["-c", "commit.gpgsign=false", "commit-tree", tree, "-p", parent, "-m", message],
+            ["-c", "commit.gpgsign=false", "commit-tree", tree, "-p", base, "-m", message],
             cwd=wt.root,
             env=_BOT_ENV,
         )
     ).strip()
-    committed = await run_git(["diff", *_DIFF_OPTIONS, parent, sha], cwd=wt.repo_dir)
-    if committed != expected_diff:
+    committed = await run_git(["diff", *_DIFF_OPTIONS, base, sha], cwd=wt.repo_dir)
+    names = await run_git(
+        ["diff-tree", "-r", "-z", "--name-only", "--no-renames", base, sha], cwd=wt.root
+    )
+    prefix = wt.repo_dir.relative_to(wt.root).as_posix()
+    allowed = {posixpath.normpath(posixpath.join(prefix, f)) for f in files}
+    if committed != expected_diff or not {n for n in names.split("\0") if n} <= allowed:
         raise SandboxError("the commit does not match the verified change; nothing was committed")
     return sha
 
@@ -428,11 +451,11 @@ async def commit_branch(
     commit must hold what was verified and passed the secret guard, nothing else.
     Paths are literal, so a file name is never read as pathspec magic.
 
-    The commit is made on the detached worktree HEAD and the branch is created only
-    afterwards, atomically (`update-ref` with an empty old value refuses an existing
-    ref), so a failed commit leaves no branch behind. The commit is built with
-    `write-tree`/`commit-tree` and re-checked against `expected_diff`, so no hook, signing
-    or config can change what it holds. The user reviews the branch anyway.
+    The commit is a child of `wt.base_commit` holding only `files`, built with
+    plumbing from a private index and checked against `expected_diff` and the file list
+    before the branch is created (atomically: `update-ref` with an empty old value
+    refuses an existing ref), so a failed commit leaves no branch behind. The user
+    reviews the branch anyway.
     """
     await _check_branch(wt.root, branch)
     sha = await _commit_verified(wt, files=files, expected_diff=expected_diff, message=message)
@@ -459,8 +482,7 @@ async def commit_detached(
     attached = await run_command(["git", "symbolic-ref", "--quiet", "HEAD"], cwd=wt.root)
     if attached.returncode == 0:
         raise SandboxError("the worktree HEAD is not detached; nothing was committed")
-    old_head = (await run_git(["rev-parse", "HEAD"], cwd=wt.root)).strip()
     sha = await _commit_verified(wt, files=files, expected_diff=expected_diff, message=message)
-    await run_git(["update-ref", "--no-deref", "HEAD", sha, old_head], cwd=wt.root)
+    await run_git(["update-ref", "--no-deref", "HEAD", sha, wt.base_commit], cwd=wt.root)
     _log.info("sandbox.detached_committed", files=len(files))
     return sha

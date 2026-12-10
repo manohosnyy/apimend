@@ -575,16 +575,24 @@ def _trust_all(path: str, *, directory: bool = False) -> str:
 
 
 def _fake_xcrun(
-    monkeypatch: pytest.MonkeyPatch, *, returncode: int = 0, found: str = _DEV_GIT
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    returncode: int = 0,
+    found: str = _DEV_GIT,
+    untrusted: tuple[str, ...] = (),
 ) -> list[tuple[list[str], dict[str, str]]]:
-    """Every candidate is trusted; `subprocess.run` answers like `xcrun --find git`."""
+    """Every candidate but `untrusted` is trusted; `subprocess.run` answers like
+    `xcrun --find git`."""
     calls: list[tuple[list[str], dict[str, str]]] = []
 
     def run(argv: list[str], **kwargs: Any) -> SimpleNamespace:
         calls.append((list(argv), dict(kwargs["env"])))
         return SimpleNamespace(returncode=returncode, stdout=found + "\n", stderr="")
 
-    monkeypatch.setattr(sandbox, "_trusted_real", _trust_all)
+    def trust(path: str, *, directory: bool = False) -> str | None:
+        return None if path in untrusted else path
+
+    monkeypatch.setattr(sandbox, "_trusted_real", trust)
     monkeypatch.setattr(subprocess, "run", run)
     monkeypatch.setattr(sandbox, "TRUSTED_GIT_DIRS", ("/usr/bin",))
     monkeypatch.delenv("APIMEND_GIT", raising=False)
@@ -628,11 +636,39 @@ def test_on_macos_an_apimend_git_naming_the_shim_is_resolved_too(
 def test_on_macos_a_failed_xcrun_names_apimend_git(
     monkeypatch: pytest.MonkeyPatch, returncode: int, found: str
 ) -> None:
-    _fake_xcrun(monkeypatch, returncode=returncode, found=found)
+    _fake_xcrun(monkeypatch, returncode=returncode, found=found, untrusted=(_CLT_GIT,))
     monkeypatch.setattr(sys, "platform", "darwin")
 
-    with pytest.raises(SandboxError, match="APIMEND_GIT"):
+    with pytest.raises(SandboxError, match="APIMEND_GIT") as info:
         sandbox.trusted_git()
+    assert "xcode-select" in str(info.value)
+
+
+_XCODE_GIT = "/Applications/Xcode.app/Contents/Developer/usr/bin/git"
+_CLT_GIT = "/Library/Developer/CommandLineTools/usr/bin/git"
+
+
+@pytest.mark.usefixtures("fresh_git_cache")
+def test_on_macos_an_untrusted_xcode_git_falls_back_to_the_command_line_tools(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # /Applications is admin-writable, so the git inside Xcode.app fails the rule.
+    _fake_xcrun(monkeypatch, found=_XCODE_GIT, untrusted=(_XCODE_GIT,))
+    monkeypatch.setattr(sys, "platform", "darwin")
+
+    assert sandbox.trusted_git() == _CLT_GIT
+
+
+@pytest.mark.usefixtures("fresh_git_cache")
+def test_on_macos_with_no_trusted_fallback_the_error_names_xcode_select(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _fake_xcrun(monkeypatch, found=_XCODE_GIT, untrusted=(_XCODE_GIT, _CLT_GIT))
+    monkeypatch.setattr(sys, "platform", "darwin")
+
+    with pytest.raises(SandboxError, match="APIMEND_GIT") as info:
+        sandbox.trusted_git()
+    assert "xcode-select -s /Library/Developer/CommandLineTools" in str(info.value)
 
 
 @pytest.mark.usefixtures("fresh_git_cache")

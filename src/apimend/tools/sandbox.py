@@ -121,16 +121,24 @@ def _trusted_real(path: str, *, directory: bool = False) -> str | None:
 _FIXED_ENV: Final = {"PATH": "/usr/bin:/bin"}
 _XCRUN_SHIM: Final = "/usr/bin/git"
 _XCRUN: Final = "/usr/bin/xcrun"
+# Root-owned, unlike a git inside Xcode.app: /Applications is writable by admin users.
+_CLT_GIT: Final = "/Library/Developer/CommandLineTools/usr/bin/git"
 
 
 def _past_xcrun(real: str) -> str:
     """On macOS `/usr/bin/git` is a shim that asks xcrun which git to run, and xcrun
     reads a per-user cache and environment variables (`DEVELOPER_DIR`, `xcrun_db`) the
     repo's tests could set or write. The shim is resolved once, with a fixed
-    environment and no cache, and the git it names is run directly."""
+    environment and no cache, and the git it names is run directly. When that git fails
+    the rule (one inside Xcode.app does), the Command Line Tools git is used if it
+    passes."""
     if sys.platform != "darwin" or real != _XCRUN_SHIM:
         return real
-    advice = "; set APIMEND_GIT to an absolute path to a git this user cannot write"
+    advice = (
+        "; set APIMEND_GIT to an absolute path to a git this user cannot write, "
+        "or install the Command Line Tools and run "
+        "`sudo xcode-select -s /Library/Developer/CommandLineTools`"
+    )
     xcrun = _trusted_real(_XCRUN)
     if xcrun is None:
         raise SandboxError(f"{_XCRUN_SHIM} is an xcrun shim but {_XCRUN} is not trusted{advice}")
@@ -147,9 +155,16 @@ def _past_xcrun(real: str) -> str:
         raise SandboxError(f"cannot run {xcrun} --find git: {exc}{advice}") from exc
     found = done.stdout.strip()
     resolved = _trusted_real(found) if done.returncode == 0 and os.path.isabs(found) else None
-    if resolved is None or resolved == _XCRUN_SHIM:
-        raise SandboxError(f"xcrun named no trusted git behind {_XCRUN_SHIM}{advice}")
-    return resolved
+    if resolved is not None and resolved != _XCRUN_SHIM:
+        return resolved
+    fallback = _trusted_real(_CLT_GIT)
+    if fallback is not None and fallback != _XCRUN_SHIM:
+        return fallback
+    named = repr(found) if found else "nothing"
+    raise SandboxError(
+        f"xcrun named {named} behind {_XCRUN_SHIM}, which is not a trusted git, "
+        f"and {_CLT_GIT} is not trusted either{advice}"
+    )
 
 
 @functools.cache

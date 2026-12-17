@@ -1429,10 +1429,11 @@ def registry_list(
                     f"unknown provider {provider!r}. Available providers: {', '.join(providers)}"
                 )
             manifests = matches
-        summaries: list[dict[str, str | int]] = []
+        summaries: list[dict[str, str | int | dict[str, int]]] = []
         for manifest_id, path in sorted(manifests.items()):
             manifest = load_manifest(path)
             release = manifest.release
+            counts = Counter(change.fixability for change in manifest.changes)
             if json_output:
                 summaries.append(
                     {
@@ -1442,10 +1443,12 @@ def registry_list(
                         "to_version": release.to_version,
                         "provenance": release.provenance,
                         "changes": len(manifest.changes),
+                        "fixability": {
+                            level: counts[level] for level in ("auto", "assisted", "report_only")
+                        },
                     }
                 )
                 continue
-            counts = Counter(change.fixability for change in manifest.changes)
             breakdown = ", ".join(
                 f"{counts[level]} {level}"
                 for level in ("auto", "assisted", "report_only")

@@ -215,7 +215,14 @@ def test_registry_list_json() -> None:
         "to_version": "2026-03-10",
         "provenance": "community",
         "changes": 2,
+        "fixability": {"auto": 0, "assisted": 2, "report_only": 0},
     } in summaries
+    (openai,) = [item for item in summaries if item["id"] == "openai/openai-2026-12-01"]
+    assert openai["changes"] == 19
+    assert openai["fixability"] == {"auto": 0, "assisted": 3, "report_only": 16}
+    for item in summaries:
+        assert set(item["fixability"]) == {"auto", "assisted", "report_only"}
+        assert sum(item["fixability"].values()) == item["changes"]
 
 
 def test_registry_list() -> None:

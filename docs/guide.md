@@ -26,7 +26,7 @@ the security model, [SECURITY.md](../SECURITY.md).
 | `apimend run <repo>` | The same in GitHub mode, in one process: opens a draft PR, an issue, or only a job summary. |
 | `apimend prepare` / `apimend publish` | The two halves of `run` that the Action uses (see [The GitHub Action](#the-github-action)). |
 | `apimend respond` | Answers a collaborator's comment on an apimend PR with one verified revision and one reply. |
-| `apimend registry list [PROVIDER]` | Lists bundled manifests and counts changes by fixability. To filter by provider, use its exact, case-sensitive id (e.g. `stripe`). Use `--json` for a JSON array of summaries with each manifest's total change count. Each manifest id works as `--manifest <id>`. |
+| `apimend registry list [PROVIDER]` | Lists bundled manifests and counts changes by fixability. To filter by provider, use its exact, case-sensitive id (e.g. `stripe`). Use `--json` for a JSON array of summaries with each manifest's total change count and a `fixability` object counting its `auto`, `assisted` and `report_only` changes (all three keys, including zero counts). Each manifest id works as `--manifest <id>`. |
 | `apimend registry show <id>` | Lists each change's id, operation and fixability, followed by the total count. |
 | `apimend registry draft` | Drafts a `generated` manifest from two real spec versions. |
 | `apimend registry check` | Runs registry CI (manifest spec §9) on manifests. |

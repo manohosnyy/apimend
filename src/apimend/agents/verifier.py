@@ -179,9 +179,18 @@ def transform_violations(
         if plan.strategy not in _EDITED:
             continue
         if isinstance(operation, AnyOperation):
-            # "*" targets are auth-only: only `change_auth_header` is checked against them.
+            # "*" targets are auth kinds and a release's version bump: `change_auth_header`
+            # and header `bump_version` are checked against every request.
             for t in plan.transforms:
-                if isinstance(t, ChangeAuthHeaderSpec):
+                if isinstance(t, BumpVersionSpec) and t.header is not None:
+                    found += find_stale_header(
+                        recordings,
+                        to_spec,
+                        operation=operation,
+                        header=t.header,
+                        from_value=t.from_version,
+                    )
+                elif isinstance(t, ChangeAuthHeaderSpec):
                     found += find_stale_auth(
                         recordings,
                         to_spec,

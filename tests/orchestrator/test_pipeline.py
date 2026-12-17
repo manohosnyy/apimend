@@ -11,6 +11,8 @@ from apimend.agents.liaison import StaticLiaison
 from apimend.agents.watcher import StaticWatcher
 from apimend.errors import ManifestError, ToolError
 from apimend.models import (
+    AnyOperation,
+    BumpVersionSpec,
     CallSite,
     ChangeEvent,
     CheckResult,
@@ -19,6 +21,7 @@ from apimend.models import (
     OperationRef,
     Patch,
     RunState,
+    SiteOutcome,
     Stage,
     VerificationReport,
 )
@@ -371,3 +374,73 @@ def test_run_routes_an_unfollowed_webhook_handler_to_an_issue(tmp_path: Path) ->
     [issue] = final.deliveries
     assert (issue.kind, issue.change_ids) == ("issue", [webhook])
     assert "imported name on_charge; not followed" in issue.body
+
+
+class BumpWatcher:
+    """change-1 plus the release's version bump."""
+
+    async def watch(self, state: RunState) -> list[ChangeEvent]:
+        bump = _event(9).model_copy(
+            update={
+                "change_id": "acmepay/2026-11-01/api-version-bump",
+                "kind": "api-version-released",
+                "operation": AnyOperation(),
+                "location": "request.header",
+                "pointer": "Acme-Version",
+                "transforms": [
+                    BumpVersionSpec(
+                        header="Acme-Version", from_version="2026-05-01", to_version="2026-11-01"
+                    )
+                ],
+            }
+        )
+        return [_event(1), bump]
+
+
+class PassingVerifier:
+    async def verify(self, patch: Patch, state: RunState) -> VerificationReport:
+        names = ("secret_guard", "tests", "contract")
+        return VerificationReport(
+            checks=[CheckResult(name=n, status="passed", summary="ok") for n in names]
+        )
+
+
+class BumpFixer(FakeFixer):
+    async def fix(self, plans: Sequence[MigrationPlan], state: RunState) -> Patch:
+        outcomes = [
+            SiteOutcome(
+                change_id=p.change_id, file=s.file, line=s.line, column=s.column, status="applied"
+            )
+            for p in plans
+            for s in p.sites
+        ]
+        return Patch(diff=self.diff, files=["a.py"], outcomes=outcomes)
+
+
+@pytest.mark.parametrize("settled", [False, True])
+def test_a_pending_change_holds_back_the_version_bump(tmp_path: Path, settled: bool) -> None:
+    """change-1 was handled earlier: by a PR not merged yet, or by a merged one."""
+    url = "https://github.com/acme/shop/pull/3"
+    change = "acmepay/2026-11-01/change-1"
+    pipeline = Pipeline(
+        watcher=BumpWatcher(),
+        analyst=SiteAnalyst(),
+        planner=FakePlanner(),
+        fixer=BumpFixer(),
+        verifier=PassingVerifier(),
+        liaison=StaticLiaison(),
+        autonomy="pr",
+        handled={change: f"already handled in {url}"},
+        pending={} if settled else {change: url},
+    )
+
+    final = asyncio.run(pipeline.run(RunState(repo=tmp_path), stop_after=Stage.ROUTED))
+
+    [bump] = [d for d in final.decisions if d.change_id.endswith("api-version-bump")]
+    [pr] = final.deliveries
+    if settled:
+        assert (bump.action, pr.kind, pr.draft) == ("pr", "pull_request", False)
+    else:
+        assert (bump.action, pr.kind, pr.draft) == ("draft_pr", "pull_request", True)
+        assert bump.reasons[-1].endswith(f"{change} ({url})")
+        assert f"{change} ({url})" in pr.body

@@ -677,22 +677,21 @@ def _commit(repo: Path, message: str) -> None:
 
 
 def _http_migrated(repo: Path, *, pin_version: bool = False) -> None:
-    """The sample repo with its HTTP calls already sending `payment_method`. Its tests
-    pin `Acme-Version: 2026-05-01`, so a version bump fails them unless unpinned."""
+    """The sample repo with its HTTP calls already sending `payment_method`. With
+    `pin_version`, a test pins `Acme-Version: 2026-05-01` in a form the bump's
+    test-expectation update doesn't read (set membership), so a version bump fails it."""
     for name in ("acme_shop/billing.py", "acme_shop/checkout.py"):
         path = repo / name
         text = path.read_text()
         assert '"source": ' in text
         path.write_text(text.replace('"source": ', '"payment_method": '))
-    if not pin_version:
-        test = repo / "tests/test_billing.py"
-        pinned = 'assert sent.headers["Acme-Version"] == "2026-05-01"'
-        assert pinned in test.read_text()
-        test.write_text(
-            test.read_text().replace(
-                pinned, 'assert sent.headers["Acme-Version"] in ("2026-05-01", "2026-11-01")'
-            )
-        )
+    test = repo / "tests/test_billing.py"
+    pinned = 'assert sent.headers["Acme-Version"] == "2026-05-01"'
+    assert pinned in test.read_text()
+    accepted = '{"2026-05-01"}' if pin_version else '("2026-05-01", "2026-11-01")'
+    test.write_text(
+        test.read_text().replace(pinned, f'assert sent.headers["Acme-Version"] in {accepted}')
+    )
     _commit(repo, "use payment_method")
 
 
@@ -900,8 +899,9 @@ def test_feature_pr_branch_takes_r2_when_features_branch_exists(
 def test_failed_feature_verification_goes_to_digest_not_issue(
     sample_git_repo: Path, sample_python: Path, remote: Path
 ) -> None:
-    """Review Focus 5. The repo's own tests pin the old `Acme-Version`, so the feature
-    fix fails verification: no feature PR, no issue, no feature branch."""
+    """Review Focus 5. The repo's own tests pin the old `Acme-Version` (in a form the
+    test-expectation update leaves alone), so the feature fix fails verification: no
+    feature PR, no issue, no feature branch."""
     _http_migrated(sample_git_repo, pin_version=True)
     fake = FakeGitHub()
 

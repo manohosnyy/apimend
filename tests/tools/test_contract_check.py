@@ -353,6 +353,34 @@ def test_stale_version_header_is_a_violation(spec: dict[str, Any]) -> None:
     assert "Acme-Version" in violation.message
 
 
+def test_stale_version_header_for_any_operation_names_each_request(
+    spec: dict[str, Any],
+) -> None:
+    charge = _post({"amount": 1, "currency": "usd", "payment_method": "pm_1"})
+    charge = charge.model_copy(update={"headers": {**charge.headers, "Acme-Version": "2026-05-01"}})
+    lookup = _get(f"{API}/v1/charges/ch_1")
+    lookup = lookup.model_copy(update={"headers": {**lookup.headers, "acme-version": "2026-05-01"}})
+    fresh = lookup.model_copy(update={"headers": {**lookup.headers, "acme-version": "2026-11-01"}})
+    elsewhere = _get("https://example.com/v1/charges/ch_1").model_copy(
+        update={"headers": {"Acme-Version": "2026-05-01"}}
+    )
+
+    found = find_stale_header(
+        [charge, lookup, fresh, elsewhere],
+        spec,
+        operation=AnyOperation(),
+        header="Acme-Version",
+        from_value="2026-05-01",
+    )
+
+    # Every request to the provider that still sends the old version, each under the
+    # operation it maps to; a request to another host is not the provider's.
+    assert [(v.method, v.path, v.operation) for v in found] == [
+        ("POST", "/v1/charges", CREATE_CHARGE),
+        ("GET", "/v1/charges/ch_1", OperationRef(method="GET", path="/v1/charges/{charge_id}")),
+    ]
+
+
 def test_find_stale_values_flags_old_enum_values(spec: dict[str, Any]) -> None:
     old = _post({"amount": 1, "currency": "usd", "capture_method": "manual"})
     new = _post({"amount": 1, "currency": "usd", "capture_method": "deferred"})

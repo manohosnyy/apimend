@@ -109,6 +109,29 @@ def test_open_and_merged_reasons_name_the_item() -> None:
     assert handled_changes(mem, {})[CID].reason == f"already handled in {URL.format(1)}"
 
 
+def test_only_a_merged_pull_request_settles_a_change() -> None:
+    """A version bump waits for every handled change that isn't in the code yet."""
+    items = {
+        "merged PR": tracked(1, state="closed", merged=True),
+        "open PR": tracked(1),
+        "open issue": tracked(1, kind="issue"),
+        "closed issue": tracked(1, state="closed", kind="issue", digest="a"),
+        "declined PR": tracked(1, state="closed", digest="a"),
+    }
+    settled = {
+        name: handled_changes(apply_tracked(RepoMemory(), [item]).memory, {CID: "a"})[CID].settled
+        for name, item in items.items()
+    }
+
+    assert settled == {
+        "merged PR": True,
+        "open PR": False,
+        "open issue": False,
+        "closed issue": False,
+        "declined PR": False,
+    }
+
+
 def test_skip_reason_names_the_recorded_rejection() -> None:
     item = tracked(
         1, state="closed", outcome=closed_outcome("Team is dropping AcmePay"), digest="a"

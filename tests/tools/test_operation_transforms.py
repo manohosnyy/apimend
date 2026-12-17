@@ -11,6 +11,7 @@ from apimend.tools.operation_transforms import (
     apply_replace_operation,
     bump_version_in_source,
     replace_operation_in_source,
+    update_version_test_expectations,
 )
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -219,3 +220,168 @@ def test_bump_version_refuses_a_version_with_a_trailing_newline() -> None:
     )
 
     assert (new, lines) == (source, [])
+
+
+def _stripe_bump(source: str, header: str = "Stripe-Version") -> tuple[str, list[int]]:
+    return bump_version_in_source(
+        source, header=header, from_version="2025-08-27.basil", to_version="2025-09-30.clover"
+    )
+
+
+def test_bump_version_rewrites_stripe_api_version() -> None:
+    source = 'import stripe\nstripe.api_version = "2025-08-27.basil"\n'
+
+    new, lines = _stripe_bump(source)
+
+    assert new == 'import stripe\nstripe.api_version = "2025-09-30.clover"\n'
+    assert lines == [2]
+
+
+def test_bump_version_rewrites_stripe_api_version_through_an_alias_and_a_constant() -> None:
+    source = _src(
+        """
+        import stripe as s
+        STRIPE_VERSION = "2025-08-27.basil"
+        s.api_version = STRIPE_VERSION
+        """
+    )
+
+    new, lines = _stripe_bump(source)
+
+    assert 'STRIPE_VERSION = "2025-09-30.clover"' in new
+    assert "s.api_version = STRIPE_VERSION" in new
+    assert lines == [2]
+
+
+def test_bump_version_rewrites_the_stripe_version_keyword() -> None:
+    source = _src(
+        """
+        import stripe
+        client = stripe.StripeClient(key, stripe_version="2025-08-27.basil")
+        stripe.Customer.create(email=e, stripe_version='2025-08-27.basil', other="2025-08-27.basil")
+        """
+    )
+
+    new, lines = _stripe_bump(source)
+
+    assert 'stripe_version="2025-09-30.clover")' in new
+    assert "stripe_version='2025-09-30.clover', other=\"2025-08-27.basil\")" in new
+    assert lines == [2, 3]
+
+
+def test_bump_version_rewrites_an_annotated_header_store() -> None:
+    source = 'h: dict[str, str] = {}\nh["Stripe-Version"]: str = "2025-08-27.basil"\n'
+
+    new, lines = _stripe_bump(source)
+
+    assert new.endswith('h["Stripe-Version"]: str = "2025-09-30.clover"\n')
+    assert lines == [2]
+
+
+def test_bump_version_leaves_stripe_sdk_forms_to_stripe() -> None:
+    source = _src(
+        """
+        import stripe
+        import openai
+        openai.api_version = "2025-08-27.basil"
+        stripe.api_version = "2025-08-27.basil"
+        f(stripe_version="2025-08-27.basil")
+        """
+    )
+
+    # Another provider's bump never touches Stripe's SDK pins, and Stripe's never
+    # touches another module's `api_version`.
+    assert _stripe_bump(source, header="X-GitHub-Api-Version") == (source, [])
+    new, lines = _stripe_bump(source)
+    assert 'openai.api_version = "2025-08-27.basil"' in new
+    assert lines == [4, 5]
+
+
+def test_bump_version_moves_every_pin_registry_detect_finds(tmp_path: Path) -> None:
+    """The codemod rewrites each form `tools/pinned_versions.py` reads, so after a bump
+    detect sees only the new version."""
+    from apimend.tools.pinned_versions import find_pinned_versions
+
+    (tmp_path / "a.py").write_text(
+        _src(
+            """
+            import requests
+            import stripe
+            V = "2025-08-27.basil"
+            stripe.api_version = V
+            c = stripe.StripeClient(k, stripe_version="2025-08-27.basil")
+            H = {"Stripe-Version": "2025-08-27.basil"}
+            s = requests.Session()
+            s.headers["stripe-version"] = V
+            """
+        ),
+        encoding="utf-8",
+    )
+    headers = {"Stripe-Version": "stripe"}
+    assert {p.version for p in find_pinned_versions(tmp_path, headers)} == {"2025-08-27.basil"}
+
+    apply_bump_version(
+        tmp_path,
+        header="Stripe-Version",
+        from_version="2025-08-27.basil",
+        to_version="2025-09-30.clover",
+    )
+
+    assert {p.version for p in find_pinned_versions(tmp_path, headers)} == {"2025-09-30.clover"}
+
+
+def _version_tests(root: Path, files: dict[str, str]) -> list[tuple[str, int]]:
+    for name, text in files.items():
+        path = root / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(_src(text), encoding="utf-8")
+    return update_version_test_expectations(
+        root, header="Acme-Version", from_version="2026-05-01", to_version="2026-11-01"
+    )
+
+
+def test_version_test_expectations_rewrite_equality_assertions(tmp_path: Path) -> None:
+    found = _version_tests(
+        tmp_path,
+        {
+            "tests/test_client.py": """
+                def test_headers(sent):
+                    assert sent.headers["Acme-Version"] == "2026-05-01"
+                    assert "2026-05-01" == sent.headers.get("acme-version")
+                    assert sent.headers.get("Acme-Version", "x") == '2026-05-01'
+                    assert sent.headers["Acme-Version"] != "2026-05-01"
+                    assert sent.headers["Other"] == "2026-05-01"
+                    assert sent.headers["Acme-Version"] == "2025-01-01"
+                """,
+        },
+    )
+
+    text = (tmp_path / "tests/test_client.py").read_text(encoding="utf-8")
+    assert found == [
+        ("tests/test_client.py", 2),
+        ("tests/test_client.py", 3),
+        ("tests/test_client.py", 4),
+    ]
+    assert 'assert sent.headers["Acme-Version"] == "2026-11-01"' in text
+    assert 'assert "2026-11-01" == sent.headers.get("acme-version")' in text
+    assert 'assert sent.headers.get("Acme-Version", "x") == \'2026-11-01\'' in text
+    # `!=`, another header and another version stay as written.
+    assert 'sent.headers["Acme-Version"] != "2026-05-01"' in text
+    assert 'sent.headers["Other"] == "2026-05-01"' in text
+    assert 'sent.headers["Acme-Version"] == "2025-01-01"' in text
+
+
+def test_version_test_expectations_touch_test_files_only(tmp_path: Path) -> None:
+    pinned = 'def check(sent):\n    assert sent.headers["Acme-Version"] == "2026-05-01"\n'
+    found = _version_tests(
+        tmp_path,
+        {"app/check.py": pinned, "tests/conftest.py": pinned, "tests/test_ok.py": pinned},
+    )
+
+    assert found == [("tests/test_ok.py", 2)]
+    assert "2026-05-01" in (tmp_path / "app/check.py").read_text(encoding="utf-8")
+    assert "2026-05-01" in (tmp_path / "tests/conftest.py").read_text(encoding="utf-8")
+
+
+def test_version_test_expectations_skip_an_unparsable_test(tmp_path: Path) -> None:
+    assert _version_tests(tmp_path, {"tests/test_bad.py": "def (:\n"}) == []

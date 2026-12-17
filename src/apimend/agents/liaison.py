@@ -19,6 +19,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from apimend.agents.base import ModelSpec, RunBudget, load_prompt, make_agent, run_structured
 from apimend.agents.repo_tools import repo_data
 from apimend.models import (
+    BumpVersionSpec,
     ChangeAuthHeaderSpec,
     ChangeDefaultSpec,
     ChangeEvent,
@@ -265,8 +266,9 @@ def _scalar(value: object) -> str:
 
 def _transform_notes(event: ChangeEvent, test_files: Sequence[str] = ()) -> list[str]:
     """Reviewer notes for transforms whose effect a diff alone does not explain.
-    `test_files`: the test files whose pinned auth scheme this change's codemod updated
-    (as the updater returned them), named under its auth change."""
+    `test_files`: the test files whose pinned auth scheme or API version this change's
+    codemod updated (as the updater returned them), named under its auth or version
+    change."""
     notes: list[str] = []
     for spec in event.transforms:
         if isinstance(spec, ChangeDefaultSpec):
@@ -311,6 +313,9 @@ def _transform_notes(event: ChangeEvent, test_files: Sequence[str] = ()) -> list
             if test_files:
                 files = ", ".join(f"`{_code(f)}`" for f in test_files)
                 notes.append(f"Test expectations updated in: {files}")
+        elif isinstance(spec, BumpVersionSpec) and test_files:
+            files = ", ".join(f"`{_code(f)}`" for f in test_files)
+            notes.append(f"Test expectations updated in: {files}")
     return notes
 
 

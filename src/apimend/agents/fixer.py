@@ -66,7 +66,11 @@ from apimend.tools.auth_tests import update_auth_test_expectations
 from apimend.tools.auth_transforms import apply_change_auth_header_tracking_refusals
 from apimend.tools.code_search import HTTP_CLIENTS, is_test_file
 from apimend.tools.openapi_spec import operation_excerpt
-from apimend.tools.operation_transforms import apply_bump_version, apply_replace_operation
+from apimend.tools.operation_transforms import (
+    apply_bump_version,
+    apply_replace_operation,
+    update_version_test_expectations,
+)
 from apimend.tools.payload_transforms import apply_payload_shape_change
 from apimend.tools.repo_files import RepoFiles
 from apimend.tools.sdk_transforms import apply_rename_symbol
@@ -130,7 +134,7 @@ class StaticFixer:
     ) -> list[SiteOutcome]:
         """Apply every transform of one plan; one outcome per site. `refused_files`, when
         given, receives the files holding a header source `change_auth_header` refused;
-        `test_files` the test files whose pinned auth scheme it updated."""
+        `test_files` the test files whose pinned auth scheme or API version it updated."""
         # `"*"` is not a webhook: it takes the operation path below.
         if isinstance(plan.operation, WebhookRef):
             return self._apply_webhook(plan, plan.operation, state)
@@ -163,7 +167,13 @@ class StaticFixer:
                     for key, status, detail in self._per_file(plan, state, file, sites, transform):
                         record(key, status, detail)
             elif isinstance(transform, BumpVersionSpec) and transform.header is not None:
-                status, detail = self._bump(state, transform, transform.header)
+                status, detail = self._bump(
+                    state,
+                    transform,
+                    transform.header,
+                    every_operation=isinstance(plan.operation, AnyOperation),
+                    test_files=test_files,
+                )
                 for site in http_sites:
                     record((site.file, site.line, site.column), status, detail)
             elif isinstance(transform, ChangeAuthHeaderSpec):
@@ -406,7 +416,21 @@ class StaticFixer:
         return [((file, e.line, e.column), e.status, e.detail) for file, e in edits]
 
     @staticmethod
-    def _bump(state: RunState, transform: BumpVersionSpec, header: str) -> tuple[SiteStatus, str]:
+    def _bump(
+        state: RunState,
+        transform: BumpVersionSpec,
+        header: str,
+        *,
+        every_operation: bool,
+        test_files: list[str] | None = None,
+    ) -> tuple[SiteStatus, str]:
+        """Run the repo-wide codemod once. Nothing to rewrite: for a `"*"` bump (a bundled
+        release's), the repo pins no such version (the account's default, another version,
+        or a form the codemod doesn't read), so there is nothing to do and the calls stay as
+        they were (`not_present`); the Verifier still fails a request that sends the old
+        value. For a bump declared on one operation it is `unresolved`, as before. After a
+        bump, test assertions that pin the old version are updated too (they join the diff,
+        not the outcomes; `test_files` receives their files): a wrong one fails the tests."""
         try:
             edits = apply_bump_version(
                 state.source_dir,
@@ -417,7 +441,25 @@ class StaticFixer:
         except ToolError as exc:
             return "unresolved", str(exc)
         if not edits:
+            if every_operation:
+                return (
+                    "not_present",
+                    f"no {header} {transform.from_version} pinned in the code; nothing to bump",
+                )
             return "unresolved", f"no {header} value {transform.from_version} found"
+        try:
+            updated = update_version_test_expectations(
+                state.source_dir,
+                header=header,
+                from_version=transform.from_version,
+                to_version=transform.to_version,
+            )
+        except ToolError as exc:
+            # The bump stands; a test still pinning the old version fails it.
+            _log.warning("fixer.test_expectations_failed", error=str(exc))
+        else:
+            if updated and test_files is not None:
+                test_files.extend(f for f in dict.fromkeys(f for f, _ in updated))
         where = ", ".join(f"{file}:{line}" for file, line in edits)
         return "applied", f"{header} now {transform.to_version} ({where})"
 

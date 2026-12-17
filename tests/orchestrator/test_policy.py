@@ -7,7 +7,10 @@ import pytest
 
 from apimend.models import (
     Action,
+    AnyOperation,
     Autonomy,
+    BumpVersionSpec,
+    CallSite,
     ChangeEvent,
     CheckResult,
     Decision,
@@ -22,7 +25,14 @@ from apimend.models import (
     VerificationReport,
     WebhookRef,
 )
-from apimend.orchestrator.policy import most_conservative, route, route_all, route_feature
+from apimend.orchestrator.policy import (
+    NO_PIN_REASON,
+    is_version_bump,
+    most_conservative,
+    route,
+    route_all,
+    route_feature,
+)
 
 CHANGE = "acmepay/2026-11-01/charges-source-renamed"
 
@@ -392,3 +402,126 @@ def test_route_feature_is_capped_by_report_autonomy() -> None:
 
     assert decision.action == "report"
     assert decision.reasons == ["autonomy `report`"]
+
+
+BUMP = "acmepay/2026-11-01/api-version-bump"
+
+
+def _bump_event() -> ChangeEvent:
+    return _event(kind="api-version-released").model_copy(
+        update={
+            "change_id": BUMP,
+            "operation": AnyOperation(),
+            "location": "request.header",
+            "pointer": "Acme-Version",
+            "severity": "warn",
+            "transforms": [
+                BumpVersionSpec(
+                    header="Acme-Version", from_version="2026-05-01", to_version="2026-11-01"
+                )
+            ],
+        }
+    )
+
+
+def _site(line: int) -> CallSite:
+    return CallSite(
+        file="a.py",
+        line=line,
+        column=1,
+        client="requests",
+        operation=OperationRef(method="POST", path="/v1/charges"),
+    )
+
+
+def _bump_state(bump: SiteStatus, *other: SiteStatus, passed: bool = True) -> RunState:
+    """A release with a version bump (two sites) and, if `other` is given, one other
+    change with a site per status."""
+    events = [_bump_event()]
+    impacts = [ImpactReport(change_id=BUMP, call_sites=[_site(1), _site(2)])]
+    outcomes = [
+        SiteOutcome(change_id=BUMP, file="a.py", line=i, column=1, status=bump) for i in (1, 2)
+    ]
+    if other:
+        events.append(_event())
+        impacts.append(
+            ImpactReport(change_id=CHANGE, call_sites=[_site(i + 1) for i in range(len(other))])
+        )
+        outcomes += _patch(*other).outcomes
+    return RunState(
+        repo=Path("."),
+        events=events,
+        impacts=impacts,
+        patch=Patch(diff="d", files=["a.py"], outcomes=outcomes),
+        verification=_verification(passed),
+    )
+
+
+def _actions(decisions: list[Decision]) -> dict[str, Action]:
+    return {d.change_id: d.action for d in decisions}
+
+
+def test_is_version_bump_needs_star_and_only_bumps() -> None:
+    assert is_version_bump(_bump_event())
+    assert not is_version_bump(
+        _bump_event().model_copy(
+            update={"operation": OperationRef(method="POST", path="/v1/charges")}
+        )
+    )
+    assert not is_version_bump(_bump_event().model_copy(update={"transforms": []}))
+
+
+def test_version_bump_with_the_rest_migrated_gets_a_pr() -> None:
+    decisions = route_all(_bump_state("applied", "applied"), "pr")
+
+    assert _actions(decisions) == {BUMP: "pr", CHANGE: "pr"}
+
+
+def test_version_bump_alone_gets_a_pr() -> None:
+    """The rest of the release was merged earlier (or never touched this repo)."""
+    assert _actions(route_all(_bump_state("applied"), "pr")) == {BUMP: "pr"}
+
+
+def test_version_bump_with_no_pin_is_skipped_not_an_issue() -> None:
+    [decision, other] = route_all(_bump_state("not_present", "applied"), "pr")
+
+    assert (decision.action, decision.reasons) == ("skip", [NO_PIN_REASON])
+    assert other.action == "pr"
+
+
+def test_version_bump_waits_for_unresolved_sites_of_another_change() -> None:
+    [bump, other] = route_all(_bump_state("applied", "applied", "unresolved"), "pr")
+
+    assert (bump.action, other.action) == ("draft_pr", "draft_pr")
+    assert bump.reasons[-1] == (f"version bump: merge only once the code is migrated: {CHANGE}")
+
+
+def test_version_bump_waits_for_a_change_routed_to_an_issue() -> None:
+    [bump, other] = route_all(_bump_state("applied", "unresolved"), "pr")
+
+    assert (bump.action, other.action) == ("draft_pr", "issue")
+    assert CHANGE in bump.reasons[-1]
+
+
+def test_version_bump_waits_for_changes_handled_outside_a_merged_pr() -> None:
+    url = "https://github.com/acme/shop/pull/7"
+    decisions = route_all(_bump_state("applied"), "pr", pending={CHANGE: url})
+
+    [bump] = decisions
+    assert bump.action == "draft_pr"
+    assert bump.reasons[-1].endswith(f"{CHANGE} ({url})")
+
+
+def test_version_bump_never_rises_above_its_own_route() -> None:
+    """A failed verification sends everything to an issue; autonomy still caps it."""
+    failed = route_all(_bump_state("applied", "applied", passed=False), "pr")
+    assert _actions(failed) == {BUMP: "issue", CHANGE: "issue"}
+    capped = route_all(_bump_state("applied", "unresolved"), "issue")
+    assert _actions(capped) == {BUMP: "issue", CHANGE: "issue"}
+
+
+def test_changes_without_a_version_bump_route_as_before() -> None:
+    state = _bump_state("applied", "applied", "unresolved")
+    state = state.model_copy(update={"events": state.events[1:]})
+
+    assert _actions(route_all(state, "pr", pending={"x": "u"})) == {CHANGE: "draft_pr"}

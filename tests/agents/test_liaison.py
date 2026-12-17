@@ -11,6 +11,7 @@ from apimend.agents.liaison import StaticLiaison, error_note, release_mismatch_n
 from apimend.errors import GitHubError
 from apimend.models import (
     Action,
+    BumpVersionSpec,
     CallSite,
     ChangeAuthHeaderSpec,
     ChangeDefaultSpec,
@@ -599,6 +600,20 @@ def test_pr_body_lists_updated_test_expectations() -> None:
     no_auth = no_auth.model_copy(update={"patch": state.patch})
     (other,) = _compose(no_auth)
     assert "Test expectations updated in" not in other.body
+
+
+def test_pr_body_lists_test_expectations_a_version_bump_updated() -> None:
+    state = _with_transforms(
+        BumpVersionSpec(header="Acme-Version", from_version="2026-05-01", to_version="2026-11-01"),
+    )
+    assert state.patch is not None
+    patch = state.patch.model_copy(update={"test_expectations": {A: ["tests/test_billing.py"]}})
+
+    (pr,) = _compose(state.model_copy(update={"patch": patch}))
+    (plain,) = _compose(state)
+
+    assert "Test expectations updated in: `tests/test_billing.py`" in pr.body
+    assert "Test expectations updated in" not in plain.body
 
 
 def test_report_only_kind_gets_the_admin_block_whatever_the_manifest_says() -> None:

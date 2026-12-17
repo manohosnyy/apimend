@@ -8,16 +8,22 @@ A change with no call sites is `skip`, unless it is a webhook change whose analy
 left notes: handler references the resolver saw but could not follow (an imported
 table value, a lambda). That is not an all-clear, so it goes to a person as an
 `issue` (still capped by `autonomy`).
+
+A release-wide version bump (`is_version_bump`) is routed after the rest: `skip` when
+the code pins no version, and at most a draft PR, naming what is left, while any other
+change of the release is not yet in the code (design doc, decisions log).
 """
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from typing import Literal
 
 from apimend.models import (
     Action,
+    AnyOperation,
     Autonomy,
+    BumpVersionSpec,
     ChangeEvent,
     Decision,
     ImpactReport,
@@ -202,14 +208,71 @@ def unfollowed_in(state: RunState) -> list[str]:
     ]
 
 
-def route_all(state: RunState, autonomy: Autonomy) -> list[Decision]:
-    """`route` for every change of a run."""
+def is_version_bump(event: ChangeEvent) -> bool:
+    """A release-wide version bump: an `operation: "*"` change of `bump_version`s only."""
+    return (
+        isinstance(event.operation, AnyOperation)
+        and bool(event.transforms)
+        and all(isinstance(t, BumpVersionSpec) for t in event.transforms)
+    )
+
+
+NO_PIN_REASON = "no pinned version in the code: nothing to bump"
+
+
+def _version_bump_decisions(
+    state: RunState, decisions: list[Decision], pending: Mapping[str, str]
+) -> list[Decision]:
+    """Route a release's version bump after its other changes. Every site `not_present`:
+    `skip`. Otherwise, while another change is not in the code (routed outside the PR,
+    left with `unresolved` sites, or handled by an item in `pending` that is no merged
+    PR), the bump is at most a draft PR whose reason names them: the PR's fixes are only
+    right on the new version, and the rest breaks on it."""
+    bumps = {e.change_id for e in state.events if is_version_bump(e)}
+    if not bumps:
+        return decisions
+    outcomes = state.patch.outcomes if state.patch else []
+    unresolved = {o.change_id for o in outcomes if o.status == "unresolved"}
+    blockers = [
+        d.change_id
+        for d in decisions
+        if d.change_id not in bumps
+        and d.action != "skip"
+        and (d.action not in ("pr", "draft_pr") or d.change_id in unresolved)
+    ]
+    blockers += [f"{cid} ({url})" for cid, url in pending.items() if cid not in bumps]
+    routed: list[Decision] = []
+    for decision in decisions:
+        if decision.change_id in bumps:
+            own = [o for o in outcomes if o.change_id == decision.change_id]
+            if own and all(o.status == "not_present" for o in own):
+                decision = Decision(
+                    change_id=decision.change_id, action="skip", reasons=[NO_PIN_REASON]
+                )
+            elif blockers and decision.action in ("pr", "draft_pr"):
+                reason = "version bump: merge only once the code is migrated: " + ", ".join(
+                    blockers
+                )
+                decision = Decision(
+                    change_id=decision.change_id,
+                    action="draft_pr",
+                    reasons=[*decision.reasons, reason],
+                )
+        routed.append(decision)
+    return routed
+
+
+def route_all(
+    state: RunState, autonomy: Autonomy, *, pending: Mapping[str, str] | None = None
+) -> list[Decision]:
+    """`route` for every change of a run. `pending`: change ids of the release already
+    handled by an item that is not a merged PR (id -> its URL), for the version bump."""
     impacts = {r.change_id: r for r in state.impacts}
     sites = {r.change_id: len(r.call_sites) for r in state.impacts}
     llm_found = {
         r.change_id for r in state.impacts if any(s.found_by == "llm" for s in r.call_sites)
     }
-    return [
+    decisions = [
         route(
             event,
             call_sites=sites.get(event.change_id, 0),
@@ -221,3 +284,4 @@ def route_all(state: RunState, autonomy: Autonomy) -> list[Decision]:
         )
         for event in state.events
     ]
+    return _version_bump_decisions(state, decisions, pending or {})

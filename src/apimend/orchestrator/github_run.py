@@ -437,6 +437,7 @@ async def _prepare(
                     liaison=StaticLiaison(),
                     autonomy=config.autonomy,
                     handled={cid: h.reason for cid, h in handled.items()},
+                    pending={cid: h.url for cid, h in handled.items() if not h.settled},
                 )
                 start = initial.model_copy(
                     update={

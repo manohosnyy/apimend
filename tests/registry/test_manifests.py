@@ -96,9 +96,6 @@ def test_loader_errors_name_the_file(
 
 
 STRIPE = PROVIDERS / "stripe" / "stripe-2026-09-30.endive.yaml"
-# The one changed endpoint stripe-python has no callable for: a legacy alias of
-# Financial Connections sessions.
-STRIPE_NO_SDK_CALL = {"POST /v1/link_account_sessions"}
 
 
 @pytest.mark.parametrize(
@@ -111,11 +108,8 @@ def test_stripe_changes_name_their_python_sdk_call(path: Path) -> None:
         target = change.target
         assert target.type == "operation"
         symbols = target.sdk_symbols.get("python", [])
-        if target.operation in STRIPE_NO_SDK_CALL:
-            assert not symbols, change.id
-        else:
-            assert symbols, change.id
-            assert all(s.startswith("stripe.") for s in symbols), change.id
+        assert symbols, change.id
+        assert all(s.startswith("stripe.") for s in symbols), change.id
 
 
 def test_stripe_checkout_sdk_call_is_a_site() -> None:

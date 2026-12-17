@@ -217,9 +217,9 @@ def test_registry_list_json() -> None:
         "changes": 2,
         "fixability": {"auto": 0, "assisted": 2, "report_only": 0},
     } in summaries
-    (openai,) = [item for item in summaries if item["id"] == "openai/openai-2026-12-01"]
-    assert openai["changes"] == 19
-    assert openai["fixability"] == {"auto": 0, "assisted": 3, "report_only": 16}
+    (dahlia,) = [item for item in summaries if item["id"] == "stripe/stripe-2026-03-25.dahlia"]
+    assert dahlia["changes"] == 6
+    assert dahlia["fixability"] == {"auto": 0, "assisted": 1, "report_only": 5}
     for item in summaries:
         assert set(item["fixability"]) == {"auto", "assisted", "report_only"}
         assert sum(item["fixability"].values()) == item["changes"]
@@ -234,8 +234,8 @@ def test_registry_list() -> None:
     (github,) = [line for line in lines if line.startswith("github/github-2026-03-10")]
     assert "2022-11-28 -> 2026-03-10" in github
     assert "community" in github
-    (openai,) = [line for line in lines if line.startswith("openai/openai-2026-12-01 ")]
-    assert openai.endswith("19 changes (3 assisted, 16 report_only)")
+    (dahlia,) = [line for line in lines if line.startswith("stripe/stripe-2026-03-25.dahlia ")]
+    assert dahlia.endswith("6 changes (1 assisted, 5 report_only)")
 
 
 def test_registry_list_provider_json() -> None:

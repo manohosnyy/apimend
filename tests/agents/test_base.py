@@ -2,9 +2,10 @@ from __future__ import annotations
 
 import asyncio
 from decimal import Decimal
+from typing import cast
 
 import pytest
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from pydantic_ai import Agent, ModelHTTPError, ModelRetry, Tool
 from pydantic_ai.messages import ModelMessage, ModelResponse, TextPart, ToolCallPart
 from pydantic_ai.models.function import AgentInfo, FunctionModel
@@ -18,6 +19,7 @@ from apimend.agents.base import (
     RunBudget,
     build_model,
     make_agent,
+    model_facing_schema,
     resolve_model,
     run_structured,
 )
@@ -306,3 +308,73 @@ def test_other_bad_requests_are_not_retried() -> None:
     with pytest.raises(AgentError, match="HTTP 400"):
         asyncio.run(run_structured(_agent_for(model), "q", deps=None, budget=RunBudget(1)))
     assert calls[0] == 1
+
+
+class Symbol(BaseModel):
+    path: str = Field(pattern=r"^[a-z]+(\.[a-z]+)+$", max_length=20)
+    note: str = Field(max_length=30)
+
+
+def _strings(schema: object) -> list[dict[str, object]]:
+    """Every node of a JSON schema that constrains a string."""
+    found: list[dict[str, object]] = []
+    if isinstance(schema, dict):
+        node = cast("dict[str, object]", schema)
+        if node.get("type") == "string":
+            found.append(node)
+        for value in node.values():
+            found += _strings(value)
+    elif isinstance(schema, list):
+        for value in cast("list[object]", schema):
+            found += _strings(value)
+    return found
+
+
+def test_model_facing_schema_drops_length_limits_beside_a_pattern() -> None:
+    # NVIDIA's guided decoding cannot compile a regex and a length limit on one string
+    # ("Unable to determine if regex is empty"), so neither may reach a model together.
+    schema = Symbol.model_json_schema()
+
+    sent = model_facing_schema(schema)
+
+    path, note = (sent["properties"][k] for k in ("path", "note"))  # type: ignore[index]
+    assert path == {"pattern": r"^[a-z]+(\.[a-z]+)+$", "title": "Path", "type": "string"}
+    assert note["maxLength"] == 30  # a limit without a pattern stays
+    assert schema["properties"]["path"]["maxLength"] == 20  # the input is not changed
+
+
+def test_the_model_never_sees_a_pattern_with_a_length_limit_but_the_answer_is_checked() -> None:
+    seen: list[dict[str, object]] = []
+    answers: list[dict[str, object]] = [
+        {"path": "a." + "b" * 30, "note": "x"},
+        {"path": "a.b", "note": "x"},
+    ]
+
+    def answer(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        seen.append(info.output_tools[0].parameters_json_schema)
+        return _output(info, answers.pop(0))
+
+    agent = make_agent(
+        role="watcher",
+        model=FunctionModel(answer),
+        output_type=Symbol,
+        deps_type=type(None),
+        instructions="a",
+    )
+    result = asyncio.run(run_structured(agent, "q", deps=None, budget=RunBudget(1)))
+
+    assert result == Symbol(path="a.b", note="x")  # the 32-character path was retried
+    assert len(seen) == 2
+    for schema in seen:
+        assert not [s for s in _strings(schema) if "pattern" in s and "maxLength" in s]
+
+
+def test_watcher_output_schema_reaches_models_without_a_pattern_and_length_pair() -> None:
+    from apimend.agents.watcher import WatcherOutput
+
+    original = _strings(WatcherOutput.model_json_schema())
+    assert [s for s in original if "pattern" in s and "maxLength" in s]  # RenameSymbol, headers
+
+    sent = _strings(model_facing_schema(WatcherOutput.model_json_schema()))
+    assert not [s for s in sent if "pattern" in s and ("maxLength" in s or "minLength" in s)]
+    assert sum("pattern" in s for s in sent) == sum("pattern" in s for s in original)

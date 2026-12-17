@@ -19,6 +19,8 @@ All notable changes to apimend are documented here. The format follows
 
 ### Fixed
 
+- Agents send a string schema with a `pattern` to the model without its `maxLength`/`minLength`, and still check the length when the answer comes back. NVIDIA's structured-output engine refused the Watcher's output schema over such a string (`RenameSymbol`, HTTP 400 "Unable to determine if regex is empty"), so `apimend registry draft` failed on Nemotron; it drafts again.
+- The bundled `stripe/stripe-2026-09-30.endive` manifest keeps only the 17 changes Stripe's changelog names and is now `community`: it drops 27 IGIC tax-registration options and the `/v1/link_account_sessions` filter, which only the spec diff showed, and its Radar Payment Evaluation score change is `report_only` (a response field that may be null). `openai/openai-2026-12-01` drops 16 entries that were the same value rewritten from `enum` to `const`, not breaking changes.
 - The example workflows work when copied into a real repository: they use the bundled `stripe/stripe-2026-09-30.endive` manifest, which pins its specs, instead of AcmePay sample files a repository doesn't have, and say which bundled manifests need `model-env`. `docs/guide.md` and the README match.
 - In the two-job Action, a run whose changes an earlier apimend PR already handles says so: prepare prints `Nothing to open: N already handled.` and publish `Nothing opened: N already handled.`, as a single `apimend run` does. Before, prepare printed `Planned digest issue update` even when the digest listed nothing, and publish said `no changes for this repository`.
 

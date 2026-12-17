@@ -17,6 +17,8 @@ def test_registry_ids_cover_bundled_providers() -> None:
 
     assert {
         GITHUB,
+        "stripe/stripe-2025-09-30.clover",
+        "stripe/stripe-2026-03-25.dahlia",
         "stripe/stripe-2026-09-30.endive",
         "openai/openai-2026-12-01",
         "acmepay/acmepay-2026-11-01",

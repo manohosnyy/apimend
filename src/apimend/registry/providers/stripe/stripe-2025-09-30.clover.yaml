@@ -1,0 +1,334 @@
+manifest: 0.3.1
+provider:
+  id: stripe
+  name: Stripe
+  spec: https://github.com/stripe/openapi
+  versioning:
+    scheme: header
+    header: Stripe-Version
+release:
+  id: stripe-2025-09-30.clover
+  from_version: 2025-08-27.basil
+  to_version: 2025-09-30.clover
+  published: '2026-12-17'
+  provenance: community
+  reviewed_by:
+  - '@manohosnyy'
+  sources:
+  - https://docs.stripe.com/changelog/clover
+  from_spec:
+    url: https://raw.githubusercontent.com/stripe/openapi/62fbe0713198e910b8843f70fdcd351be3ec979c/openapi/spec3.json
+    sha256: 7b79777e9bbdf01a378bdf2747833f6b0982f8af945a21eb76f70ab584bdda42
+  to_spec:
+    url: https://raw.githubusercontent.com/stripe/openapi/053c4b35b25fdb4b8f2afa4294a046026715f820/openapi/spec3.json
+    sha256: 20e0363d60832a0a77795736c124f997b4b24804a4bee14c3dc1b21ab4a058fd
+changes:
+- id: stripe/2025-09-30.clover/request-property-removed-v1-invoices-create-preview
+  kind: request-property-removed
+  category: breaking
+  severity: warn
+  target:
+    type: operation
+    operation: POST /v1/invoices/create_preview
+    operation_id: PostInvoicesCreatePreview
+    location: request.body
+    pointer: /schedule_details/phases/items/iterations
+    sdk_symbols:
+      python:
+      - stripe.Invoice.create_preview
+  fixability: assisted
+  summary: Invoice previews no longer accept `iterations` on `schedule_details.phases`; give each phase
+    a `duration` instead.
+  migration:
+    transforms: &id001
+    - manual:
+        guidance: 'Remove `iterations` from each phase and give the phase length with `duration` (an `interval`
+          and `interval_count`), as the Stripe changelog says; for example `iterations: 3` on a monthly
+          price becomes `duration: {interval: month, interval_count: 3}`.'
+    guidance: Stripe now returns an error when a request sends `iterations`. Derive the `duration` from
+      the phase's price interval and the old iteration count.
+    confidence_hint: high
+  verification:
+    contract: true
+    fixture_from_spec: false
+  evidence:
+  - https://docs.stripe.com/changelog/clover
+  - https://raw.githubusercontent.com/stripe/openapi/62fbe0713198e910b8843f70fdcd351be3ec979c/openapi/spec3.json
+- id: stripe/2025-09-30.clover/request-property-removed-v1-subscription-schedules-phases
+  kind: request-property-removed
+  category: breaking
+  severity: warn
+  target:
+    type: operation
+    operation: POST /v1/subscription_schedules
+    operation_id: PostSubscriptionSchedules
+    location: request.body
+    pointer: /phases/items/iterations
+    sdk_symbols:
+      python:
+      - stripe.SubscriptionSchedule.create
+  fixability: assisted
+  summary: Creating a subscription schedule no longer accepts `iterations` on `phases`; give each phase
+    a `duration` instead.
+  migration:
+    transforms: *id001
+    guidance: Stripe now returns an error when a request sends `iterations`. Derive the `duration` from
+      the phase's price interval and the old iteration count.
+    confidence_hint: high
+  verification:
+    contract: true
+    fixture_from_spec: false
+  evidence:
+  - https://docs.stripe.com/changelog/clover
+  - https://raw.githubusercontent.com/stripe/openapi/62fbe0713198e910b8843f70fdcd351be3ec979c/openapi/spec3.json
+- id: stripe/2025-09-30.clover/request-property-removed-v1-subscription-schedules-schedule
+  kind: request-property-removed
+  category: breaking
+  severity: warn
+  target:
+    type: operation
+    operation: POST /v1/subscription_schedules/{schedule}
+    operation_id: PostSubscriptionSchedulesSchedule
+    location: request.body
+    pointer: /phases/items/iterations
+    sdk_symbols:
+      python:
+      - stripe.SubscriptionSchedule.modify
+  fixability: assisted
+  summary: Updating a subscription schedule no longer accepts `iterations` on `phases`; give each phase
+    a `duration` instead.
+  migration:
+    transforms: *id001
+    guidance: Stripe now returns an error when a request sends `iterations`. Derive the `duration` from
+      the phase's price interval and the old iteration count.
+    confidence_hint: high
+  verification:
+    contract: true
+    fixture_from_spec: false
+  evidence:
+  - https://docs.stripe.com/changelog/clover
+  - https://raw.githubusercontent.com/stripe/openapi/62fbe0713198e910b8843f70fdcd351be3ec979c/openapi/spec3.json
+- id: stripe/2025-09-30.clover/request-property-removed-v1-promotion-codes-coupon
+  kind: request-property-removed
+  category: breaking
+  severity: warn
+  target:
+    type: operation
+    operation: POST /v1/promotion_codes
+    operation_id: PostPromotionCodes
+    location: request.body
+    pointer: /coupon
+    sdk_symbols:
+      python:
+      - stripe.PromotionCode.create
+  fixability: assisted
+  summary: Creating a promotion code no longer accepts `coupon`; send it as `promotion.coupon` with `promotion.type`
+    set to `coupon`.
+  migration:
+    transforms: &id002
+    - rename_field:
+        from: /coupon
+        to: /promotion/coupon
+    - add_required_field:
+        pointer: /promotion/type
+        type: string
+        value_hint: '`coupon`, the only promotion type Stripe accepts'
+    guidance: Send `promotion[type]=coupon` and `promotion[coupon]=<coupon id>` instead of the top-level
+      `coupon`.
+    confidence_hint: high
+  verification:
+    contract: true
+    fixture_from_spec: false
+  evidence:
+  - https://docs.stripe.com/changelog/clover
+  - https://raw.githubusercontent.com/stripe/openapi/62fbe0713198e910b8843f70fdcd351be3ec979c/openapi/spec3.json
+- id: stripe/2025-09-30.clover/new-required-request-property-v1-promotion-codes-promotion
+  kind: new-required-request-property
+  category: breaking
+  severity: error
+  target:
+    type: operation
+    operation: POST /v1/promotion_codes
+    operation_id: PostPromotionCodes
+    location: request.body
+    pointer: /promotion
+    sdk_symbols:
+      python:
+      - stripe.PromotionCode.create
+  fixability: assisted
+  summary: 'Creating a promotion code now requires `promotion` (`type: coupon` and the `coupon` id), which
+    replaces the top-level `coupon`.'
+  migration:
+    transforms: *id002
+    guidance: Send `promotion[type]=coupon` and `promotion[coupon]=<coupon id>` instead of the top-level
+      `coupon`.
+    confidence_hint: high
+  verification:
+    contract: true
+    fixture_from_spec: false
+  evidence:
+  - https://docs.stripe.com/changelog/clover
+  - https://raw.githubusercontent.com/stripe/openapi/053c4b35b25fdb4b8f2afa4294a046026715f820/openapi/spec3.json
+- id: stripe/2025-09-30.clover/response-required-property-removed-v1-promotion-codes-coupon
+  kind: response-required-property-removed
+  category: breaking
+  severity: error
+  target:
+    type: operation
+    operation: POST /v1/promotion_codes
+    operation_id: PostPromotionCodes
+    location: response.body
+    pointer: /coupon
+    sdk_symbols:
+      python:
+      - stripe.PromotionCode.create
+  fixability: assisted
+  summary: The created Promotion Code no longer has `coupon`; the coupon is now `promotion.coupon`.
+  migration:
+    transforms: &id003
+    - manual:
+        guidance: 'Read the coupon from `promotion.coupon` instead of `coupon`. It holds the coupon id
+          and is not auto-expanded: expand `promotion.coupon` or retrieve the coupon if the code needs
+          its details.'
+    guidance: Send `promotion[type]=coupon` and `promotion[coupon]=<coupon id>` instead of the top-level
+      `coupon`.
+    confidence_hint: high
+  verification:
+    contract: true
+    fixture_from_spec: false
+  evidence:
+  - https://docs.stripe.com/changelog/clover
+  - https://raw.githubusercontent.com/stripe/openapi/053c4b35b25fdb4b8f2afa4294a046026715f820/openapi/spec3.json
+- id: stripe/2025-09-30.clover/response-required-property-removed-v1-promotion-codes-3
+  kind: response-required-property-removed
+  category: breaking
+  severity: error
+  target:
+    type: operation
+    operation: GET /v1/promotion_codes/{promotion_code}
+    operation_id: GetPromotionCodesPromotionCode
+    location: response.body
+    pointer: /coupon
+    sdk_symbols:
+      python:
+      - stripe.PromotionCode.retrieve
+  fixability: assisted
+  summary: A retrieved Promotion Code no longer has `coupon`; the coupon is now `promotion.coupon`.
+  migration:
+    transforms: *id003
+    guidance: Send `promotion[type]=coupon` and `promotion[coupon]=<coupon id>` instead of the top-level
+      `coupon`.
+    confidence_hint: high
+  verification:
+    contract: true
+    fixture_from_spec: false
+  evidence:
+  - https://docs.stripe.com/changelog/clover
+  - https://raw.githubusercontent.com/stripe/openapi/053c4b35b25fdb4b8f2afa4294a046026715f820/openapi/spec3.json
+- id: stripe/2025-09-30.clover/response-required-property-removed-v1-promotion-codes-5
+  kind: response-required-property-removed
+  category: breaking
+  severity: error
+  target:
+    type: operation
+    operation: POST /v1/promotion_codes/{promotion_code}
+    operation_id: PostPromotionCodesPromotionCode
+    location: response.body
+    pointer: /coupon
+    sdk_symbols:
+      python:
+      - stripe.PromotionCode.modify
+  fixability: assisted
+  summary: An updated Promotion Code no longer has `coupon`; the coupon is now `promotion.coupon`.
+  migration:
+    transforms: *id003
+    guidance: Send `promotion[type]=coupon` and `promotion[coupon]=<coupon id>` instead of the top-level
+      `coupon`.
+    confidence_hint: high
+  verification:
+    contract: true
+    fixture_from_spec: false
+  evidence:
+  - https://docs.stripe.com/changelog/clover
+  - https://raw.githubusercontent.com/stripe/openapi/053c4b35b25fdb4b8f2afa4294a046026715f820/openapi/spec3.json
+- id: stripe/2025-09-30.clover/response-required-property-removed-v1-promotion-codes-data
+  kind: response-required-property-removed
+  category: breaking
+  severity: error
+  target:
+    type: operation
+    operation: GET /v1/promotion_codes
+    operation_id: GetPromotionCodes
+    location: response.body
+    pointer: /data/items/coupon
+    sdk_symbols:
+      python:
+      - stripe.PromotionCode.list
+  fixability: assisted
+  summary: Listed Promotion Codes no longer have `coupon`; the coupon is now `promotion.coupon`.
+  migration:
+    transforms: *id003
+    guidance: Send `promotion[type]=coupon` and `promotion[coupon]=<coupon id>` instead of the top-level
+      `coupon`.
+    confidence_hint: high
+  verification:
+    contract: true
+    fixture_from_spec: false
+  evidence:
+  - https://docs.stripe.com/changelog/clover
+  - https://raw.githubusercontent.com/stripe/openapi/053c4b35b25fdb4b8f2afa4294a046026715f820/openapi/spec3.json
+- id: stripe/2025-09-30.clover/response-required-property-removed-v1-customers-customer
+  kind: response-required-property-removed
+  category: breaking
+  severity: error
+  target:
+    type: operation
+    operation: DELETE /v1/customers/{customer}/discount
+    operation_id: DeleteCustomersCustomerDiscount
+    location: response.body
+    pointer: /coupon
+    sdk_symbols:
+      python:
+      - stripe.Customer.delete_discount
+  fixability: assisted
+  summary: The deleted Discount returned when removing a customer's discount no longer has `coupon`; the
+    coupon is now `source.coupon`.
+  migration:
+    transforms: &id004
+    - manual:
+        guidance: 'Read the coupon from `source.coupon` (with `source.type` == `coupon`) instead of `coupon`.
+          It is not auto-expanded: expand it or retrieve the coupon if the code needs its details.'
+    guidance: Stripe replaced the Discount `coupon` property with `source` (`type` and `coupon`).
+    confidence_hint: high
+  verification:
+    contract: true
+    fixture_from_spec: false
+  evidence:
+  - https://docs.stripe.com/changelog/clover
+  - https://raw.githubusercontent.com/stripe/openapi/62fbe0713198e910b8843f70fdcd351be3ec979c/openapi/spec3.json
+- id: stripe/2025-09-30.clover/response-required-property-removed-v1-subscriptions
+  kind: response-required-property-removed
+  category: breaking
+  severity: error
+  target:
+    type: operation
+    operation: DELETE /v1/subscriptions/{subscription_exposed_id}/discount
+    operation_id: DeleteSubscriptionsSubscriptionExposedIdDiscount
+    location: response.body
+    pointer: /coupon
+    sdk_symbols:
+      python:
+      - stripe.Subscription.delete_discount
+  fixability: assisted
+  summary: The deleted Discount returned when removing a subscription's discount no longer has `coupon`;
+    the coupon is now `source.coupon`.
+  migration:
+    transforms: *id004
+    guidance: Stripe replaced the Discount `coupon` property with `source` (`type` and `coupon`).
+    confidence_hint: high
+  verification:
+    contract: true
+    fixture_from_spec: false
+  evidence:
+  - https://docs.stripe.com/changelog/clover
+  - https://raw.githubusercontent.com/stripe/openapi/62fbe0713198e910b8843f70fdcd351be3ec979c/openapi/spec3.json

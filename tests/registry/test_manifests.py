@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import itertools
 from pathlib import Path
 
 import pytest
@@ -100,10 +101,13 @@ STRIPE = PROVIDERS / "stripe" / "stripe-2026-09-30.endive.yaml"
 STRIPE_NO_SDK_CALL = {"POST /v1/link_account_sessions"}
 
 
-def test_stripe_changes_name_their_python_sdk_call() -> None:
+@pytest.mark.parametrize(
+    "path", sorted((PROVIDERS / "stripe").glob("*.yaml")), ids=lambda p: p.stem
+)
+def test_stripe_changes_name_their_python_sdk_call(path: Path) -> None:
     # Stripe users call the API through stripe-python, not raw HTTP: without these
     # names the scan finds none of their code (dogfooding, 2026-12-15).
-    for change in load_manifest(STRIPE).changes:
+    for change in load_manifest(path).changes:
         target = change.target
         assert target.type == "operation"
         symbols = target.sdk_symbols.get("python", [])
@@ -133,3 +137,21 @@ def test_stripe_checkout_sdk_call_is_a_site() -> None:
     calls = find_sdk_calls_in_source(source, "app.py", change.target.sdk_symbols["python"])
 
     assert [(c.line, c.symbol) for c in calls] == [(3, "stripe.checkout.Session.create")]
+
+
+def test_stripe_releases_chain_without_a_gap() -> None:
+    # Each bundled Stripe release runs from the last version of one named release to the
+    # first version of the next (only that one ships breaking changes), so a repo on any
+    # version from the oldest manifest onward has a path to the newest. Version strings
+    # are `YYYY-MM-DD.<codename>` and sort by date.
+    releases = sorted(
+        (load_manifest(p).release for p in (PROVIDERS / "stripe").glob("*.yaml")),
+        key=lambda r: r.to_version,
+    )
+    assert len(releases) >= 3
+    for earlier, later in itertools.pairwise(releases):
+        assert earlier.to_version < later.from_version, (earlier.id, later.id)
+        assert earlier.to_version.partition(".")[2] == later.from_version.partition(".")[2], (
+            earlier.id,
+            later.id,
+        )

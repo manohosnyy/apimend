@@ -70,13 +70,14 @@ jobs:
         with:
           command: respond
           # A bundled manifest id (see `apimend registry list`). The others:
-          # github/github-2026-03-10, openai/openai-2026-12-01, and the fictional AcmePay
-          # samples acmepay/acmepay-2026-11-01 and acmepay/acmepay-2027-03-01.
+          # stripe/stripe-2025-09-30.clover and stripe/stripe-2026-03-25.dahlia (older
+          # Stripe releases), github/github-2026-03-10, openai/openai-2026-12-01, and the
+          # fictional AcmePay samples acmepay/acmepay-2026-11-01 and acmepay/acmepay-2027-03-01.
           # acmepay/acmepay-2026-11-01 is the sample to try without a model key. Stripe,
           # GitHub and OpenAI manifests pin their specs; the AcmePay ones don't, so add
           # `spec:` and `to-spec:` for them. Every bundled Stripe, GitHub and OpenAI change
-          # apimend fixes is `assisted` and needs `model-env` below (the rest, some OpenAI
-          # ones, are `report_only`: an issue for a human).
+          # apimend fixes is `assisted` and needs `model-env` below (the rest are
+          # `report_only`: an issue for a human).
           manifest: stripe/stripe-2026-09-30.endive
           # Model keys: the manifest above needs them, and so does every revision (uncomment,
           # and name the model in .apimend.yml `models`). Pass them here, never in this

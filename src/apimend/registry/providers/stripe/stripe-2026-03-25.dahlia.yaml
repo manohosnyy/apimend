@@ -1,0 +1,186 @@
+manifest: 0.3.1
+provider:
+  id: stripe
+  name: Stripe
+  spec: https://github.com/stripe/openapi
+  versioning:
+    scheme: header
+    header: Stripe-Version
+release:
+  id: stripe-2026-03-25.dahlia
+  from_version: 2026-02-25.clover
+  to_version: 2026-03-25.dahlia
+  published: '2026-12-17'
+  provenance: community
+  reviewed_by:
+  - '@manohosnyy'
+  sources:
+  - https://docs.stripe.com/changelog/dahlia
+  from_spec:
+    url: https://raw.githubusercontent.com/stripe/openapi/da3eadb239b437b59cdf3459768bc2a6672165f6/openapi/spec3.json
+    sha256: 9d681f6248d786481d69030cabdf30722b2a65e30fec89f37d59b7f8fa9c5d68
+  to_spec:
+    url: https://raw.githubusercontent.com/stripe/openapi/a54c3888eb6f227e15eeaa97d0adbd561b01e2c2/openapi/spec3.json
+    sha256: 8c89b982e5198bc7ac34eb1c5aec5d732b0f2c8e857553dbd40d1b0fc80f2aba
+changes:
+- id: stripe/2026-03-25.dahlia/request-property-enum-value-removed-v1-checkout-sessions-ui
+  kind: request-property-enum-value-removed
+  category: breaking
+  severity: error
+  target:
+    type: operation
+    operation: POST /v1/checkout/sessions
+    operation_id: PostCheckoutSessions
+    location: request.body
+    pointer: /ui_mode
+    sdk_symbols:
+      python:
+      - stripe.checkout.Session.create
+  fixability: assisted
+  summary: 'Checkout Sessions renamed the `ui_mode` values: `custom` is now `elements`, `embedded` is
+    `embedded_page` and `hosted` is `hosted_page`.'
+  migration:
+    transforms:
+    - change_enum:
+        pointer: /ui_mode
+        mapping:
+          custom: elements
+          embedded: embedded_page
+          hosted: hosted_page
+    guidance: 'The same release renames the Stripe.js methods that go with these modes (`initCheckout`
+      to `initCheckoutElementsSdk`, `initEmbeddedCheckout` to `createEmbeddedCheckoutPage`): update the
+      client together with the server.'
+    confidence_hint: high
+  verification:
+    contract: true
+    fixture_from_spec: false
+  evidence:
+  - https://docs.stripe.com/changelog/dahlia
+- id: stripe/2026-03-25.dahlia/response-property-became-optional-v1-issuing-tokens-data
+  kind: response-property-became-optional
+  category: breaking
+  severity: error
+  target:
+    type: operation
+    operation: GET /v1/issuing/tokens
+    operation_id: GetIssuingTokens
+    location: response.body
+    pointer: /data/items/network_data/visa/card_reference_id
+    sdk_symbols:
+      python:
+      - stripe.issuing.Token.list
+  fixability: report_only
+  summary: Listed Issuing Tokens may now have no `network_data.visa.card_reference_id`.
+  migration:
+    transforms: &id001
+    - manual:
+        guidance: 'Treat `network_data.visa.card_reference_id` as nullable: check for `None` before using
+          it.'
+    guidance: Stripe made the Visa card reference ID on Issuing Tokens optional; no request changes.
+    confidence_hint: high
+  verification:
+    contract: true
+    fixture_from_spec: false
+  evidence:
+  - https://docs.stripe.com/changelog/dahlia
+- id: stripe/2026-03-25.dahlia/response-property-became-optional-v1-issuing-tokens-token-2
+  kind: response-property-became-optional
+  category: breaking
+  severity: error
+  target:
+    type: operation
+    operation: GET /v1/issuing/tokens/{token}
+    operation_id: GetIssuingTokensToken
+    location: response.body
+    pointer: /network_data/visa/card_reference_id
+    sdk_symbols:
+      python:
+      - stripe.issuing.Token.retrieve
+  fixability: report_only
+  summary: A retrieved Issuing Token may now have no `network_data.visa.card_reference_id`.
+  migration:
+    transforms: *id001
+    guidance: Stripe made the Visa card reference ID on Issuing Tokens optional; no request changes.
+    confidence_hint: high
+  verification:
+    contract: true
+    fixture_from_spec: false
+  evidence:
+  - https://docs.stripe.com/changelog/dahlia
+- id: stripe/2026-03-25.dahlia/response-property-became-optional-v1-issuing-tokens-token-4
+  kind: response-property-became-optional
+  category: breaking
+  severity: error
+  target:
+    type: operation
+    operation: POST /v1/issuing/tokens/{token}
+    operation_id: PostIssuingTokensToken
+    location: response.body
+    pointer: /network_data/visa/card_reference_id
+    sdk_symbols:
+      python:
+      - stripe.issuing.Token.modify
+  fixability: report_only
+  summary: An updated Issuing Token may now have no `network_data.visa.card_reference_id`.
+  migration:
+    transforms: *id001
+    guidance: Stripe made the Visa card reference ID on Issuing Tokens optional; no request changes.
+    confidence_hint: high
+  verification:
+    contract: true
+    fixture_from_spec: false
+  evidence:
+  - https://docs.stripe.com/changelog/dahlia
+- id: stripe/2026-03-25.dahlia/response-property-became-optional-v1-payment-records-id
+  kind: response-property-became-optional
+  category: breaking
+  severity: error
+  target:
+    type: operation
+    operation: GET /v1/payment_records/{id}
+    operation_id: GetPaymentRecordsId
+    location: response.body
+    pointer: /payment_method_details/card
+    sdk_symbols:
+      python:
+      - stripe.PaymentRecord.retrieve
+  fixability: report_only
+  summary: A retrieved Payment Record's card `brand`, `exp_month`, `exp_year`, `funding` and `last4` may
+    now be null.
+  migration:
+    transforms: &id002
+    - manual:
+        guidance: 'Treat `payment_method_details.card.brand`, `exp_month`, `exp_year`, `funding` and `last4`
+          as nullable: check for `None` before using them.'
+    guidance: Stripe made these card properties nullable on Payment Records and Payment Attempt Records;
+      no request changes.
+  verification:
+    contract: true
+    fixture_from_spec: false
+  evidence:
+  - https://raw.githubusercontent.com/stripe/openapi/a54c3888eb6f227e15eeaa97d0adbd561b01e2c2/openapi/spec3.json
+- id: stripe/2026-03-25.dahlia/response-property-became-optional-v1-payment-attempt
+  kind: response-property-became-optional
+  category: breaking
+  severity: error
+  target:
+    type: operation
+    operation: GET /v1/payment_attempt_records/{id}
+    operation_id: GetPaymentAttemptRecordsId
+    location: response.body
+    pointer: /payment_method_details/card
+    sdk_symbols:
+      python:
+      - stripe.PaymentAttemptRecord.retrieve
+  fixability: report_only
+  summary: A retrieved Payment Attempt Record's card `brand`, `exp_month`, `exp_year`, `funding` and `last4`
+    may now be null.
+  migration:
+    transforms: *id002
+    guidance: Stripe made these card properties nullable on Payment Records and Payment Attempt Records;
+      no request changes.
+  verification:
+    contract: true
+    fixture_from_spec: false
+  evidence:
+  - https://raw.githubusercontent.com/stripe/openapi/a54c3888eb6f227e15eeaa97d0adbd561b01e2c2/openapi/spec3.json

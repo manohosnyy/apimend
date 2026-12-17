@@ -82,6 +82,8 @@ sha256, so `scan`, `fix` and `run` need no `--spec` for it. Review a draft, dele
 you did not check, then set `provenance: community` and `reviewed_by`. See
 [CONTRIBUTING.md](../CONTRIBUTING.md) for the whole manifest workflow.
 
+The Watcher (the model behind `--model`) has no eval yet. On 2026-12-17, NVIDIA's `nvidia/nemotron-3-ultra-550b-a55b` failed to draft (its structured-output engine rejects the Watcher's output schema, HTTP 400), and `minimaxai/minimax-m3.1-flash` on the same endpoint (`openai-chat:` with `OPENAI_BASE_URL`) drafted the Stripe clover and dahlia manifests. A whole Stripe release is too large for one draft: pass `--only` for the paths its changelog names.
+
 ### Webhook handlers
 
 Webhook receivers are fixed too: a payload field rename (`payload_shape_change`) is found in

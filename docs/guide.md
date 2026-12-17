@@ -209,7 +209,7 @@ Model keys for LLM roles go in the `prepare` (or `respond`) step's `model-env` i
       - uses: manohosnyy/apimend@<sha>
         with:
           command: prepare
-          manifest: apimend/acme-2026-11-01.yaml
+          manifest: stripe/stripe-2026-09-30.endive
           model-env: |
             OPENAI_API_KEY=${{ secrets.OPENAI_API_KEY }}
             OPENAI_BASE_URL=${{ vars.OPENAI_BASE_URL }}

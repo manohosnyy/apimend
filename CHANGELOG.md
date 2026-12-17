@@ -8,6 +8,7 @@ All notable changes to apimend are documented here. The format follows
 
 ### Added
 
+- Two older Stripe releases in the bundled registry, `stripe/stripe-2025-09-30.clover` (from `2025-08-27.basil`) and `stripe/stripe-2026-03-25.dahlia` (from `2026-02-25.clover`), so a repository pinned to a basil or clover version has a path to endive. Both are `generated`: every change comes from the spec diff and is named in Stripe's changelog.
 - `apimend registry list --json` prints a JSON array of bundled manifest summaries, with each manifest's change counts by fixability.
 - `apimend registry list [PROVIDER]` accepts an optional provider filter.
 - `apimend registry show <id>` lists the changes in a bundled manifest.

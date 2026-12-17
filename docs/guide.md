@@ -246,10 +246,13 @@ One release per run, like Dependabot's one bump at a time: once the pin in your 
 that release's `to_version`, the next run picks the release after it. `--json` prints only the
 ids, such as `["acmepay/acmepay-2026-11-01"]`, or `[]`.
 
-**Move the pin yourself.** A migration PR changes the code the release breaks, but it doesn't
-change the version string your code sends: no bundled manifest changes it yet. After you merge
-the PR, set the pin to the release's `to_version` (for `github/github-2026-03-10`, send
-`X-GitHub-Api-Version: 2026-03-10`). Until then `detect` keeps picking the same release, and each
+**The PR moves the pin.** A migration PR also changes the version string your code sends to
+the release's `to_version` (for `github/github-2026-03-10`, `X-GitHub-Api-Version: 2026-03-10`),
+so once it merges `detect` picks the next release. A PR may hold only that bump, when the rest of
+the release needs nothing in your code. While other changes of the release are not fixed (sent to
+an issue, or an earlier apimend PR not merged), the PR is a draft that names them: merge it
+after them. A repo that calls Stripe only through stripe-python is not reached: set its
+`stripe.api_version` yourself after merging, or `detect` keeps picking the same release and each
 run ends with `Nothing to open: N already handled.`
 
 In the Action, copy

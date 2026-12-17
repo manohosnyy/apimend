@@ -107,6 +107,12 @@ def test_stripe_changes_name_their_python_sdk_call(path: Path) -> None:
     for change in load_manifest(path).changes:
         target = change.target
         assert target.type == "operation"
+        if target.operation == "*":
+            # The release's version bump targets every call and names no SDK call; a
+            # repo that reaches Stripe only through stripe-python gives it no site
+            # (known limit, design doc decisions log).
+            assert change.kind == "api-version-released", change.id
+            continue
         symbols = target.sdk_symbols.get("python", [])
         assert symbols, change.id
         assert all(s.startswith("stripe.") for s in symbols), change.id

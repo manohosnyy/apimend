@@ -6,9 +6,15 @@ All notable changes to apimend are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-17
+
 ### Added
 
 - `apimend registry detect [REPO]` finds the API versions a repository pins (a `Stripe-Version` or `X-GitHub-Api-Version` header value, `stripe.api_version`, `stripe_version=`) and names the bundled release that starts at each one; `--json` prints the manifest ids. The Action's `command: detect` sets a `manifests` output from it, `examples/workflows/apimend-auto.yml` runs `prepare` and `publish` once per id, and a new `plan-name` input keeps their plans apart.
+
+### Changed
+
+- The Action's `manifest` input is optional in its metadata, since `command: detect` takes none; `prepare`, `respond` and `publish` still refuse an empty one. The example workflows and the README pin `manohosnyy/apimend@v0.4.0`.
 
 ## [0.3.0] - 2026-12-17
 
@@ -80,7 +86,8 @@ First public release.
 
 - Breaking: the Action moved from `action/` to the repository root (`uses: manohosnyy/apimend@...`). Existing SHA pins to `.../action@<sha>` keep working, but `uses: manohosnyy/apimend/action@main` no longer resolves.
 
-[Unreleased]: https://github.com/manohosnyy/apimend/compare/v0.3.0...HEAD
+[Unreleased]: https://github.com/manohosnyy/apimend/compare/v0.4.0...HEAD
+[0.4.0]: https://github.com/manohosnyy/apimend/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/manohosnyy/apimend/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/manohosnyy/apimend/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/manohosnyy/apimend/releases/tag/v0.1.0

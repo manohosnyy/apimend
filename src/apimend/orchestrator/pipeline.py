@@ -5,7 +5,8 @@ Steps return a new `RunState`; they never mutate the one they were given. A stag
 whose implementation isn't given has no transition, so the run stops before it.
 Watcher -> Analyst -> Planner -> Fixer -> Verifier -> (policy + Liaison). Changes in
 `handled` (already delivered on GitHub; change id -> why) are dropped after the Watcher
-with a `skip` that gives that reason.
+with a `skip` that gives that reason; `pending` (those whose item is no merged PR; change
+id -> URL) holds back a release's version bump at routing.
 
 Verification includes the repair loop: while a fix fails verification for a reason a
 repair can address, a `RepairingFixer` gets the feedback, up to `max_repair_rounds`.
@@ -81,6 +82,7 @@ class Pipeline:
         liaison: Liaison | None = None,
         autonomy: Autonomy = "draft_pr",
         handled: Mapping[str, str] | None = None,
+        pending: Mapping[str, str] | None = None,
         max_repair_rounds: int = 0,
     ) -> None:
         self._watcher = watcher
@@ -99,7 +101,7 @@ class Pipeline:
         if verifier is not None:
             self._transitions[Stage.FIXED] = self._verifying(verifier, fixer)
         if liaison is not None:
-            self._transitions[Stage.VERIFIED] = self._routing(liaison, autonomy)
+            self._transitions[Stage.VERIFIED] = self._routing(liaison, autonomy, pending or {})
 
     async def run(self, state: RunState, *, stop_after: Stage = Stage.ANALYZED) -> RunState:
         while state.stage != stop_after and (step := self._transitions.get(state.stage)):
@@ -246,9 +248,9 @@ class Pipeline:
         return step
 
     @staticmethod
-    def _routing(liaison: Liaison, autonomy: Autonomy) -> Step:
+    def _routing(liaison: Liaison, autonomy: Autonomy, pending: Mapping[str, str]) -> Step:
         async def step(state: RunState) -> RunState:
-            decisions = policy.route_all(state, autonomy)
+            decisions = policy.route_all(state, autonomy, pending=pending)
             routed = state.model_copy(update={"decisions": [*state.decisions, *decisions]})
             deliveries = await liaison.compose(routed)
             _log.info(

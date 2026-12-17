@@ -8,7 +8,7 @@ All notable changes to apimend are documented here. The format follows
 
 ### Added
 
-- A manifest can bump the API version for a whole release: an `api-version-released` change with `operation: "*"` and a header `bump_version` from the release's `from_version` to its `to_version`. It also rewrites Stripe's `stripe.api_version` and `stripe_version=` pins, and test assertions that check the old version. When the code pins no version, nothing changes and no site is marked failed. No bundled manifest uses it yet.
+- A manifest can bump the API version for a whole release: an `api-version-released` change with `operation: "*"` and a header `bump_version` from the release's `from_version` to its `to_version`. It also rewrites Stripe's `stripe.api_version` and `stripe_version=` pins, and test assertions that check the old version. When the code pins no version, the change is skipped. While other changes of the release aren't in the code yet (an issue, unresolved sites, or an earlier PR not merged), the PR is a draft that names them. No bundled manifest uses it yet.
 
 ## [0.4.0] - 2026-12-17
 

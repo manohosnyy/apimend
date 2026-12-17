@@ -29,6 +29,9 @@ class SyncResult:
 class Handled:
     url: str
     reason: str
+    # Handled by a merged PR: the change is in the code. An open PR, an issue or a closed
+    # item is not, so a release's version bump waits for it (orchestrator/policy.py).
+    settled: bool = False
 
 
 def apply_tracked(
@@ -121,7 +124,11 @@ def _digest_changed(record: ItemRecord, change_id: str, digests: Mapping[str, st
 
 def _handled_by(record: ItemRecord, change_id: str, digests: Mapping[str, str]) -> Handled | None:
     if record.state == "open" or record.merged:
-        return Handled(url=record.url, reason=f"already handled in {record.url}")
+        return Handled(
+            url=record.url,
+            reason=f"already handled in {record.url}",
+            settled=record.kind == "pull_request" and record.merged,
+        )
     if _digest_changed(record, change_id, digests):
         return None
     reason = record.outcome.reason if record.outcome and record.outcome.reason else None

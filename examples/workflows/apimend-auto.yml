@@ -3,7 +3,10 @@
 # code pins (a Stripe-Version or X-GitHub-Api-Version header value, `stripe.api_version`,
 # `stripe_version=`) and picks, per provider, the bundled release that starts at that
 # version exactly. One release per provider per run: after its PR merges and the pin moves,
-# the next run picks the next one. Run `apimend registry detect .` locally to see the pick.
+# the next run picks the next one. Move the pin yourself: the PR fixes the affected code
+# but doesn't change the version string your code sends, so until you set it to the
+# release's to_version each run picks the same release and says "already handled".
+# Run `apimend registry detect .` locally to see the pick.
 # Repository setting needed for draft PRs: Settings → Actions → General →
 # "Allow GitHub Actions to create and approve pull requests".
 #

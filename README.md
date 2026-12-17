@@ -111,8 +111,8 @@ is left alone.
 
 Of the bundled manifests, only the AcmePay sample `acmepay/acmepay-2026-11-01` (the one
 `apimend demo` uses) is fixed without a model: every bundled Stripe, GitHub and OpenAI change
-is `assisted` and needs a model, except the Stripe and OpenAI changes that are `report_only` and
-become an issue for a human. Stripe has three bundled releases that chain (basil → clover →
+is `assisted` and needs a model, except the Stripe changes that are `report_only` and become an
+issue for a human. Stripe has three bundled releases that chain (basil → clover →
 dahlia → endive), so a repository pinned to a 2025 version has a path to the newest.
 
 Everything else needs a model:

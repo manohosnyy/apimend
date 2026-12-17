@@ -82,7 +82,7 @@ sha256, so `scan`, `fix` and `run` need no `--spec` for it. Review a draft, dele
 you did not check, then set `provenance: community` and `reviewed_by`. See
 [CONTRIBUTING.md](../CONTRIBUTING.md) for the whole manifest workflow.
 
-The Watcher (the model behind `--model`) has no eval yet. On 2026-12-17, NVIDIA's `nvidia/nemotron-3-ultra-550b-a55b` failed to draft (its structured-output engine rejects the Watcher's output schema, HTTP 400), and `minimaxai/minimax-m3.1-flash` on the same endpoint (`openai-chat:` with `OPENAI_BASE_URL`) drafted the Stripe clover and dahlia manifests. A whole Stripe release is too large for one draft: pass `--only` for the paths its changelog names.
+The Watcher (the model behind `--model`) has no eval yet. NVIDIA's `minimaxai/minimax-m3.1-flash` (`openai-chat:` with `OPENAI_BASE_URL`) drafted the Stripe clover and dahlia manifests, and `nvidia/nemotron-3-ultra-550b-a55b` drafts on the same endpoint since 0.3.0 (before, NVIDIA refused the Watcher's output schema with HTTP 400). A whole Stripe release is too large for one draft: pass `--only` for the paths its changelog names.
 
 ### Webhook handlers
 
@@ -143,7 +143,7 @@ Copy [`examples/workflows/apimend.yml`](../examples/workflows/apimend.yml) to
 `.github/workflows/` in the repository to keep current. Put the manifest in the repository (or
 use a bundled id), plus both specs unless the manifest pins them (`spec` / `to-spec` inputs).
 Enable *Settings → Actions → General → Allow GitHub Actions to create and approve pull
-requests*. The example pins `manohosnyy/apimend@v0.2.0`. Pin a release tag, or better its
+requests*. The example pins `manohosnyy/apimend@v0.3.0`. Pin a release tag, or better its
 commit SHA.
 
 ### Two jobs

@@ -6,6 +6,8 @@ All notable changes to apimend are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-17
+
 ### Added
 
 - Two older Stripe releases in the bundled registry, `stripe/stripe-2025-09-30.clover` (from `2025-08-27.basil`) and `stripe/stripe-2026-03-25.dahlia` (from `2026-02-25.clover`), so a repository pinned to a basil or clover version has a path to endive. Both are `community` (reviewed): every change comes from the spec diff and is named in Stripe's changelog.
@@ -74,6 +76,7 @@ First public release.
 
 - Breaking: the Action moved from `action/` to the repository root (`uses: manohosnyy/apimend@...`). Existing SHA pins to `.../action@<sha>` keep working, but `uses: manohosnyy/apimend/action@main` no longer resolves.
 
-[Unreleased]: https://github.com/manohosnyy/apimend/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/manohosnyy/apimend/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/manohosnyy/apimend/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/manohosnyy/apimend/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/manohosnyy/apimend/releases/tag/v0.1.0

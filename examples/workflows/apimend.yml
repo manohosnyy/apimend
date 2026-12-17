@@ -43,12 +43,19 @@ jobs:
       - uses: manohosnyy/apimend@v0.2.0
         with:
           command: prepare
-          manifest: apimend/acmepay-2026-11-01.yaml
-          spec: apimend/openapi-2026-05-01.json
-          to-spec: apimend/openapi-2026-11-01.json
-          # Model keys (needed for LLM roles; see .apimend.yml `models`): pass them here,
-          # never in this step's `env:`, where the repo's tests could read them. They stay
-          # in this job, so use dedicated keys with a spend cap.
+          # A bundled manifest id (see `apimend registry list`). The others:
+          # github/github-2026-03-10, openai/openai-2026-12-01, and the fictional AcmePay
+          # samples acmepay/acmepay-2026-11-01 and acmepay/acmepay-2027-03-01.
+          # acmepay/acmepay-2026-11-01 is the sample to try without a model key. Stripe,
+          # GitHub and OpenAI manifests pin their specs; the AcmePay ones don't, so add
+          # `spec:` and `to-spec:` for them. Every bundled Stripe, GitHub and OpenAI change
+          # apimend fixes is `assisted` and needs `model-env` below (the rest, some OpenAI
+          # ones, are `report_only`: an issue for a human).
+          manifest: stripe/stripe-2026-09-30.endive
+          # Model keys: the manifest above needs them (uncomment, and name the model in
+          # .apimend.yml `models`). Pass them here, never in this step's `env:`, where the
+          # repo's tests could read them. They stay in this job, so use dedicated keys with
+          # a spend cap.
           # model-env: |
           #   OPENAI_API_KEY=${{ secrets.OPENAI_API_KEY }}
 
@@ -69,4 +76,4 @@ jobs:
       - uses: manohosnyy/apimend@v0.2.0
         with:
           command: publish
-          manifest: apimend/acmepay-2026-11-01.yaml
+          manifest: stripe/stripe-2026-09-30.endive

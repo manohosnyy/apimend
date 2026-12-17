@@ -16,6 +16,7 @@ from github_fake import API_URL, FakeGitHub
 from typer.testing import CliRunner
 
 from apimend import cli
+from apimend.registry.loader import load_manifest, resolve_manifest
 from apimend.tools.sandbox import run_command
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -109,6 +110,29 @@ def test_example_workflows_pass_model_keys_through_model_env_not_env() -> None:
             for step in job["steps"]:
                 if str(step.get("uses", "")).startswith("manohosnyy/apimend@"):
                     assert "env" not in step, path
+
+
+@pytest.mark.parametrize("workflow", [WORKFLOW, RESPOND_WORKFLOW], ids=lambda p: p.name)
+def test_example_workflow_manifests_resolve_in_a_repo_without_apimend_files(
+    workflow: Path, tmp_path: Path
+) -> None:
+    # A copied workflow runs in a repo that has none of apimend's sample files: every
+    # `manifest:` must resolve from an empty directory (a bundled id), and since the
+    # examples set no spec inputs, it must pin both specs.
+    steps = [
+        step
+        for job in _yaml(workflow)["jobs"].values()
+        for step in job["steps"]
+        if _APIMEND_USES.match(str(step.get("uses", "")))
+    ]
+    assert steps
+    for step in steps:
+        with_ = step["with"]
+        assert "spec" not in with_
+        assert "to-spec" not in with_
+        manifest = load_manifest(resolve_manifest(with_["manifest"], cwd=tmp_path))
+        assert manifest.release.from_spec is not None, with_["manifest"]
+        assert manifest.release.to_spec is not None, with_["manifest"]
 
 
 def test_entrypoint_is_strict_and_has_no_eval() -> None:

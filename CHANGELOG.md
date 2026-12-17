@@ -18,6 +18,7 @@ All notable changes to apimend are documented here. The format follows
 
 ### Fixed
 
+- The example workflows work when copied into a real repository: they use the bundled `stripe/stripe-2026-09-30.endive` manifest, which pins its specs, instead of AcmePay sample files a repository doesn't have, and say which bundled manifests need `model-env`. `docs/guide.md` and the README match.
 - In the two-job Action, a run whose changes an earlier apimend PR already handles says so: prepare prints `Nothing to open: N already handled.` and publish `Nothing opened: N already handled.`, as a single `apimend run` does. Before, prepare printed `Planned digest issue update` even when the digest listed nothing, and publish said `no changes for this repository`.
 
 ## [0.2.0] - 2026-12-17

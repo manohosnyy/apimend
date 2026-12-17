@@ -13,8 +13,6 @@ These are the models that have met them so far. Every run, with its full scores,
 | Outcome learner (`liaison`) | 7 closed PRs: rule recall and precision ≥ 80%, 0 leaks | `groq:openai/gpt-oss-120b` (100%, 100%, 0 leaks) | 2026-12-05 |
 | Watcher (`watcher`) | none yet | not measured | |
 
-The Watcher has no eval yet. For `registry draft` on 2026-12-17, `openai-chat:nvidia/nemotron-3-ultra-550b-a55b` failed: NVIDIA's structured-output engine rejects the Watcher's output schema (HTTP 400). `openai-chat:minimaxai/minimax-m3.1-flash` on the same endpoint drafted the Stripe clover and dahlia manifests.
-
 What the table does not say:
 
 - A model missing from a row has not been tested for that role. It may work; it is not

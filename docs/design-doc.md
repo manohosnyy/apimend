@@ -1,8 +1,9 @@
-# apimend: Design Doc (v0.34)
+# apimend: Design Doc (v0.35)
 
 *Open-source, model-agnostic agentic engine that turns API changes into verified Pull Requests. "Dependabot for APIs."*
 
 **Changelog**
+- v0.35: `apimend registry detect` chooses the manifest: it reads the API version a repo pins (`tools/pinned_versions.py`) and picks, per provider, the bundled release that starts at it exactly; the Action's `command: detect` feeds a matrix of `prepare` / `publish` jobs, one manifest per job, with a `plan-name` input per leg (decisions log).
 - v0.34: tool and output schemas reach the model without a length limit beside a `pattern` (`agents/base.py`); the full output model still validates the answer (decisions log).
 - v0.33: bundled manifests hold only changes both the spec diff and the provider's changelog show; endive and the OpenAI manifest were pruned to that rule (decisions log).
 - v0.32: the registry bundles three Stripe releases that chain basil → clover → dahlia → endive; each runs from the last version of one named release to the first version of the next (decisions log).
@@ -136,7 +137,7 @@ Rejected for now: **LangGraph** (heavier, durability not needed for ephemeral ru
 apimend/
 ├── pyproject.toml
 ├── src/apimend/
-│   ├── cli.py                  # `apimend scan | fix | run | registry draft | registry check`
+│   ├── cli.py                  # `apimend scan | fix | run | registry draft | check | detect`
 │   ├── config.py               # loads + validates .apimend.yml
 │   ├── errors.py               # exception hierarchy (ApimendError and subclasses)
 │   ├── log.py                  # structlog setup; redacts headers, bodies, tokens
@@ -181,6 +182,7 @@ apimend/
 │   │   ├── webhook_check.py    # run rewritten handlers on the fixture, judge the recorded reads
 │   │   ├── _webhook_harness.py # stdlib-only runner in the repo's interpreter (Python 3.9 syntax)
 │   │   ├── secret_guard.py     # blocks diffs that touch secret values (principle 6)
+│   │   ├── pinned_versions.py  # API versions a repo pins (ast) → the next bundled release
 │   │   └── github.py           # PRs, issues, digest issue, comments
 │   ├── orchestrator/
 │   │   ├── interface.py        # Orchestrator + stage protocols (swap points)
@@ -211,7 +213,7 @@ apimend/
 │       ├── local_store.py      # .apimend/ backend (CLI)
 │       └── rebuild.py          # reconstruct memory from PR/issue metadata
 ├── action.yml                  # GitHub Action metadata (composite; at the root for Marketplace)
-├── action/                     # entrypoint.sh (run by action.yml)
+├── action/                     # entrypoint.sh, plan-name.sh (run by action.yml)
 ├── evals/                      # cases/ + fix_cases/*.yaml, repos/, scoring.py, run.py (python -m evals.run)
 ├── examples/sample-repo/       # demo consumer repo pinned to old API shapes
 ├── examples/sample-repo-wrapped/ # S4 demo: wrapper client, URL helpers, env base URL, SDK
@@ -497,5 +499,6 @@ Problem: every GitHub Action run starts on a fresh machine, but agents must reme
 | Stripe release chain (registry) | Bundled Stripe manifests run from the last version of one named release to the first version of the next (`2025-08-27.basil` → `2025-09-30.clover`, `2026-02-25.clover` → `2026-03-25.dahlia`, `2026-08-26.dahlia` → `2026-09-30.endive`): Stripe's changelog lists breaking changes only for each release's first version, so the monthly versions in between add nothing to migrate and the three chain with no gap. Each spec pin is the last stripe/openapi commit at that version. A whole-release oasdiff is ~600 breaking entries, nearly all one schema change repeated in every response that embeds the object (often through `error`), so drafts use `--only` on the operations the changelog names, and a change is kept only if both the spec diff and the changelog show it. Cost if wrong: code that reads an embedded object (e.g. a Customer's `discount.coupon` from an expanded response) gets no site for it | `registry/providers/stripe/`, `tests/registry/test_manifests.py` |
 | Confirmed-only registry changes | A bundled manifest holds a change only if the oasdiff diff of its pinned specs shows it and the provider's changelog names it; a manifest whose every change passes may be promoted to `community`. Applied to the existing manifests: endive dropped 28 spec-only changes (IGIC tax-registration options, `/v1/link_account_sessions`) and became `community`; `openai-2026-12-01` dropped 16 `enum` → `const` rewrites of the same value and stays `generated` with 3 changes the changelog doesn't name. Cost if wrong: an undocumented but real break (a request sending a removed IGIC option) gets no site | `registry/providers/` |
 | Model-facing schemas (agents) | A string schema with a `pattern` reaches the model without `maxLength`/`minLength`; the pattern stays. Providers that constrain decoding to the schema (NVIDIA NIM) intersect the two into one regex and refuse a non-trivial one (HTTP 400, "Unable to determine if regex is empty"), which stopped `registry draft` on Nemotron at `RenameSymbol`. The agent still validates the answer against the full Pydantic model, so a value over the limit is an invalid output and is retried within `OUTPUT_RETRIES`. The change is in `_OutputRecoveringModel`, the wrapper every agent's model already goes through, so no agent and no `models/` schema changes. |
+| Choosing the manifest (`registry detect`) | `tools/pinned_versions.py` reads, with `ast` (never running repo code, so comments and docstrings don't count), the strings a repo sends under each bundled header-versioned provider's `versioning.header` (dict entries and subscript stores, header names case-insensitive), plus Stripe's `stripe.api_version = ...` and `stripe_version=`; a value is a literal or a module string constant of the same file that no enclosing function or class rebinds (`url_values.module_constants`), and must look like a version. Files are the ones scan reads. Several versions pinned: all are reported and the oldest (by `YYYY-MM-DD` prefix; unordered versions choose nothing) is the pin. The next release is the bundled release whose `from_version` equals the pin exactly, else none with the reason: never a later release across a gap, one per provider per run, like Dependabot's one bump at a time. No pin, no assumed default. The Action's `command: detect` (no token, no model keys, refuses `model-env`) sets a `manifests` JSON array; `examples/workflows/apimend-auto.yml` runs `prepare` and `publish` as a matrix over it, so prepare and publish still take exactly one manifest per job. Legs of one run share artifact names, so a `plan-name` input (default the old fixed name; `/` → `-`, then only `[A-Za-z0-9._-]`, at most 200) names each plan after its manifest. Both matrices run `max-parallel: 1`: publish legs share the `apimend/state` compare-and-swap save and may create the same digest issue, and prepare legs share the model keys. Future work: mapping an SDK version in a lockfile to its default API version, several releases in one run, TypeScript. Cost if wrong: a pin in another module's constant is missed (no PR until the user picks the manifest), and a repo pinned between two bundled releases (Stripe `2025-09-30.clover`) gets nothing until its pin moves | `tools/pinned_versions.py`, `cli.py`, `action.yml`, `action/plan-name.sh`, `examples/workflows/apimend-auto.yml` |
 
 New questions go here as they arise.

@@ -6,6 +6,8 @@ branding:
 inputs:
   command:
     description: >
+      detect: find the API versions the repository pins and set the `manifests` output to
+      a JSON array of the bundled manifest ids that come next (no token, no model keys).
       prepare: fix and verify in a job with a read-only token and the model keys, and
       upload the plan. respond: the same for a comment or review on an apimend PR (use
       with issue_comment and pull_request_review events): revise and verify, and upload
@@ -17,12 +19,20 @@ inputs:
     description: >
       Migration manifest for the API release: a YAML file path, or the id of a bundled
       registry manifest such as github/github-2026-03-10 (see `apimend registry list`).
-      Required for every command. Give publish the same value as prepare: it reads the
-      manifest from its own checkout of the run's commit (a path is relative to the
-      repository root) and refuses a plan that names another. (After respond, publish
-      does not read it.)
-    required: true
+      Required for prepare, respond and publish; detect takes none. Give publish the same
+      value as prepare: it reads the manifest from its own checkout of the run's commit (a
+      path is relative to the repository root) and refuses a plan that names another.
+      (After respond, publish does not read it.)
+    required: false
     default: ""
+  plan-name:
+    description: >
+      Name of the plan artifact prepare (or respond) uploads and publish downloads. Give
+      both jobs the same value. Only needed when one run has several prepare jobs (a
+      matrix over manifests): name each after its manifest. Every `/` becomes `-`; the
+      rest may hold only letters, digits, `.`, `_` and `-`.
+    required: false
+    default: apimend-plan-${{ github.run_id }}-${{ github.run_attempt }}
   spec:
     description: >
       OpenAPI spec of the manifest's from_version (default: the spec the manifest pins).
@@ -68,6 +78,12 @@ inputs:
       GITHUB_TOKEN and APIMEND_* are refused; docs/guide.md lists every refused name.
     required: false
     default: ""
+outputs:
+  manifests:
+    description: >
+      detect only: a JSON array of bundled manifest ids, at most one per provider the
+      repository pins (`[]` if none), for a matrix over prepare and publish.
+    value: ${{ steps.detect.outputs.manifests }}
 runs:
   using: composite
   steps:
@@ -79,29 +95,48 @@ runs:
     # read a parent's environment through /proc). Publish writes it only right before
     # its last step, the one that needs it.
     - name: Hand the token to apimend
-      if: inputs.command != 'publish'
+      if: inputs.command != 'publish' && inputs.command != 'detect'
       shell: bash
       run: umask 077 && printf '%s' "$APIMEND_TOKEN" > "$RUNNER_TEMP/apimend-token"
       env:
         APIMEND_TOKEN: ${{ inputs.github-token }}
-    - name: Refuse model keys in publish
-      if: inputs.command == 'publish' && inputs.model-env != ''
+    - name: Refuse model keys in publish and detect
+      if: (inputs.command == 'publish' || inputs.command == 'detect') && inputs.model-env != ''
       shell: bash
-      run: 'echo "apimend: publish takes no model keys" >&2 && exit 2'
+      run: 'echo "apimend: publish and detect take no model keys" >&2 && exit 2'
     # The same for model keys: a private file apimend reads, deletes, and loads into its
     # own process after start, where /proc/<pid>/environ doesn't show them.
     - name: Hand the model keys to apimend
-      if: inputs.command != 'publish'
+      if: inputs.command != 'publish' && inputs.command != 'detect'
       shell: bash
       run: umask 077 && printf '%s' "$APIMEND_MODEL_ENV" > "$RUNNER_TEMP/apimend-model-env"
       env:
         APIMEND_MODEL_ENV: ${{ inputs.model-env }}
+    # Detect reads the checkout's Python files and the bundled registry: no token, no model
+    # keys, no manifest. The entrypoint prints `manifests=<JSON array>`.
+    - name: apimend detect
+      id: detect
+      if: inputs.command == 'detect'
+      shell: bash
+      run: '"$GITHUB_ACTION_PATH/action/entrypoint.sh" >> "$GITHUB_OUTPUT"'
+      env:
+        INPUT_COMMAND: ${{ inputs.command }}
+        INPUT_WORKING_DIRECTORY: ${{ inputs.working-directory }}
+    # The artifact name, checked before prepare spends anything: `/` becomes `-`, and the
+    # rest may hold only letters, digits, `.`, `_` and `-`.
+    - name: Name the plan
+      id: plan
+      if: inputs.command != 'detect'
+      shell: bash
+      run: '"$GITHUB_ACTION_PATH/action/plan-name.sh" >> "$GITHUB_OUTPUT"'
+      env:
+        APIMEND_PLAN_NAME: ${{ inputs.plan-name }}
     # Publish: the plan comes from the prepare job's artifact, outside the checkout.
     - name: Download the plan
       if: inputs.command == 'publish'
       uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
       with:
-        name: apimend-plan-${{ github.run_id }}-${{ github.run_attempt }}
+        name: ${{ steps.plan.outputs.name }}
         path: ${{ runner.temp }}/apimend-plan
     - name: Check the plan's base commit
       id: base
@@ -146,7 +181,7 @@ runs:
         INPUT_CONFIG: ${{ inputs.config }}
         INPUT_WORKING_DIRECTORY: ${{ inputs.working-directory }}
     - name: apimend prepare or respond
-      if: inputs.command != 'publish'
+      if: inputs.command != 'publish' && inputs.command != 'detect'
       shell: bash
       # Inputs reach the script only as environment variables, never interpolated into it.
       run: '"$GITHUB_ACTION_PATH/action/entrypoint.sh"'
@@ -165,7 +200,7 @@ runs:
       if: inputs.command == 'prepare' || inputs.command == 'respond'
       uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
       with:
-        name: apimend-plan-${{ github.run_id }}-${{ github.run_attempt }}
+        name: ${{ steps.plan.outputs.name }}
         path: ${{ runner.temp }}/apimend-plan.json
         retention-days: 1
         if-no-files-found: error

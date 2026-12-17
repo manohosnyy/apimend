@@ -1,18 +1,19 @@
 #!/usr/bin/env bash
-# Builds the `apimend prepare`, `publish` or `respond` command line from the action's inputs.
+# Builds the `apimend prepare`, `publish`, `respond` or `registry detect` command line from
+# the action's inputs.
 # Every input is one argv element: nothing is re-parsed by the shell, globbed or split
 # (except pass-env names).
 set -euo pipefail
 
 cmd="${INPUT_COMMAND:-}"
 case "$cmd" in
-  prepare | publish | respond) ;;
+  prepare | publish | respond | detect) ;;
   run | "")
     echo "apimend: the Action now runs as two jobs (prepare, publish); see examples/workflows/apimend.yml" >&2
     exit 2
     ;;
   *)
-    echo "apimend: unknown command: $cmd (expected prepare, publish or respond)" >&2
+    echo "apimend: unknown command: $cmd (expected detect, prepare, publish or respond)" >&2
     exit 2
     ;;
 esac
@@ -20,6 +21,23 @@ esac
 # The plan prepare uploads and publish downloads: both paths are fixed by the Action.
 plan_file="${RUNNER_TEMP:-}/apimend-plan.json"
 plan_dir_file="${RUNNER_TEMP:-}/apimend-plan/apimend-plan.json"
+
+if [[ "$cmd" == "detect" ]]; then
+  # No manifest, token or model keys: it reads the checkout's Python files and the bundled
+  # registry. The readable report goes to the log; stdout is `manifests=<JSON array>` for
+  # $GITHUB_OUTPUT, and only registry ids may be in it.
+  apimend=(uv run --locked --project "$GITHUB_ACTION_PATH" apimend registry detect "$INPUT_WORKING_DIRECTORY")
+  "${apimend[@]}" >&2
+  ids="$("${apimend[@]}" --json)"
+  LC_ALL=C  # byte ranges in the pattern below, whatever the runner's locale
+  id='"[A-Za-z0-9._/-]+"'
+  if [[ ! "$ids" =~ ^\[($id(, $id)*)?\]$ ]]; then
+    echo "apimend: detect did not print a JSON array of manifest ids" >&2
+    exit 1
+  fi
+  printf 'manifests=%s\n' "$ids"
+  exit 0
+fi
 
 if [[ -z "${INPUT_MANIFEST:-}" ]]; then
   echo "apimend: the manifest input is required for $cmd" >&2

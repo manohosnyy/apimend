@@ -67,7 +67,7 @@ def _bindings(scope: ast.AST) -> Counter[str]:
     return counts
 
 
-def _module_constants(module: ast.Module) -> dict[str, str]:
+def module_constants(module: ast.Module) -> dict[str, str]:
     """Names bound once in the whole module, by a top-level assignment of a plain string."""
     declared_global = {
         name for node in ast.walk(module) if isinstance(node, ast.Global) for name in node.names
@@ -195,7 +195,7 @@ def url_values(source: str, calls: Sequence[tuple[int, str | None]]) -> list[str
     # Hostile sources exhaust the parser rather than fail to parse; null bytes raise.
     except (SyntaxError, ValueError, RecursionError, MemoryError):
         return [None for _ in calls]
-    constants = _module_constants(module)
+    constants = module_constants(module)
     chains = function_chains(module, [line for line, _ in calls])
     names: dict[int, FunctionNames] = {}
 

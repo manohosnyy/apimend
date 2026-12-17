@@ -10,6 +10,7 @@ the security model, [SECURITY.md](../SECURITY.md).
 - [Commands](#commands)
 - [Models](#models)
 - [The GitHub Action](#the-github-action)
+- [Let apimend pick the manifest](#let-apimend-pick-the-manifest)
 - [Model keys in the Action (`model-env`)](#model-keys-in-the-action-model-env)
 - [Revising PRs from review comments](#revising-prs-from-review-comments)
 - [Feature suggestions](#feature-suggestions)
@@ -28,6 +29,7 @@ the security model, [SECURITY.md](../SECURITY.md).
 | `apimend respond` | Answers a collaborator's comment on an apimend PR with one verified revision and one reply. |
 | `apimend registry list [PROVIDER]` | Lists bundled manifests and counts changes by fixability. To filter by provider, use its exact, case-sensitive id (e.g. `stripe`). Use `--json` for a JSON array of summaries with each manifest's total change count and a `fixability` object counting its `auto`, `assisted` and `report_only` changes (all three keys, including zero counts). Each manifest id works as `--manifest <id>`. |
 | `apimend registry show <id>` | Lists each change's id, operation and fixability, followed by the total count. |
+| `apimend registry detect [REPO]` | Finds the API versions a repository pins and, per provider, the bundled release that comes next (see [Let apimend pick the manifest](#let-apimend-pick-the-manifest)). `--json` prints only a JSON array of those manifest ids. |
 | `apimend registry draft` | Drafts a `generated` manifest from two real spec versions. |
 | `apimend registry check` | Runs registry CI (manifest spec §9) on manifests. |
 | `apimend registry schema` | Prints the manifest JSON Schema. |
@@ -192,15 +194,80 @@ finds no plan for the new attempt and fails. `command: run` is gone from the Act
 
 | Input | Used by | Meaning |
 |---|---|---|
-| `command` | all | `prepare`, `respond` or `publish`. |
-| `manifest` | all | Manifest file (relative to the repository root) or bundled id. Required; give `publish` the same value (after `respond`, `publish` does not read it). |
+| `command` | all | `detect`, `prepare`, `respond` or `publish`. |
+| `manifest` | `prepare`, `respond`, `publish` | Manifest file (relative to the repository root) or bundled id. Required by these three; give `publish` the same value (after `respond`, `publish` does not read it). `detect` takes none. |
+| `plan-name` | `prepare`, `respond`, `publish` | Name of the plan artifact (default `apimend-plan-<run id>-<run attempt>`). Set it only when one run has several `prepare` jobs, and give `publish` the same value. Every `/` becomes `-`; the rest may hold only letters, digits, `.`, `_` and `-`. |
 | `spec` / `to-spec` | `prepare`, `respond` | The old and new OpenAPI specs (default: the specs the manifest pins). |
 | `config` | all | Config file (default: `.apimend.yml` in `working-directory`, if present). |
 | `working-directory` | all | The consumer repository or a subdirectory of it, relative to the repository root (default `.`). |
 | `python` | `prepare`, `respond` | Interpreter for the repo's tests (default `<working-directory>/.venv`). |
 | `pass-env` | `prepare`, `respond` | Space-separated names of environment variables the repo's tests need. |
 | `github-token` | all | Read-only in `prepare`/`respond`, the write token in `publish` (default `github.token`). See [SECURITY.md](../SECURITY.md). |
-| `model-env` | `prepare`, `respond` | Model keys, one `NAME=value` per line (below). `publish` refuses any. |
+| `model-env` | `prepare`, `respond` | Model keys, one `NAME=value` per line (below). `publish` and `detect` refuse any. |
+
+The Action has one output, `manifests`, set by `command: detect`: a JSON array of bundled
+manifest ids (`[]` if none).
+
+## Let apimend pick the manifest
+
+`apimend registry detect` finds the API version your code pins for each provider and names the
+bundled release that starts there, so you don't have to pick a manifest id:
+
+```text
+$ apimend registry detect examples/sample-repo
+acmepay: pinned to 2026-05-01 at acme_shop/acmepay.py:7
+  next release: acmepay/acmepay-2026-11-01
+```
+
+It reads your Python files with Python's own parser and never runs them, so a version in a
+comment or a docstring is not a pin. It reads the files `scan` reads (it skips virtualenvs,
+hidden directories, `build`, `dist`, `node_modules` and `site-packages`). A pin is:
+
+- a string sent under the provider's version header (`Stripe-Version`, `X-GitHub-Api-Version`,
+  and the AcmePay sample's `Acme-Version`), in a dict (`headers={"Stripe-Version": ...}`) or a
+  store (`session.headers["Stripe-Version"] = ...`);
+- for Stripe, also `stripe.api_version = ...` and a `stripe_version=...` argument;
+- written as a string in place, or as a module constant of the same file
+  (`STRIPE_VERSION = "2026-02-25.clover"`). A constant imported from another module, an
+  f-string or a function argument is not read.
+
+From the pin it chooses at most one release per provider:
+
+- the bundled release whose `from_version` is the pin exactly;
+- several versions pinned: each is listed with its `file:line`, and the oldest counts;
+- no exact match: nothing, with the reason. apimend never skips ahead across a gap: a
+  repository on `2025-09-30.clover` gets nothing, because the next bundled Stripe release
+  starts at `2026-02-25.clover`;
+- already on the newest bundled version: nothing;
+- nothing pinned for a provider: nothing for it, no default version is assumed. OpenAI's API
+  has no version to pin, so it is never detected.
+
+One release per run, like Dependabot's one bump at a time: once the pin in your code moves to
+that release's `to_version`, the next run picks the release after it. `--json` prints only the
+ids, such as `["acmepay/acmepay-2026-11-01"]`, or `[]`.
+
+**Move the pin yourself.** A migration PR changes the code the release breaks, but it doesn't
+change the version string your code sends: no bundled manifest changes it yet. After you merge
+the PR, set the pin to the release's `to_version` (for `github/github-2026-03-10`, send
+`X-GitHub-Api-Version: 2026-03-10`). Until then `detect` keeps picking the same release, and each
+run ends with `Nothing to open: N already handled.`
+
+In the Action, copy
+[`examples/workflows/apimend-auto.yml`](../examples/workflows/apimend-auto.yml) instead of
+`apimend.yml`. A `detect` job (`contents: read`, no model keys) sets the `manifests` output, and
+`prepare` and `publish` run once per id through a matrix, with the same permissions as in
+[Two jobs](#two-jobs). When `detect` finds nothing, both are skipped.
+
+- Legs run one at a time (`max-parallel: 1`). Each `publish` leg saves to the same
+  `apimend/state` memory branch and may create or update the same digest issue, so two at
+  once could conflict or open two digest issues. `prepare` legs share the model keys.
+- Each leg names its plan after its manifest through `plan-name`; `prepare` and `publish`
+  give the same value.
+- `fail-fast: false` lets the other `prepare` legs finish when one fails, but GitHub skips the
+  whole `publish` job when any job it needs failed. Fix the cause, then *Re-run all jobs*.
+
+Not yet: reading an SDK version from a lockfile (the SDK's default API version), several
+releases per provider in one run, and repositories in languages other than Python.
 
 ## Model keys in the Action (`model-env`)
 

@@ -1,4 +1,4 @@
-"""Command-line entry point: `apimend scan | fix | run | registry draft | registry check`."""
+"""Command-line entry point: `apimend scan | fix | run | registry draft | check | detect`."""
 
 from __future__ import annotations
 
@@ -68,6 +68,8 @@ from apimend.tools import sandbox
 from apimend.tools.checks import find_python
 from apimend.tools.github import GitHubClient
 from apimend.tools.openapi_spec import SpecIndex, load_spec_document
+from apimend.tools.pinned_versions import BundledRelease, Detection
+from apimend.tools.pinned_versions import detect as detect_releases
 from apimend.tools.sandbox import ENV_ALLOWLIST
 from apimend.tools.sources import (
     Fetcher,
@@ -1473,6 +1475,83 @@ def registry_show(manifest_id: Annotated[str, typer.Argument(metavar="ID")]) -> 
         for change in manifest.changes:
             typer.echo(f"{change.id}  {change.target.ref}  {change.fixability}")
         typer.echo(_plural(len(manifest.changes), "change"))
+
+
+def _bundled_header_releases() -> list[BundledRelease]:
+    """The bundled manifests of providers versioned by a header (`detect` reads only
+    those: OpenAI's has no version to pin)."""
+    releases: list[BundledRelease] = []
+    for manifest_id, path in sorted(registry_ids().items()):
+        manifest = load_manifest(path)
+        versioning = manifest.provider.versioning
+        if versioning.scheme != "header" or versioning.header is None:
+            continue
+        releases.append(
+            BundledRelease(
+                id=manifest_id,
+                provider=manifest.provider.id,
+                header=versioning.header,
+                from_version=manifest.release.from_version,
+                to_version=manifest.release.to_version,
+            )
+        )
+    return releases
+
+
+def _detection_lines(detection: Detection) -> list[str]:
+    where = [f"{sanitize(p.file, 200)}:{p.line}" for p in detection.pins]
+    versions = sorted({p.version for p in detection.pins})
+    if len(versions) == 1:
+        lines = [f"{detection.provider}: pinned to {versions[0]} at {', '.join(where)}"]
+    else:
+        lines = [f"{detection.provider}: pinned to {len(versions)} versions; the oldest counts"]
+        lines += [f"  {p.version} at {w}" for p, w in zip(detection.pins, where, strict=True)]
+    if detection.next_release is not None:
+        lines.append(f"  next release: {detection.next_release}")
+    else:
+        lines.append(f"  no next release: {detection.reason}")
+    return lines
+
+
+@registry_app.command("detect")
+def registry_detect(
+    repo: Annotated[
+        Path,
+        typer.Argument(
+            exists=True,
+            file_okay=False,
+            dir_okay=True,
+            resolve_path=True,
+            help="Path to the consumer repository (default: the current directory).",
+        ),
+    ] = Path("."),
+    json_output: Annotated[
+        bool,
+        typer.Option("--json", help="Print only a JSON array of the manifest ids to run."),
+    ] = False,
+) -> None:
+    """Find the API versions a repo pins and the bundled release that comes next for each.
+
+    Reads the repo's Python files only (never runs them). One release per provider: the
+    one that starts at the pinned version exactly, or none.
+    """
+    with _user_errors():
+        releases = _bundled_header_releases()
+        detections = detect_releases(repo, releases)
+        if json_output:
+            ids = [d.next_release for d in detections if d.next_release is not None]
+            typer.echo(json.dumps(ids))
+            return
+        if not detections:
+            headers = ", ".join(sorted({r.header for r in releases}))
+            typer.echo(
+                f"no pinned API version found (looked for {headers}, "
+                "stripe.api_version and stripe_version=)"
+            )
+            return
+        for detection in detections:
+            for line in _detection_lines(detection):
+                typer.echo(line)
 
 
 @registry_app.command("schema")

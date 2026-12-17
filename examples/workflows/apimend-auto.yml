@@ -1,0 +1,118 @@
+# Copy to .github/workflows/apimend-auto.yml in the repository apimend should keep current.
+# Like apimend.yml, but you don't pick a manifest: `detect` reads the API versions your
+# code pins (a Stripe-Version or X-GitHub-Api-Version header value, `stripe.api_version`,
+# `stripe_version=`) and picks, per provider, the bundled release that starts at that
+# version exactly. One release per provider per run: after its PR merges and the pin moves,
+# the next run picks the next one. Move the pin yourself: the PR fixes the affected code
+# but doesn't change the version string your code sends, so until you set it to the
+# release's to_version each run picks the same release and says "already handled".
+# Run `apimend registry detect .` locally to see the pick.
+# Repository setting needed for draft PRs: Settings → Actions → General →
+# "Allow GitHub Actions to create and approve pull requests".
+#
+# Three jobs. `detect` reads your files (it runs none of your code, needs no token beyond
+# the checkout and no model keys). `prepare` runs your repo's code (its tests run during
+# verification) with a read-only token and the model keys, and uploads a plan per manifest.
+# `publish` holds the write token, runs none of your code, re-checks each plan and opens
+# the PRs and issues.
+name: apimend-auto
+
+on:
+  schedule:
+    - cron: "0 6 * * *"  # daily
+  workflow_dispatch:
+
+# Each job states its own permissions.
+permissions: {}
+
+# One run at a time, so two runs never race to open the same PR.
+concurrency:
+  group: apimend
+  cancel-in-progress: false
+
+jobs:
+  detect:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      manifests: ${{ steps.detect.outputs.manifests }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      # Third-party actions are pinned to commit SHAs; let Dependabot or Renovate update
+      # the pins. Pin apimend to a release tag, or better its commit SHA.
+      - id: detect
+        uses: manohosnyy/apimend@v0.3.0
+        with:
+          command: detect
+
+  prepare:
+    needs: detect
+    if: needs.detect.outputs.manifests != '[]'
+    runs-on: ubuntu-latest
+    # Read-only: the repo's code can run in this job, so nothing here can write to GitHub.
+    permissions:
+      contents: read
+      pull-requests: read
+      issues: read
+    strategy:
+      fail-fast: false
+      # One manifest at a time. Prepare writes nothing, but every leg spends the same model
+      # keys: one at a time stays under their rate limits.
+      max-parallel: 1
+      matrix:
+        manifest: ${{ fromJSON(needs.detect.outputs.manifests) }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          # Keep the token out of .git/config, where the repo's tests could read it.
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6.8.0
+        with:
+          enable-cache: false
+      - name: Install the repo's own environment (its tests run during verification)
+        run: uv sync --locked
+      - uses: manohosnyy/apimend@v0.3.0
+        with:
+          command: prepare
+          manifest: ${{ matrix.manifest }}
+          # Legs of one run share the artifact namespace: name each plan after its
+          # manifest (the action turns `/` into `-`). Publish passes the same name.
+          plan-name: apimend-plan-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.manifest }}
+          # Model keys: every bundled Stripe and GitHub change apimend fixes is `assisted`
+          # and needs them (uncomment, and name the model in .apimend.yml `models`). Pass
+          # them here, never in this step's `env:`, where the repo's tests could read them.
+          # They stay in this job, so use dedicated keys with a spend cap.
+          # model-env: |
+          #   OPENAI_API_KEY=${{ secrets.OPENAI_API_KEY }}
+
+  publish:
+    needs: [detect, prepare]
+    if: needs.detect.outputs.manifests != '[]'
+    runs-on: ubuntu-latest
+    # The write token lives only here. This job has no checkout of its own, no setup of
+    # your environment and no model keys: the action downloads the plan, checks it out at
+    # the run's commit without credentials, and opens what the plan allows.
+    permissions:
+      contents: write
+      pull-requests: write
+      issues: write
+    strategy:
+      fail-fast: false
+      # One manifest at a time. Each leg opens its own branch (apimend/<release>), but
+      # every leg saves to the same apimend/state memory branch and may create or update
+      # the same "API opportunities" digest issue: two legs at once would conflict on the
+      # memory save and could each open a digest issue.
+      max-parallel: 1
+      matrix:
+        manifest: ${{ fromJSON(needs.detect.outputs.manifests) }}
+    steps:
+      # The same manifest and plan-name as the prepare leg. Publish refuses a plan that
+      # names a different manifest.
+      - uses: manohosnyy/apimend@v0.3.0
+        with:
+          command: publish
+          manifest: ${{ matrix.manifest }}
+          plan-name: apimend-plan-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.manifest }}

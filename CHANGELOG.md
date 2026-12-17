@@ -6,6 +6,10 @@ All notable changes to apimend are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- `apimend registry detect [REPO]` finds the API versions a repository pins (a `Stripe-Version` or `X-GitHub-Api-Version` header value, `stripe.api_version`, `stripe_version=`) and names the bundled release that starts at each one; `--json` prints the manifest ids. The Action's `command: detect` sets a `manifests` output from it, `examples/workflows/apimend-auto.yml` runs `prepare` and `publish` once per id, and a new `plan-name` input keeps their plans apart.
+
 ## [0.3.0] - 2026-12-17
 
 ### Added

@@ -24,6 +24,9 @@ ACTION = ROOT / "action.yml"
 ENTRYPOINT = ROOT / "action" / "entrypoint.sh"
 # The step that runs prepare and respond (publish has its own steps).
 MAIN_STEP = "apimend prepare or respond"
+REFUSE_MODEL_KEYS = "Refuse model keys in publish and detect"
+PLAN_NAME = ROOT / "action" / "plan-name.sh"
+AUTO_WORKFLOW = ROOT / "examples/workflows/apimend-auto.yml"
 WORKFLOW = ROOT / "examples/workflows/apimend.yml"
 RESPOND_WORKFLOW = ROOT / "examples/workflows/apimend-respond.yml"
 
@@ -40,7 +43,9 @@ def test_action_is_composite_with_required_inputs() -> None:
 
     assert action["runs"]["using"] == "composite"
     inputs = action["inputs"]
-    assert inputs["manifest"]["required"] is True  # every command, publish included
+    # prepare, respond and publish refuse an empty one (the entrypoint); detect takes none.
+    assert inputs["manifest"]["required"] is False
+    assert inputs["manifest"]["default"] == ""
     assert inputs["command"]["required"] is True
     for name in ("spec", "to-spec"):  # optional when the manifest pins its specs
         assert inputs[name]["required"] is False
@@ -93,7 +98,7 @@ def test_model_keys_reach_apimend_only_through_a_file_it_deletes() -> None:
     assert "umask 077" in stash["run"]
     assert '"$RUNNER_TEMP/apimend-model-env"' in stash["run"]
     # Only the stash step sees the input; the process that starts the tests gets a path.
-    refuse = steps[names.index("Refuse model keys in publish")]
+    refuse = steps[names.index(REFUSE_MODEL_KEYS)]
     others = [s for s in steps if s is not stash and s is not refuse]
     assert all("inputs.model-env" not in str(s) for s in others)
     assert main["env"]["APIMEND_MODEL_ENV_FILE"] == "${{ runner.temp }}/apimend-model-env"
@@ -103,7 +108,7 @@ def test_model_keys_reach_apimend_only_through_a_file_it_deletes() -> None:
 
 
 def test_example_workflows_pass_model_keys_through_model_env_not_env() -> None:
-    for path in (WORKFLOW, RESPOND_WORKFLOW):
+    for path in (WORKFLOW, RESPOND_WORKFLOW, AUTO_WORKFLOW):
         text = path.read_text(encoding="utf-8")
         assert "model-env: |" in text, path
         for job in _yaml(path)["jobs"].values():
@@ -317,6 +322,9 @@ def _uses(steps: list[dict[str, Any]]) -> list[str]:
         (WORKFLOW, "publish"),
         (RESPOND_WORKFLOW, "respond"),
         (RESPOND_WORKFLOW, "publish"),
+        (AUTO_WORKFLOW, "detect"),
+        (AUTO_WORKFLOW, "prepare"),
+        (AUTO_WORKFLOW, "publish"),
     ],
 )
 def test_third_party_actions_are_pinned_to_commit_shas(workflow: Path, job: str) -> None:
@@ -594,8 +602,8 @@ def test_publish_writes_the_token_file_only_right_before_the_send_step() -> None
     stash = steps[names.index("Hand the token to apimend publish")]
     send = names.index("apimend publish")
 
-    # Prepare and respond: the token file is written first, as before.
-    assert general["if"] == "inputs.command != 'publish'"
+    # Prepare and respond: the token file is written first, as before. Detect gets none.
+    assert general["if"] == "inputs.command != 'publish' && inputs.command != 'detect'"
     assert names.index("Hand the token to apimend") < names.index(MAIN_STEP)
     # Publish: written by the step just before the send step, and given to nothing else.
     assert names.index("Hand the token to apimend publish") == send - 1
@@ -612,7 +620,7 @@ def test_prepare_uploads_the_plan_and_publish_downloads_it() -> None:
     download = next(
         s for s in steps if str(s.get("uses", "")).startswith("actions/download-artifact")
     )
-    name = "apimend-plan-${{ github.run_id }}-${{ github.run_attempt }}"
+    name = "${{ steps.plan.outputs.name }}"
 
     assert upload["if"] == "inputs.command == 'prepare' || inputs.command == 'respond'"
     assert upload["with"] == {
@@ -639,18 +647,20 @@ def test_publish_checks_out_the_base_without_credentials() -> None:
 
 def test_publish_refuses_model_keys() -> None:
     steps = _yaml(ACTION)["runs"]["steps"]
-    refuse = next(s for s in steps if s.get("name") == "Refuse model keys in publish")
+    refuse = next(s for s in steps if s.get("name") == REFUSE_MODEL_KEYS)
     stash = next(s for s in steps if s.get("name") == "Hand the model keys to apimend")
 
-    assert refuse["if"] == "inputs.command == 'publish' && inputs.model-env != ''"
-    assert "publish takes no model keys" in refuse["run"]
+    assert refuse["if"] == (
+        "(inputs.command == 'publish' || inputs.command == 'detect') && inputs.model-env != ''"
+    )
+    assert "publish and detect take no model keys" in refuse["run"]
     assert "exit 2" in refuse["run"]
-    assert stash["if"] == "inputs.command != 'publish'"
+    assert stash["if"] == "inputs.command != 'publish' && inputs.command != 'detect'"
 
 
 def test_action_pins_every_third_party_action_to_a_sha() -> None:
     uses = _uses(_yaml(ACTION)["runs"]["steps"])
-    for path in (WORKFLOW, RESPOND_WORKFLOW):
+    for path in (WORKFLOW, RESPOND_WORKFLOW, AUTO_WORKFLOW):
         for job in _yaml(path)["jobs"].values():
             uses += _uses(job["steps"])
 
@@ -735,7 +745,7 @@ def test_action_entrypoint_target_exists_and_is_executable() -> None:
     assert os.access(target, os.X_OK)
 
 
-@pytest.mark.parametrize("path", [ACTION, WORKFLOW, RESPOND_WORKFLOW])
+@pytest.mark.parametrize("path", [ACTION, WORKFLOW, RESPOND_WORKFLOW, AUTO_WORKFLOW])
 def test_setup_uv_never_saves_a_cache(path: Path) -> None:
     document = _yaml(path)
     steps = (
@@ -797,3 +807,228 @@ def test_respond_workflow_has_two_jobs() -> None:
         s for s in jobs["respond"]["steps"] if _APIMEND_USES.match(str(s.get("uses", "")))
     )
     assert step["with"]["manifest"] == respond["with"]["manifest"]
+
+
+# --- detect, plan-name and the auto workflow -------------------------------------------
+
+
+def _run_plan_name(tmp_path: Path, value: str) -> tuple[int, str, str]:
+    env = {"PATH": os.environ["PATH"], "APIMEND_PLAN_NAME": value}
+    result = asyncio.run(run_command([str(PLAN_NAME)], cwd=tmp_path, env=env))
+    return result.returncode, result.stdout, result.stderr
+
+
+@pytest.mark.parametrize(
+    ("value", "name"),
+    [
+        ("apimend-plan-12-1", "apimend-plan-12-1"),
+        (
+            "apimend-plan-12-1-stripe/stripe-2026-09-30.endive",
+            "apimend-plan-12-1-stripe-stripe-2026-09-30.endive",
+        ),
+        ("a_b.c-D9", "a_b.c-D9"),
+    ],
+)
+def test_plan_name_replaces_slashes(tmp_path: Path, value: str, name: str) -> None:
+    code, stdout, stderr = _run_plan_name(tmp_path, value)
+
+    assert code == 0, stderr
+    assert stdout == f"name={name}\n"
+
+
+@pytest.mark.parametrize(
+    "value",
+    ["", "a b", "a\nname=evil", "a$b", "a:b", "a\\b", "plan*", "pl\u00e4n", "x" * 201],
+    ids=["empty", "space", "newline", "dollar", "colon", "backslash", "star", "non-ascii", "long"],
+)
+def test_plan_name_refuses_other_characters(tmp_path: Path, value: str) -> None:
+    code, stdout, stderr = _run_plan_name(tmp_path, value)
+
+    assert code == 2
+    assert stdout == ""
+    assert "plan-name may hold only letters, digits" in stderr
+
+
+def test_plan_name_script_is_strict_and_executable() -> None:
+    text = PLAN_NAME.read_text(encoding="utf-8")
+
+    assert "set -euo pipefail" in text
+    assert "eval" not in text
+    assert os.access(PLAN_NAME, os.X_OK)
+
+
+def test_plan_name_input_defaults_to_the_one_plan_name() -> None:
+    action = _yaml(ACTION)
+    steps = action["runs"]["steps"]
+    names = [s.get("name") for s in steps]
+    plan = steps[names.index("Name the plan")]
+
+    assert action["inputs"]["plan-name"] == {
+        "description": action["inputs"]["plan-name"]["description"],
+        "required": False,
+        "default": "apimend-plan-${{ github.run_id }}-${{ github.run_attempt }}",
+    }
+    assert plan["id"] == "plan"
+    assert plan["if"] == "inputs.command != 'detect'"
+    assert plan["env"] == {"APIMEND_PLAN_NAME": "${{ inputs.plan-name }}"}
+    assert plan["run"] == '"$GITHUB_ACTION_PATH/action/plan-name.sh" >> "$GITHUB_OUTPUT"'
+    # Named (and checked) before the plan is downloaded or prepare spends anything.
+    assert names.index("Name the plan") < names.index("Download the plan")
+    assert names.index("Name the plan") < names.index(MAIN_STEP)
+
+
+def test_detect_step_gets_no_token_and_no_model_keys() -> None:
+    action = _yaml(ACTION)
+    steps = action["runs"]["steps"]
+    detect = next(s for s in steps if s.get("name") == "apimend detect")
+
+    assert detect["id"] == "detect"
+    assert detect["if"] == "inputs.command == 'detect'"
+    assert detect["run"] == '"$GITHUB_ACTION_PATH/action/entrypoint.sh" >> "$GITHUB_OUTPUT"'
+    assert detect["env"] == {
+        "INPUT_COMMAND": "${{ inputs.command }}",
+        "INPUT_WORKING_DIRECTORY": "${{ inputs.working-directory }}",
+    }
+    assert action["outputs"]["manifests"]["value"] == "${{ steps.detect.outputs.manifests }}"
+    # Every step that holds the token, the model keys or a token file skips detect.
+    secret = ("inputs.github-token", "inputs.model-env", "APIMEND_GITHUB_TOKEN_FILE")
+    holders = [s for s in steps if any(m in str(s.get("env", {})) for m in secret)]
+    assert len(holders) == 5
+    for step in holders:
+        condition = step["if"]
+        assert (
+            condition.endswith("inputs.command != 'detect'")
+            or condition == "inputs.command == 'publish'"
+        ), step
+
+
+def _detect_stub(tmp_path: Path, json_line: str) -> dict[str, str]:
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir(exist_ok=True)
+    stub = bin_dir / "uv"
+    # Echoes its argv to stderr; answers --json with the given line.
+    stub.write_text(
+        "#!/bin/sh\n"
+        'for a in "$@"; do printf "arg:%s\\n" "$a" >&2; done\n'
+        'for a in "$@"; do [ "$a" = --json ] && printf "%s\\n" "$STUB_JSON"; done\n'
+        "exit 0\n"
+    )
+    stub.chmod(0o755)
+    return {
+        "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}",
+        "GITHUB_ACTION_PATH": str(ROOT),
+        "INPUT_COMMAND": "detect",
+        "INPUT_WORKING_DIRECTORY": "sub dir",
+        "STUB_JSON": json_line,
+    }
+
+
+def test_entrypoint_detect_prints_the_manifests_output(tmp_path: Path) -> None:
+    env = _detect_stub(tmp_path, '["github/github-2026-03-10", "stripe/stripe-2026-03-25.dahlia"]')
+
+    result = asyncio.run(run_command([str(ENTRYPOINT)], cwd=tmp_path, env=env))
+
+    assert result.returncode == 0, result.stderr
+    assert result.stdout == (
+        'manifests=["github/github-2026-03-10", "stripe/stripe-2026-03-25.dahlia"]\n'
+    )
+    args = [line[4:] for line in result.stderr.splitlines() if line.startswith("arg:")]
+    detect = ["run", "--locked", "--project", str(ROOT), "apimend", "registry", "detect"]
+    # The text report for the log, then the JSON for the output; no manifest needed.
+    assert args == [*detect, "sub dir", *detect, "sub dir", "--json"]
+
+
+def test_entrypoint_detect_prints_an_empty_array(tmp_path: Path) -> None:
+    env = _detect_stub(tmp_path, "[]")
+
+    result = asyncio.run(run_command([str(ENTRYPOINT)], cwd=tmp_path, env=env))
+
+    assert result.returncode == 0, result.stderr
+    assert result.stdout == "manifests=[]\n"
+
+
+@pytest.mark.parametrize(
+    "json_line",
+    ["", "not json", '["a b"]', '["x"]\nname=evil', '["a/b",]', '{"a": 1}'],
+    ids=["empty", "text", "space", "two-lines", "trailing-comma", "object"],
+)
+def test_entrypoint_detect_refuses_anything_but_manifest_ids(
+    tmp_path: Path, json_line: str
+) -> None:
+    env = _detect_stub(tmp_path, json_line)
+
+    result = asyncio.run(run_command([str(ENTRYPOINT)], cwd=tmp_path, env=env))
+
+    assert result.returncode == 1
+    assert result.stdout == ""
+    assert "detect did not print a JSON array of manifest ids" in result.stderr
+
+
+def test_auto_workflow_jobs_and_permissions() -> None:
+    workflow = _yaml(AUTO_WORKFLOW)
+    triggers = workflow[True] if True in workflow else workflow["on"]
+    jobs = workflow["jobs"]
+
+    assert "schedule" in triggers
+    assert workflow["permissions"] == {}
+    assert workflow["concurrency"] == {"group": "apimend", "cancel-in-progress": False}
+    assert set(jobs) == {"detect", "prepare", "publish"}
+    # Same split as apimend.yml, plus a detect job that only reads the checkout.
+    assert jobs["detect"]["permissions"] == {"contents": "read"}
+    assert jobs["prepare"]["permissions"] == _yaml(WORKFLOW)["jobs"]["prepare"]["permissions"]
+    assert jobs["publish"]["permissions"] == _yaml(WORKFLOW)["jobs"]["publish"]["permissions"]
+    assert jobs["detect"]["outputs"] == {"manifests": "${{ steps.detect.outputs.manifests }}"}
+    [checkout, detect] = jobs["detect"]["steps"]
+    assert checkout["with"]["persist-credentials"] is False
+    assert detect["id"] == "detect"
+    assert _APIMEND_USES.match(str(detect["uses"]))
+    assert detect["with"] == {"command": "detect"}  # no manifest, token or model keys
+
+
+def test_auto_workflow_runs_one_manifest_per_leg() -> None:
+    jobs = _yaml(AUTO_WORKFLOW)["jobs"]
+    matrix = "${{ fromJSON(needs.detect.outputs.manifests) }}"
+
+    assert jobs["prepare"]["needs"] == "detect"
+    assert jobs["publish"]["needs"] == ["detect", "prepare"]
+    for name in ("prepare", "publish"):
+        job = jobs[name]
+        assert job["if"] == "needs.detect.outputs.manifests != '[]'"
+        assert job["strategy"] == {
+            "fail-fast": False,
+            "max-parallel": 1,  # one apimend/state writer and digest issue at a time
+            "matrix": {"manifest": matrix},
+        }
+    prepare = next(
+        s for s in jobs["prepare"]["steps"] if _APIMEND_USES.match(str(s.get("uses", "")))
+    )
+    [publish] = jobs["publish"]["steps"]
+    assert prepare["with"]["command"] == "prepare"
+    assert publish["with"]["command"] == "publish"
+    assert "model-env" not in publish["with"]
+    assert "run" not in publish
+    for step in (prepare, publish):
+        assert step["with"]["manifest"] == "${{ matrix.manifest }}"
+        assert step["with"]["plan-name"] == (
+            "apimend-plan-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.manifest }}"
+        )
+    checkout = next(
+        s for s in jobs["prepare"]["steps"] if str(s.get("uses", "")).startswith("actions/checkout")
+    )
+    assert checkout["with"]["persist-credentials"] is False
+
+
+def test_auto_workflow_explains_max_parallel() -> None:
+    text = AUTO_WORKFLOW.read_text(encoding="utf-8")
+
+    assert "apimend/state" in text
+    assert text.count("max-parallel: 1") == 2
+
+
+def test_plain_workflow_is_unchanged_by_auto() -> None:
+    """apimend.yml keeps one manifest and the default plan name."""
+    for job in _yaml(WORKFLOW)["jobs"].values():
+        for step in job["steps"]:
+            if _APIMEND_USES.match(str(step.get("uses", ""))):
+                assert "plan-name" not in step["with"]
+                assert "strategy" not in job

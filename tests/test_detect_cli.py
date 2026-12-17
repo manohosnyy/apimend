@@ -1,0 +1,117 @@
+"""`apimend registry detect`: the pinned versions and the bundled release that comes next."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+from typer.testing import CliRunner
+
+from apimend.cli import app
+
+runner = CliRunner()
+SAMPLE_REPO = Path(__file__).resolve().parents[1] / "examples" / "sample-repo"
+
+
+def _repo(tmp_path: Path, **files: str) -> Path:
+    for name, source in files.items():
+        (tmp_path / name).write_text(source, encoding="utf-8")
+    return tmp_path
+
+
+def test_text_names_the_pin_its_place_and_the_next_release() -> None:
+    result = runner.invoke(app, ["registry", "detect", str(SAMPLE_REPO)])
+
+    assert result.exit_code == 0, result.output
+    assert result.output == (
+        "acmepay: pinned to 2026-05-01 at acme_shop/acmepay.py:7\n"
+        "  next release: acmepay/acmepay-2026-11-01\n"
+    )
+
+
+def test_json_is_an_array_of_manifest_ids() -> None:
+    result = runner.invoke(app, ["registry", "detect", str(SAMPLE_REPO), "--json"])
+
+    assert result.exit_code == 0, result.output
+    assert json.loads(result.output) == ["acmepay/acmepay-2026-11-01"]
+
+
+def test_text_and_json_for_several_providers(tmp_path: Path) -> None:
+    repo = _repo(
+        tmp_path,
+        **{
+            "pay.py": "import stripe\nstripe.api_version = '2026-02-25.clover'\n",
+            "gh.py": "H = {'X-GitHub-Api-Version': '2022-11-28'}\n",
+        },
+    )
+
+    text = runner.invoke(app, ["registry", "detect", str(repo)])
+    as_json = runner.invoke(app, ["registry", "detect", str(repo), "--json"])
+
+    assert text.exit_code == 0, text.output
+    assert text.output == (
+        "github: pinned to 2022-11-28 at gh.py:1\n"
+        "  next release: github/github-2026-03-10\n"
+        "stripe: pinned to 2026-02-25.clover at pay.py:2\n"
+        "  next release: stripe/stripe-2026-03-25.dahlia\n"
+    )
+    assert as_json.output == '["github/github-2026-03-10", "stripe/stripe-2026-03-25.dahlia"]\n'
+
+
+def test_two_pins_and_no_next_release_say_why(tmp_path: Path) -> None:
+    repo = _repo(
+        tmp_path,
+        **{
+            "a.py": "H = {'Stripe-Version': '2026-09-30.endive'}\n",
+            "b.py": (
+                "import stripe\nc = stripe.StripeClient(k, stripe_version='2025-09-30.clover')\n"
+            ),
+        },
+    )
+
+    text = runner.invoke(app, ["registry", "detect", str(repo)])
+    as_json = runner.invoke(app, ["registry", "detect", str(repo), "--json"])
+
+    assert text.exit_code == 0, text.output
+    assert text.output == (
+        "stripe: pinned to 2 versions; the oldest counts\n"
+        "  2026-09-30.endive at a.py:1\n"
+        "  2025-09-30.clover at b.py:2\n"
+        "  no next release: no bundled stripe release starts at 2025-09-30.clover "
+        "(bundled stripe releases start at 2025-08-27.basil, 2026-02-25.clover, "
+        "2026-08-26.dahlia)\n"
+    )
+    assert as_json.output == "[]\n"
+
+
+def test_already_on_the_newest_version(tmp_path: Path) -> None:
+    repo = _repo(tmp_path, **{"a.py": "H = {'Stripe-Version': '2026-09-30.endive'}\n"})
+
+    result = runner.invoke(app, ["registry", "detect", str(repo)])
+
+    assert result.output.endswith(
+        "  no next release: 2026-09-30.endive is the newest stripe version apimend bundles\n"
+    )
+
+
+def test_nothing_pinned(tmp_path: Path) -> None:
+    repo = _repo(tmp_path, **{"a.py": "import requests\nrequests.get('https://x')\n"})
+
+    text = runner.invoke(app, ["registry", "detect", str(repo)])
+    as_json = runner.invoke(app, ["registry", "detect", str(repo), "--json"])
+
+    assert text.exit_code == 0, text.output
+    assert text.output == (
+        "no pinned API version found (looked for Acme-Version, Stripe-Version, "
+        "X-GitHub-Api-Version, stripe.api_version and stripe_version=)\n"
+    )
+    assert as_json.output == "[]\n"
+
+
+def test_a_file_name_with_control_characters_is_printed_safely(tmp_path: Path) -> None:
+    repo = _repo(tmp_path, **{"a\x1b[2Jb.py": "H = {'Acme-Version': '2026-05-01'}\n"})
+
+    result = runner.invoke(app, ["registry", "detect", str(repo)])
+
+    assert "\x1b" not in result.output
+    assert "a [2Jb.py:1" in result.output

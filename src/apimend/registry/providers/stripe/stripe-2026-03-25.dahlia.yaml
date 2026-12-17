@@ -11,8 +11,9 @@ release:
   from_version: 2026-02-25.clover
   to_version: 2026-03-25.dahlia
   published: '2026-12-17'
-  provenance: generated
-  reviewed_by: []
+  provenance: community
+  reviewed_by:
+  - '@manohosnyy'
   sources:
   - https://docs.stripe.com/changelog/dahlia
   from_spec:

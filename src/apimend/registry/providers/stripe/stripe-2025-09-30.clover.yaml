@@ -11,8 +11,9 @@ release:
   from_version: 2025-08-27.basil
   to_version: 2025-09-30.clover
   published: '2026-12-17'
-  provenance: generated
-  reviewed_by: []
+  provenance: community
+  reviewed_by:
+  - '@manohosnyy'
   sources:
   - https://docs.stripe.com/changelog/clover
   from_spec:

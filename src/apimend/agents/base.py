@@ -10,6 +10,7 @@ from __future__ import annotations
 import re
 import warnings
 from collections.abc import Sequence
+from dataclasses import replace
 from decimal import Decimal
 from importlib import resources
 from typing import TypeVar, cast
@@ -28,6 +29,7 @@ from pydantic_ai.messages import ModelMessage, ModelResponse, TextPart
 from pydantic_ai.models import Model, ModelRequestParameters, infer_model
 from pydantic_ai.models.wrapper import WrapperModel
 from pydantic_ai.settings import ModelSettings
+from pydantic_ai.tools import ToolDefinition
 from pydantic_ai.usage import RunUsage, UsageLimits
 
 from apimend.config import ApimendConfig, ModelRole
@@ -99,9 +101,48 @@ def _unparsed_output(exc: ModelHTTPError) -> str | None:
     return text
 
 
+_LENGTH_KEYS = ("maxLength", "minLength")
+
+
+def model_facing_schema(schema: dict[str, object]) -> dict[str, object]:
+    """`schema` as a model gets it: a string with a `pattern` loses its length limits.
+
+    Providers that constrain decoding to the schema compile a pattern and a length limit
+    on one string into the intersection of two regexes, which NVIDIA's engine refuses
+    ("Unable to determine if regex is empty", HTTP 400). The pattern stays to guide the
+    model; the full model still validates the answer, so a too-long value is retried.
+    Returns a new schema; `schema` is not changed.
+    """
+    return cast("dict[str, object]", _without_length_beside_pattern(schema))
+
+
+def _without_length_beside_pattern(node: object) -> object:
+    if isinstance(node, list):
+        return [_without_length_beside_pattern(item) for item in cast("list[object]", node)]
+    if not isinstance(node, dict):
+        return node
+    fields = cast("dict[str, object]", node)
+    drop = _LENGTH_KEYS if "pattern" in fields else ()
+    return {k: _without_length_beside_pattern(v) for k, v in fields.items() if k not in drop}
+
+
+def _model_facing_tool(tool: ToolDefinition) -> ToolDefinition:
+    schema = model_facing_schema(cast("dict[str, object]", tool.parameters_json_schema))
+    return replace(tool, parameters_json_schema=schema)
+
+
+def _model_facing_parameters(params: ModelRequestParameters) -> ModelRequestParameters:
+    return replace(
+        params,
+        function_tools=[_model_facing_tool(t) for t in params.function_tools],
+        output_tools=[_model_facing_tool(t) for t in params.output_tools],
+    )
+
+
 class _OutputRecoveringModel(WrapperModel):
-    """Turns a provider's "unparseable output" error into a plain-text answer, which the
-    agent treats as invalid output and retries within OUTPUT_RETRIES."""
+    """Sends tool schemas as `model_facing_schema` makes them, and turns a provider's
+    "unparseable output" error into a plain-text answer, which the agent treats as
+    invalid output and retries within OUTPUT_RETRIES."""
 
     async def request(
         self,
@@ -109,8 +150,9 @@ class _OutputRecoveringModel(WrapperModel):
         model_settings: ModelSettings | None,
         model_request_parameters: ModelRequestParameters,
     ) -> ModelResponse:
+        params = _model_facing_parameters(model_request_parameters)
         try:
-            return await self.wrapped.request(messages, model_settings, model_request_parameters)
+            return await self.wrapped.request(messages, model_settings, params)
         except ModelHTTPError as exc:
             text = _unparsed_output(exc)
             if text is None:

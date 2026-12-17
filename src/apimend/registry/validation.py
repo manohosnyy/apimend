@@ -18,6 +18,7 @@ from apimend.registry.kinds import KindRegistry
 from apimend.registry.schema import (
     AddOptionalHeaderTransform,
     AddRequiredFieldTransform,
+    BumpVersionTransform,
     Change,
     ChangeDefaultTransform,
     ChangeEnumTransform,
@@ -321,6 +322,38 @@ def _text_problems(change: Change) -> list[str]:
     return problems
 
 
+VERSION_BUMP_KIND = "api-version-released"
+
+
+def _star_bump_problems(change: Change, target: OperationTarget, manifest: Manifest) -> list[str]:
+    """A `"*"` version bump moves the provider's version header from the release's
+    `from_version` to its `to_version`, and does nothing else."""
+    transforms = change.migration.transforms
+    bumps = [t.bump_version for t in transforms if isinstance(t, BumpVersionTransform)]
+    if not bumps or len(bumps) != len(transforms) or any(b.header is None for b in bumps):
+        return [f'{change.id}: a "*" version bump takes only header bump_version transforms']
+    problems: list[str] = []
+    versioning = manifest.provider.versioning
+    release = manifest.release
+    for bump in bumps:
+        header = bump.header or ""
+        if header.lower() != target.pointer.lower():
+            problems.append(
+                f"{change.id}: bump_version header {header} is not the target's pointer "
+                f"{target.pointer}"
+            )
+        if versioning.scheme != "header" or header.lower() != (versioning.header or "").lower():
+            problems.append(
+                f"{change.id}: bump_version header {header} is not the provider's version header"
+            )
+        if (bump.from_, bump.to) != (release.from_version, release.to_version):
+            problems.append(
+                f'{change.id}: a "*" bump_version goes from the release\'s from_version '
+                f"{release.from_version} to its to_version {release.to_version}"
+            )
+    return problems
+
+
 def change_problems(
     change: Change,
     manifest: Manifest,
@@ -336,8 +369,12 @@ def change_problems(
     target = change.target
     if isinstance(target, OperationTarget) and target.operation == "*":
         kind = kinds.registry_kind(change.kind)
-        if kind is None or kind.group != "auth":
-            problems.append(f'{change.id}: operation "*" is only for auth kinds')
+        if change.kind == VERSION_BUMP_KIND:
+            problems += _star_bump_problems(change, target, manifest)
+        elif kind is None or kind.group != "auth":
+            problems.append(
+                f'{change.id}: operation "*" is only for auth kinds and {VERSION_BUMP_KIND}'
+            )
     registry_kind = kinds.registry_kind(change.kind)
     in_sdk_group = registry_kind is not None and registry_kind.group == "sdk"
     if isinstance(target, SdkTarget) and not in_sdk_group:

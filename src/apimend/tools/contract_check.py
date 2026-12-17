@@ -420,20 +420,26 @@ def find_stale_header(
     recordings: Sequence[RecordedRequest],
     spec: Mapping[str, Any],
     *,
-    operation: OperationRef,
+    operation: OperationRef | AnyOperation,
     header: str,
     from_value: str,
 ) -> list[ContractViolation]:
-    """Requests to `operation` that still send `header: from_value` (`bump_version`)."""
+    """Requests to `operation` (for `"*"`, to any operation of `spec`) that still send
+    `header: from_value` (`bump_version`)."""
+    index = SpecIndex.from_document(spec)
     stale: list[ContractViolation] = []
     for request, path in _requests_to(recordings, spec, operation):
         values = [v for k, v in request.headers.items() if k.lower() == header.lower()]
         if from_value in values:
+            # A violation names one operation; for "*" it is the one the request maps to.
+            named = _operation_of(request.method.upper(), path, index)
+            if named is None:
+                continue
             stale.append(
                 ContractViolation(
                     method=request.method.upper(),
                     path=path,
-                    operation=operation,
+                    operation=named,
                     message=f"still sends {header} {from_value}, which this migration replaces",
                 )
             )

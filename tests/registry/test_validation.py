@@ -473,7 +473,63 @@ def _star_change(manifest: Manifest, kind: str) -> Manifest:
 def test_star_only_for_auth_kinds(manifest: Manifest) -> None:
     assert _problems(_star_change(manifest, "auth-header-format-changed"), None) == []
     assert _problems(_star_change(manifest, "request-property-removed"), None) == [
-        f'{CHANGE_ID}: operation "*" is only for auth kinds'
+        f'{CHANGE_ID}: operation "*" is only for auth kinds and api-version-released'
+    ]
+
+
+def _star_bump(
+    manifest: Manifest,
+    *,
+    header: str = "Acme-Version",
+    pointer: str = "Acme-Version",
+    versions: tuple[str, str] = ("2026-05-01", "2026-11-01"),
+    extra: list[Any] | None = None,
+) -> Manifest:
+    from apimend.registry.schema import BumpVersion, BumpVersionTransform, OperationTarget
+
+    target = OperationTarget(
+        type="operation", operation="*", location="request.header", pointer=pointer
+    )
+    bump = BumpVersion.model_validate({"header": header, "from": versions[0], "to": versions[1]})
+    migration = Migration(transforms=[BumpVersionTransform(bump_version=bump), *(extra or [])])
+    return _with_change(
+        manifest,
+        kind="api-version-released",
+        category="breaking",
+        severity="warn",
+        fixability="auto",
+        target=target,
+        migration=migration,
+    )
+
+
+def test_star_version_bump_of_the_release_is_valid(manifest: Manifest, specs: SpecPair) -> None:
+    assert _problems(_star_bump(manifest), None) == []
+    assert _problems(_star_bump(manifest, header="acme-version"), specs) == []
+
+
+def test_star_version_bump_names_the_providers_header(manifest: Manifest) -> None:
+    assert _problems(_star_bump(manifest, header="X-Other", pointer="X-Other"), None) == [
+        f"{CHANGE_ID}: bump_version header X-Other is not the provider's version header"
+    ]
+    assert _problems(_star_bump(manifest, pointer="Authorization"), None) == [
+        f"{CHANGE_ID}: bump_version header Acme-Version is not the target's pointer Authorization"
+    ]
+
+
+def test_star_version_bump_goes_from_the_releases_versions(manifest: Manifest) -> None:
+    assert _problems(_star_bump(manifest, versions=("2026-05-01", "2027-03-01")), None) == [
+        f'{CHANGE_ID}: a "*" bump_version goes from the release\'s from_version 2026-05-01 '
+        "to its to_version 2026-11-01"
+    ]
+
+
+def test_star_version_bump_takes_only_header_bumps(manifest: Manifest) -> None:
+    from apimend.registry.schema import ManualTransform
+
+    other = ManualTransform.model_validate({"manual": {"guidance": "Check the changelog."}})
+    assert _problems(_star_bump(manifest, extra=[other]), None) == [
+        f'{CHANGE_ID}: a "*" version bump takes only header bump_version transforms'
     ]
 
 

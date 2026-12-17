@@ -56,6 +56,9 @@ def _fix(
     )
 
 
+STAR_BUMP = ROOT / "tests/fixtures/manifests/acmepay-star-version-bump.yaml"
+
+
 def _git(repo: Path, *args: str) -> str:
     return asyncio.run(run_git(list(args), cwd=repo))
 
@@ -563,3 +566,28 @@ def test_s9_demo_one_release_three_outcomes(
     assert issue.change_ids == [SCOPE]
     assert "**Admin action needed:**" in issue.body
     assert "refunds:write" in issue.body
+
+
+def test_release_wide_version_bump_moves_the_pin_and_its_test_and_verifies(
+    sample_git_repo: Path, sample_python: Path, tmp_path: Path
+) -> None:
+    """A manifest's `"*"` bump next to its other changes: the pinned version and the test
+    that asserts it move with the fixes, and the run verifies with no model."""
+    from apimend.tools.pinned_versions import find_pinned_versions
+
+    report = tmp_path / "apimend-report.md"
+
+    result = _fix(sample_git_repo, sample_python, report, manifest=STAR_BUMP)
+
+    assert result.exit_code == 0, result.stderr + result.stdout
+    assert result.stdout.startswith("Verified:"), result.stdout
+    diff = _git(sample_git_repo, "diff", "main", BRANCH)
+    assert '+ACME_VERSION = "2026-11-01"' in diff
+    assert '+    assert sent.headers["Acme-Version"] == "2026-11-01"' in diff
+    text = report.read_text(encoding="utf-8")
+    assert "| tests | passed |" in text
+    assert "| contract | passed |" in text
+    # What `registry detect` reads next: the pin moved to the release's to_version.
+    _git(sample_git_repo, "checkout", "-q", BRANCH)
+    pins = find_pinned_versions(sample_git_repo, {"Acme-Version": "acmepay"})
+    assert {p.version for p in pins} == {"2026-11-01"}

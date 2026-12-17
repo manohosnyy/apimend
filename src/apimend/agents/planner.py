@@ -61,7 +61,7 @@ def route(event: ChangeEvent, *, llm: bool) -> tuple[FixStrategy, str]:
     if is_report_only(event):
         return "report_only", f"kind `{event.kind}`: no code fix exists"
     names = {t.transform for t in event.transforms}
-    # Only a webhook is routed as one; `"*"` (auth kinds) follows the operation branch.
+    # Only a webhook is routed as one; `"*"` (auth, version bump) takes the operation branch.
     if isinstance(event.operation, WebhookRef):
         # Decision 8: no LLM edits a webhook handler, so only codemods apply.
         if event.fixability == "auto" and names and names <= WEBHOOK_CODEMODS:

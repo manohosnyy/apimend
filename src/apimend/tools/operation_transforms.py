@@ -6,13 +6,18 @@ static prefix exactly once, when the rest of the path keeps its shape, and chang
 HTTP method if it differs. `bump_version` rewrites the API version sent in a header:
 a literal in a dict entry or `headers[...] = ...` keyed by the header, or the
 module-level constant such an entry uses (followed through one `from m import NAME`).
+For `Stripe-Version` it also rewrites Stripe's SDK pins, `stripe.api_version = ...`
+(through `import stripe [as s]`) and a `stripe_version=...` argument: the forms
+`tools/pinned_versions.py` reads, so a pin `registry detect` finds is one a bump moves.
+After a bump, `update_version_test_expectations` rewrites test assertions that pin the
+old version (`assert sent.headers["Acme-Version"] == "2026-05-01"`).
 """
 
 from __future__ import annotations
 
 import re
 from collections import Counter
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -20,9 +25,23 @@ import libcst as cst
 from libcst.metadata import MetadataWrapper, PositionProvider
 
 from apimend.errors import ToolError
+from apimend.log import get_logger
 from apimend.models import OperationRef
-from apimend.tools.code_search import iter_python_sources
-from apimend.tools.transforms import SiteEdit, from_imports, module_file, safe_path
+from apimend.tools.code_search import (
+    MAX_SOURCE_BYTES,
+    is_test_file,
+    iter_python_files,
+    iter_python_sources,
+)
+from apimend.tools.transforms import (
+    SiteEdit,
+    from_imports,
+    module_file,
+    safe_path,
+    subscript_key,
+)
+
+_log = get_logger("apimend.tools.operation_transforms")
 
 _PARAM = re.compile(r"\{[^{}]*\}")
 # What may be written into a source literal from a manifest: nothing that can end the
@@ -284,6 +303,23 @@ def _versioned(value: cst.BaseExpression, bump: _Bump, line: int) -> None:
         bump.names.add(value.value)
 
 
+_STRIPE_HEADER = "stripe-version"
+
+
+def _stripe_aliases(nodes: Iterable[cst.CSTNode]) -> set[str]:
+    """Names `import stripe` / `import stripe as s` bind in the module."""
+    aliases: set[str] = set()
+    for node in nodes:
+        if not isinstance(node, cst.Import):
+            continue
+        for alias in node.names:
+            if isinstance(alias.name, cst.Name) and alias.name.value == "stripe":
+                asname = alias.asname.name if alias.asname is not None else alias.name
+                if isinstance(asname, cst.Name):
+                    aliases.add(asname.value)
+    return aliases
+
+
 def _is_header(key: cst.BaseExpression | None, header: str) -> bool:
     text = _string_value(key) if key is not None else None
     return text is not None and text.lower() == header.lower()
@@ -323,15 +359,36 @@ def _bump_source(source: str, bump: _Bump) -> tuple[str, list[str]]:
     """Rewrite one file; return it and the `module.NAME` imports to follow."""
     wrapper = _parse(source)
     positions = wrapper.resolve(PositionProvider)
+    stripe = bump.header.lower() == _STRIPE_HEADER
+    aliases = _stripe_aliases(positions) if stripe else set[str]()
+
+    def store(target: cst.BaseExpression, value: cst.BaseExpression) -> None:
+        if isinstance(target, cst.Subscript) and len(target.slice) == 1:
+            index = target.slice[0].slice
+            if isinstance(index, cst.Index) and _is_header(index.value, bump.header):
+                _versioned(value, bump, positions[value].start.line)
+        elif (
+            isinstance(target, cst.Attribute)
+            and target.attr.value == "api_version"
+            and isinstance(target.value, cst.Name)
+            and target.value.value in aliases
+        ):
+            _versioned(value, bump, positions[value].start.line)
+
     for node in positions:
         if isinstance(node, cst.DictElement) and _is_header(node.key, bump.header):
             _versioned(node.value, bump, positions[node.value].start.line)
         elif isinstance(node, cst.Assign) and len(node.targets) == 1:
-            target = node.targets[0].target
-            if isinstance(target, cst.Subscript) and len(target.slice) == 1:
-                index = target.slice[0].slice
-                if isinstance(index, cst.Index) and _is_header(index.value, bump.header):
-                    _versioned(node.value, bump, positions[node.value].start.line)
+            store(node.targets[0].target, node.value)
+        elif isinstance(node, cst.AnnAssign) and node.value is not None:
+            store(node.target, node.value)
+        elif (
+            stripe
+            and isinstance(node, cst.Arg)
+            and node.keyword is not None
+            and node.keyword.value == "stripe_version"
+        ):
+            _versioned(node.value, bump, positions[node.value].start.line)
     imports = from_imports(wrapper.module)
     follow: list[str] = []
     for name in sorted(bump.names):
@@ -375,6 +432,84 @@ def apply_bump_version(
             path.write_text(_apply(wrapper, bump.nodes), encoding="utf-8")
             edits += [(file, line) for line in bump.lines]
     return sorted(set(edits))
+
+
+def _header_lookup(node: cst.BaseExpression) -> cst.SimpleString | None:
+    """The key of `X[<key>]` or `X.get(<key>[, default])`."""
+    if isinstance(node, cst.Subscript):
+        return subscript_key(node)
+    if (
+        isinstance(node, cst.Call)
+        and isinstance(node.func, cst.Attribute)
+        and node.func.attr.value == "get"
+        and 1 <= len(node.args) <= 2
+        and all(arg.keyword is None and not arg.star for arg in node.args)
+        and isinstance(node.args[0].value, cst.SimpleString)
+    ):
+        return node.args[0].value
+    return None
+
+
+class _VersionExpectations(cst.CSTVisitor):
+    """Literals compared with `==` to the header's value: `X[<header>] == "<from>"`, or
+    `X.get(<header>) == "<from>"`, either side. `!=` is left alone: rewriting a negative
+    assertion can't make a failing test pass."""
+
+    def __init__(self, bump: _Bump, wrapper: MetadataWrapper) -> None:
+        super().__init__()
+        self._bump = bump
+        self._positions = wrapper.resolve(PositionProvider)
+
+    def visit_Comparison(self, node: cst.Comparison) -> None:
+        left = node.left
+        for target in node.comparisons:
+            right = target.comparator
+            if isinstance(target.operator, cst.Equal) and not self._pair(left, right):
+                self._pair(right, left)
+            left = right
+
+    def _pair(self, lookup: cst.BaseExpression, value: cst.BaseExpression) -> bool:
+        key = _header_lookup(lookup)
+        if key is None or not _is_header(key, self._bump.header):
+            return False
+        if not isinstance(value, cst.SimpleString):
+            return False
+        before = len(self._bump.nodes)
+        _versioned(value, self._bump, self._positions[value].start.line)
+        return len(self._bump.nodes) > before
+
+
+def update_version_test_expectations(
+    repo_dir: Path, *, header: str, from_version: str, to_version: str
+) -> list[tuple[str, int]]:
+    """After a bump, rewrite test assertions that compare the `header` value with the
+    old version literal, in test files only (`code_search.is_test_file`: never
+    `conftest.py`); the `(file, line)` of each. It can't tell the provider's assertion
+    from another API's that sends the same header and version; such a rewrite fails that
+    test, so the change is not verified and goes to a human. A test file that can't be
+    read or parsed is left alone (logged by name)."""
+    found: list[tuple[str, int]] = []
+    for path in iter_python_files(repo_dir):
+        file = path.relative_to(repo_dir).as_posix()
+        if not is_test_file(file):
+            continue
+        bump = _Bump(header, from_version, to_version)
+        try:
+            if path.stat().st_size > MAX_SOURCE_BYTES:
+                _log.warning("version_tests.skipped", file=file, reason="too large")
+                continue
+            source = path.read_text(encoding="utf-8")
+            wrapper = MetadataWrapper(cst.parse_module(source))
+            wrapper.module.visit(_VersionExpectations(bump, wrapper))
+            new = _apply(wrapper, bump.nodes)
+        except (OSError, UnicodeDecodeError, cst.ParserSyntaxError, RecursionError) as exc:
+            # Hostile nesting raises RecursionError (scanned repos may be untrusted).
+            _log.warning("version_tests.skipped", file=file, reason=type(exc).__name__)
+            continue
+        if new != source:
+            safe_path(repo_dir, file).write_text(new, encoding="utf-8")
+            found += [(file, line) for line in sorted(bump.lines)]
+    return found
 
 
 def _read(path: Path, file: str) -> str:

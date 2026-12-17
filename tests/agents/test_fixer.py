@@ -295,10 +295,83 @@ def test_static_fixer_bumps_the_version_header(sample_git_repo: Path) -> None:
 
     patch = asyncio.run(scenario())
 
-    assert patch.files == ["acme_shop/acmepay.py"]
+    # The pin moves, and so does the sample test that asserts the old version.
+    assert patch.files == ["acme_shop/acmepay.py", "tests/test_billing.py"]
     assert {o.status for o in patch.outcomes} == {"applied"}
     assert all("acme_shop/acmepay.py:7" in o.detail for o in patch.outcomes)
     assert '+ACME_VERSION = "2026-11-01"' in patch.diff
+    assert '+    assert sent.headers["Acme-Version"] == "2026-11-01"' in patch.diff
+    assert patch.test_expectations == {
+        "acmepay/2026-11-01/version-header": ["tests/test_billing.py"]
+    }
+
+
+STAR_BUMP = ROOT / "tests/fixtures/manifests/acmepay-star-version-bump.yaml"
+STAR_BUMP_ID = "acmepay/2026-11-01/api-version-bump"
+
+
+def _star_bump_fix(repo: Path) -> Patch:
+    state = RunState(repo=repo, workspace=repo)
+
+    async def scenario() -> Patch:
+        events = await StaticWatcher(load_manifest(STAR_BUMP)).watch(state)
+        [event] = [e for e in events if e.change_id == STAR_BUMP_ID]
+        impact = await StaticAnalyst(load_spec(OLD_SPEC)).analyze(event, state)
+        plan = await StaticPlanner().plan(event, impact, state)
+        assert plan.strategy == "codemod"
+        return await StaticFixer().fix([plan], state)
+
+    return asyncio.run(scenario())
+
+
+def test_static_fixer_bumps_the_version_for_every_call(sample_git_repo: Path) -> None:
+    patch = _star_bump_fix(sample_git_repo)
+
+    # Every AcmePay call of the sample repo is a site of the "*" bump.
+    assert len(patch.outcomes) == len(find_http_calls(sample_git_repo)) > 1
+    assert {o.status for o in patch.outcomes} == {"applied"}
+    assert patch.files == ["acme_shop/acmepay.py", "tests/test_billing.py"]
+    assert '+ACME_VERSION = "2026-11-01"' in patch.diff
+    assert patch.test_expectations == {STAR_BUMP_ID: ["tests/test_billing.py"]}
+
+
+def test_static_fixer_star_bump_with_no_pin_changes_nothing(sample_git_repo: Path) -> None:
+    client = sample_git_repo / "acme_shop" / "acmepay.py"
+    client.write_text(
+        client.read_text(encoding="utf-8").replace('"Acme-Version": ACME_VERSION,\n', ""),
+        encoding="utf-8",
+    )
+    asyncio.run(_commit_all(sample_git_repo))
+
+    patch = _star_bump_fix(sample_git_repo)
+
+    # No pinned version (the account's default): nothing to do, not a failed site.
+    assert patch.outcomes
+    assert {o.status for o in patch.outcomes} == {"not_present"}
+    assert all("nothing to bump" in o.detail for o in patch.outcomes)
+    assert patch.diff == ""
+
+
+def test_static_fixer_one_operation_bump_with_no_pin_stays_unresolved(
+    sample_git_repo: Path,
+) -> None:
+    client = sample_git_repo / "acme_shop" / "acmepay.py"
+    client.write_text(
+        client.read_text(encoding="utf-8").replace('"2026-05-01"', '"2026-02-01"'),
+        encoding="utf-8",
+    )
+    asyncio.run(_commit_all(sample_git_repo))
+    state = RunState(repo=sample_git_repo, workspace=sample_git_repo)
+
+    async def scenario() -> Patch:
+        [event] = await StaticWatcher(load_manifest(BUMP)).watch(state)
+        impact = await StaticAnalyst(load_spec(OLD_SPEC)).analyze(event, state)
+        plan = await StaticPlanner().plan(event, impact, state)
+        return await StaticFixer().fix([plan], state)
+
+    patch = asyncio.run(scenario())
+
+    assert {o.status for o in patch.outcomes} == {"unresolved"}
 
 
 ANY_OP = OperationRef(method="POST", path="/v1/charges")

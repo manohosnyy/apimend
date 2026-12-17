@@ -75,8 +75,9 @@ class StaticAnalyst:
         if isinstance(event.operation, SdkRef):
             return await self._analyze_sdk(event, state.source_dir)
         resolved = await self._resolved_calls(state.source_dir)
-        # "*" (auth kinds): every resolved provider call is affected, each keeping its own
-        # operation. SDK calls resolve to no operation, so they keep "*" (see below).
+        # "*" (auth kinds, a release's version bump): every resolved provider call is
+        # affected, each keeping its own operation. SDK calls resolve to no operation, so
+        # they keep "*" (see below).
         star = isinstance(event.operation, AnyOperation)
         sites = [
             CallSite(

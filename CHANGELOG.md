@@ -6,10 +6,16 @@ All notable changes to apimend are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-18
+
 ### Added
 
 - A manifest can bump the API version for a whole release: an `api-version-released` change with `operation: "*"` and a header `bump_version` from the release's `from_version` to its `to_version`. It also rewrites Stripe's `stripe.api_version` and `stripe_version=` pins, and test assertions that check the old version. When the code pins no version, the change is skipped. While other changes of the release aren't in the code yet (an issue, unresolved sites, or an earlier PR not merged), the PR is a draft that names them.
 - The bundled Stripe (clover, dahlia, endive) and GitHub (2026-03-10) manifests move the pinned API version (`Stripe-Version`, `X-GitHub-Api-Version`) as part of their migration PR, so `apimend registry detect` moves on to the next release once it merges. A repo that calls Stripe only through stripe-python is not reached yet.
+
+### Changed
+
+- The example workflows and the README pin `manohosnyy/apimend@v0.5.0`.
 
 ## [0.4.0] - 2026-12-17
 
@@ -91,7 +97,8 @@ First public release.
 
 - Breaking: the Action moved from `action/` to the repository root (`uses: manohosnyy/apimend@...`). Existing SHA pins to `.../action@<sha>` keep working, but `uses: manohosnyy/apimend/action@main` no longer resolves.
 
-[Unreleased]: https://github.com/manohosnyy/apimend/compare/v0.4.0...HEAD
+[Unreleased]: https://github.com/manohosnyy/apimend/compare/v0.5.0...HEAD
+[0.5.0]: https://github.com/manohosnyy/apimend/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/manohosnyy/apimend/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/manohosnyy/apimend/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/manohosnyy/apimend/compare/v0.1.0...v0.2.0

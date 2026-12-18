@@ -45,6 +45,7 @@ from apimend.memory.digest import choose_digest
 from apimend.memory.store import MemoryStore
 from apimend.memory.sync import (
     handled_changes,
+    has_pull_request,
     open_pull_requests,
     reproposed,
     with_digest_issue,
@@ -389,7 +390,15 @@ async def _prepare(
         ]
         notes += body_notes
         branch = (
-            await free_branch(gh, repo, release, bool(again))
+            await free_branch(
+                gh,
+                repo,
+                release,
+                bool(again),
+                # The manifest gained a change after the release's PR: that PR's branch may
+                # still be there, merged or not.
+                probe_base=not again and has_pull_request(memory, mig_digests),
+            )
             if to_migrate is not None and config.autonomy in ("draft_pr", "pr")
             else None
         )

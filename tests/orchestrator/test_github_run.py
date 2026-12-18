@@ -442,6 +442,32 @@ def test_changed_manifest_reproposes_on_r2_branch_with_note(
     assert _git(remote / "acme" / "shop.git", "rev-parse", f"refs/heads/{BRANCH}") != ""
 
 
+@pytest.mark.parametrize(
+    ("branch_kept", "head"), [(True, f"{BRANCH}-r2"), (False, BRANCH)], ids=["kept", "deleted"]
+)
+def test_change_added_after_the_release_pr_merged_gets_a_free_branch(
+    sample_git_repo: Path, sample_python: Path, remote: Path, branch_kept: bool, head: str
+) -> None:
+    """A manifest gained a change after its release's PR merged. GitHub keeps a merged PR's
+    branch unless someone deletes it, so the plain name may still be taken."""
+    fake = FakeGitHub()
+    _old_pr(fake, merged=True, release="acmepay-2026-11-01", change_ids=(WEBHOOK_CHANGE,))
+    bare = remote / "acme" / "shop.git"
+    if branch_kept:
+        _git(sample_git_repo, "push", "-q", str(bare), f"main:refs/heads/{BRANCH}")
+        fake.refs[BRANCH] = _git(bare, "rev-parse", f"refs/heads/{BRANCH}").strip()
+
+    result = _run(sample_git_repo, sample_python, fake, remote)
+
+    [pull] = [c for c in fake.delivery_writes if c.path.endswith("/pulls")]
+    assert pull.json["head"] == head
+    assert result.branch == head
+    meta = parse_meta(pull.json["body"])
+    assert meta is not None
+    assert meta.change_ids == [CHANGE]
+    assert meta.branch == head
+
+
 def test_reopened_pr_outcome_is_removed_from_body_and_memory(
     sample_git_repo: Path, sample_python: Path, remote: Path
 ) -> None:

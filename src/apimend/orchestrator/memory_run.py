@@ -371,7 +371,8 @@ async def free_branch(
     as before). A re-proposal takes `apimend/<release><suffix>-r<N>`, N from 2, the first
     name that exists neither locally nor on GitHub. With `probe_base`, the plain name is
     tried first like the `-r<N>` names: taken locally or on GitHub, it moves on to `-r2`
-    instead of failing (the feature pass, which has no first-proposal check)."""
+    instead of failing (the feature pass, which has no first-proposal check, and a change
+    added to a release that already had a PR)."""
     branch = f"apimend/{release}{suffix}"
     if not reproposal and not probe_base:
         await sandbox.check_new_branch(repo, branch)

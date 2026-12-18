@@ -15,7 +15,7 @@ from apimend.tools.code_search import HttpCall, SdkCall, find_sdk_calls_in_sourc
 from apimend.tools.transforms import safe_path
 
 # Kinds where a change to one request-body field reaches only the calls that send it: the
-# field is gone, retyped or narrowed. Others (a new required field) reach the calls that
+# field is gone, retyped, narrowed or deprecated. Others (a new required field) reach the calls that
 # don't send it, so they keep every call of the operation.
 SENT_FIELD_KINDS = frozenset(
     {
@@ -29,6 +29,10 @@ SENT_FIELD_KINDS = frozenset(
         "request-property-x-extensible-enum-value-removed",
         "request-property-any-of-removed",
         "request-property-one-of-removed",
+        "request-property-deprecated",
+        "request-property-deprecated-with-sunset",
+        "request-property-deprecated-sunset-invalid",
+        "request-property-deprecated-sunset-missing",
     }
 )
 
@@ -43,9 +47,9 @@ REQUIRED_FIELD_KINDS = frozenset(
 def may_be_affected(event: ChangeEvent, call: HttpCall | SdkCall) -> bool:
     """False only when a call certainly escapes a change to one request-body field, by
     the top-level fields it certainly sends (`body_keys`) and may also send
-    (`optional_keys`): it can't send a removed, retyped or narrowed field, or the parent of
-    a nested field that became required; or it always sends a top-level field that
-    became required."""
+    (`optional_keys`): it can't send a removed, retyped, narrowed or deprecated field, or
+    the parent of a nested field that became required; or it always sends a top-level
+    field that became required."""
     keys = call.body_keys
     if keys is None or event.location != "request.body" or not event.pointer.startswith("/"):
         return True

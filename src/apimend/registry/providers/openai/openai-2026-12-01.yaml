@@ -10,10 +10,12 @@ release:
   from_version: '2026-11-24'
   to_version: '2026-12-01'
   published: '2026-12-03'
-  provenance: generated
-  reviewed_by: []
+  provenance: community
+  reviewed_by:
+  - '@manohosnyy'
   sources:
   - https://developers.openai.com/api/docs/changelog
+  - https://developers.openai.com/api/docs/deprecations
   from_spec:
     url: https://raw.githubusercontent.com/openai/openai-openapi/d44afa39875e05ad7009d10641296304554fb35d/openapi.yaml
     sha256: 7c034be646d458e4c649469f2413e33ee49a359be7738c620daac03242b9706a
@@ -21,89 +23,516 @@ release:
     url: https://raw.githubusercontent.com/openai/openai-openapi/3372c989a8b373b8974a3ed950d1a134dd5a6ce8/openapi.yaml
     sha256: fe4e1128c3af363a60cf17303ed615796269be3454b83aeb3a52400474896b05
 changes:
-- id: openai/2026-12-01/request-property-type-changed-realtime-calls-call-id-accept
-  kind: request-property-type-changed
-  category: breaking
+- id: openai/2026-12-01/request-property-deprecated-responses-prompt
+  kind: request-property-deprecated
+  category: deprecation
+  severity: error
+  target:
+    type: operation
+    operation: POST /responses
+    operation_id: createResponse
+    location: request.body
+    pointer: /prompt
+    sdk_symbols:
+      python:
+      - openai.responses.create
+      - openai.responses.parse
+      - openai.responses.stream
+      - openai.beta.responses.create
+  lifecycle:
+    deprecated_at: 2026-06-03
+    sunset_at: 2026-11-30
+  fixability: report_only
+  summary: "OpenAI shut down reusable prompt objects on 2026-11-30: `prompt` can no longer name a stored prompt."
+  migration:
+    transforms:
+    - manual:
+        guidance: "If the call sends `prompt`, move the prompt into your code: send its messages as `input` and its model settings as request fields, with its variables filled in by your code. The prompt text is not in your repository: recover it from your own copies or from the API logs of a run that used it."
+    confidence_hint: high
+  verification:
+    contract: true
+    fixture_from_spec: false
+  evidence:
+  - https://developers.openai.com/api/docs/changelog
+  - https://developers.openai.com/api/docs/deprecations#2026-06-03-reusable-prompts
+  - https://developers.openai.com/api/docs/guides/prompting/migrate-from-prompt-object
+- id: openai/2026-12-01/request-property-deprecated-realtime-calls-session-prompt
+  kind: request-property-deprecated
+  category: deprecation
+  severity: error
+  target:
+    type: operation
+    operation: POST /realtime/calls
+    operation_id: create-realtime-call
+    location: request.body
+    pointer: /session/prompt
+    sdk_symbols:
+      python:
+      - openai.realtime.calls.create
+  lifecycle:
+    deprecated_at: 2026-06-03
+    sunset_at: 2026-11-30
+  fixability: report_only
+  summary: "OpenAI shut down reusable prompt objects on 2026-11-30: `session.prompt` can no longer name a stored prompt."
+  migration:
+    transforms:
+    - manual:
+        guidance: "If the call sends `session.prompt`, move the prompt into your code: send its text as `session.instructions`, with its variables filled in by your code. The prompt text is not in your repository: recover it from your own copies or from the API logs of a run that used it."
+    confidence_hint: high
+  verification:
+    contract: true
+    fixture_from_spec: false
+  evidence:
+  - https://developers.openai.com/api/docs/changelog
+  - https://developers.openai.com/api/docs/deprecations#2026-06-03-reusable-prompts
+  - https://developers.openai.com/api/docs/guides/prompting/migrate-from-prompt-object
+- id: openai/2026-12-01/request-property-deprecated-realtime-calls-accept-prompt
+  kind: request-property-deprecated
+  category: deprecation
   severity: error
   target:
     type: operation
     operation: POST /realtime/calls/{call_id}/accept
     operation_id: accept-realtime-call
     location: request.body
-    pointer: /audio/input/noise_reduction
-    sdk_symbols: {}
-  fixability: assisted
-  summary: The realtime call accept endpoint's audio.input.noise_reduction field now expects a structured
-    object or null instead of any value.
+    pointer: /prompt
+    sdk_symbols:
+      python:
+      - openai.realtime.calls.accept
+  lifecycle:
+    deprecated_at: 2026-06-03
+    sunset_at: 2026-11-30
+  fixability: report_only
+  summary: "OpenAI shut down reusable prompt objects on 2026-11-30: `prompt` can no longer name a stored prompt."
   migration:
     transforms:
     - manual:
-        guidance: 'If you set noise_reduction, change from an arbitrary value to an object with the new
-          structure (e.g., { type: ''near_field'' }) or null. See Realtime API docs for supported noise_reduction
-          options.'
-    guidance: The noise_reduction field type changed from 'any' to a specific object schema (or null).
-      Previously any value was accepted; now you must use the defined structure. Check the Realtime API
-      reference for the current noise_reduction object schema.
-    confidence_hint: medium
+        guidance: "If the call sends `prompt`, move the prompt into your code: send its text as `instructions`, with its variables filled in by your code. The prompt text is not in your repository: recover it from your own copies or from the API logs of a run that used it."
+    confidence_hint: high
   verification:
     contract: true
     fixture_from_spec: false
   evidence:
-  - https://raw.githubusercontent.com/openai/openai-openapi/d44afa39875e05ad7009d10641296304554fb35d/openapi.yaml
-  - https://raw.githubusercontent.com/openai/openai-openapi/3372c989a8b373b8974a3ed950d1a134dd5a6ce8/openapi.yaml
-- id: openai/2026-12-01/request-property-type-changed-realtime-client-secrets
-  kind: request-property-type-changed
-  category: breaking
+  - https://developers.openai.com/api/docs/changelog
+  - https://developers.openai.com/api/docs/deprecations#2026-06-03-reusable-prompts
+  - https://developers.openai.com/api/docs/guides/prompting/migrate-from-prompt-object
+- id: openai/2026-12-01/request-property-deprecated-realtime-client-secrets-session-prompt
+  kind: request-property-deprecated
+  category: deprecation
   severity: error
   target:
     type: operation
     operation: POST /realtime/client_secrets
     operation_id: create-realtime-client-secret
     location: request.body
-    pointer: ''
-    sdk_symbols: {}
-  fixability: assisted
-  summary: The realtime client_secrets endpoint's session.audio.input.noise_reduction field now expects
-    a structured object or null instead of any value.
+    pointer: /session/prompt
+    sdk_symbols:
+      python:
+      - openai.realtime.client_secrets.create
+  lifecycle:
+    deprecated_at: 2026-06-03
+    sunset_at: 2026-11-30
+  fixability: report_only
+  summary: "OpenAI shut down reusable prompt objects on 2026-11-30: `session.prompt` can no longer name a stored prompt."
   migration:
     transforms:
     - manual:
-        guidance: If you configure noise_reduction in the session, change from an arbitrary value to the
-          defined object structure or null. See Realtime API docs for supported options.
-    guidance: The noise_reduction field type changed from 'any' to a specific object schema (or null)
-      in the session configuration for client secrets. Update your session configuration accordingly.
-    confidence_hint: medium
+        guidance: "If the call sends `session.prompt`, move the prompt into your code: send its text as `session.instructions`, with its variables filled in by your code. The prompt text is not in your repository: recover it from your own copies or from the API logs of a run that used it."
+    confidence_hint: high
   verification:
     contract: true
     fixture_from_spec: false
   evidence:
-  - https://raw.githubusercontent.com/openai/openai-openapi/d44afa39875e05ad7009d10641296304554fb35d/openapi.yaml
-  - https://raw.githubusercontent.com/openai/openai-openapi/3372c989a8b373b8974a3ed950d1a134dd5a6ce8/openapi.yaml
-- id: openai/2026-12-01/request-property-type-changed-realtime-calls
-  kind: request-property-type-changed
-  category: breaking
-  severity: warn
+  - https://developers.openai.com/api/docs/changelog
+  - https://developers.openai.com/api/docs/deprecations#2026-06-03-reusable-prompts
+  - https://developers.openai.com/api/docs/guides/prompting/migrate-from-prompt-object
+- id: openai/2026-12-01/request-property-deprecated-realtime-sessions-prompt
+  kind: request-property-deprecated
+  category: deprecation
+  severity: error
   target:
     type: operation
-    operation: POST /realtime/calls
-    operation_id: create-realtime-call
+    operation: POST /realtime/sessions
+    operation_id: create-realtime-session
     location: request.body
-    pointer: ''
-    sdk_symbols: {}
-  fixability: assisted
-  summary: The Realtime calls creation endpoint's session.audio.input.noise_reduction field now expects
-    a structured object or null instead of any value.
+    pointer: /prompt
+    sdk_symbols:
+      python:
+      - openai.beta.realtime.sessions.create
+  lifecycle:
+    deprecated_at: 2026-06-03
+    sunset_at: 2026-11-30
+  fixability: report_only
+  summary: "OpenAI shut down reusable prompt objects on 2026-11-30: `prompt` can no longer name a stored prompt."
   migration:
     transforms:
     - manual:
-        guidance: If you set noise_reduction in the session config, change from an arbitrary value to
-          the defined object structure or null. See Realtime API docs for supported options.
-    guidance: The noise_reduction field type changed from 'any' to a specific object schema (or null)
-      in the session configuration for call creation. Update your session configuration accordingly.
-    confidence_hint: medium
+        guidance: "If the call sends `prompt`, move the prompt into your code: send its text as `instructions`, with its variables filled in by your code. The prompt text is not in your repository: recover it from your own copies or from the API logs of a run that used it."
+    confidence_hint: high
   verification:
     contract: true
     fixture_from_spec: false
   evidence:
-  - https://raw.githubusercontent.com/openai/openai-openapi/d44afa39875e05ad7009d10641296304554fb35d/openapi.yaml
-  - https://raw.githubusercontent.com/openai/openai-openapi/3372c989a8b373b8974a3ed950d1a134dd5a6ce8/openapi.yaml
+  - https://developers.openai.com/api/docs/changelog
+  - https://developers.openai.com/api/docs/deprecations#2026-06-03-reusable-prompts
+  - https://developers.openai.com/api/docs/guides/prompting/migrate-from-prompt-object
+- id: openai/2026-12-01/endpoint-deprecated-evals-list
+  kind: endpoint-deprecated
+  category: deprecation
+  severity: error
+  target:
+    type: operation
+    operation: GET /evals
+    operation_id: listEvals
+    location: request.path
+    pointer: ''
+    sdk_symbols:
+      python:
+      - openai.evals.list
+  lifecycle:
+    deprecated_at: 2026-06-03
+    sunset_at: 2026-11-30
+  fixability: report_only
+  summary: "OpenAI shut down the Evals API on 2026-11-30: listing evals no longer works."
+  migration:
+    transforms:
+    - manual:
+        guidance: "No other OpenAI endpoint replaces the Evals API. OpenAI recommends moving evaluations to Promptfoo: rebuild the cases and graders from your exported datasets and results, then remove this call."
+    confidence_hint: high
+  verification:
+    contract: true
+    fixture_from_spec: false
+  evidence:
+  - https://developers.openai.com/api/docs/changelog
+  - https://developers.openai.com/api/docs/deprecations#2026-06-03-evals-platform
+  - https://developers.openai.com/api/docs/guides/evals
+- id: openai/2026-12-01/endpoint-deprecated-evals-create
+  kind: endpoint-deprecated
+  category: deprecation
+  severity: error
+  target:
+    type: operation
+    operation: POST /evals
+    operation_id: createEval
+    location: request.path
+    pointer: ''
+    sdk_symbols:
+      python:
+      - openai.evals.create
+  lifecycle:
+    deprecated_at: 2026-06-03
+    sunset_at: 2026-11-30
+  fixability: report_only
+  summary: "OpenAI shut down the Evals API on 2026-11-30: creating an eval no longer works."
+  migration:
+    transforms:
+    - manual:
+        guidance: "No other OpenAI endpoint replaces the Evals API. OpenAI recommends moving evaluations to Promptfoo: rebuild the cases and graders from your exported datasets and results, then remove this call."
+    confidence_hint: high
+  verification:
+    contract: true
+    fixture_from_spec: false
+  evidence:
+  - https://developers.openai.com/api/docs/changelog
+  - https://developers.openai.com/api/docs/deprecations#2026-06-03-evals-platform
+  - https://developers.openai.com/api/docs/guides/evals
+- id: openai/2026-12-01/endpoint-deprecated-evals-retrieve
+  kind: endpoint-deprecated
+  category: deprecation
+  severity: error
+  target:
+    type: operation
+    operation: GET /evals/{eval_id}
+    operation_id: getEval
+    location: request.path
+    pointer: ''
+    sdk_symbols:
+      python:
+      - openai.evals.retrieve
+  lifecycle:
+    deprecated_at: 2026-06-03
+    sunset_at: 2026-11-30
+  fixability: report_only
+  summary: "OpenAI shut down the Evals API on 2026-11-30: reading an eval no longer works."
+  migration:
+    transforms:
+    - manual:
+        guidance: "No other OpenAI endpoint replaces the Evals API. OpenAI recommends moving evaluations to Promptfoo: rebuild the cases and graders from your exported datasets and results, then remove this call."
+    confidence_hint: high
+  verification:
+    contract: true
+    fixture_from_spec: false
+  evidence:
+  - https://developers.openai.com/api/docs/changelog
+  - https://developers.openai.com/api/docs/deprecations#2026-06-03-evals-platform
+  - https://developers.openai.com/api/docs/guides/evals
+- id: openai/2026-12-01/endpoint-deprecated-evals-update
+  kind: endpoint-deprecated
+  category: deprecation
+  severity: error
+  target:
+    type: operation
+    operation: POST /evals/{eval_id}
+    operation_id: updateEval
+    location: request.path
+    pointer: ''
+    sdk_symbols:
+      python:
+      - openai.evals.update
+  lifecycle:
+    deprecated_at: 2026-06-03
+    sunset_at: 2026-11-30
+  fixability: report_only
+  summary: "OpenAI shut down the Evals API on 2026-11-30: updating an eval no longer works."
+  migration:
+    transforms:
+    - manual:
+        guidance: "No other OpenAI endpoint replaces the Evals API. OpenAI recommends moving evaluations to Promptfoo: rebuild the cases and graders from your exported datasets and results, then remove this call."
+    confidence_hint: high
+  verification:
+    contract: true
+    fixture_from_spec: false
+  evidence:
+  - https://developers.openai.com/api/docs/changelog
+  - https://developers.openai.com/api/docs/deprecations#2026-06-03-evals-platform
+  - https://developers.openai.com/api/docs/guides/evals
+- id: openai/2026-12-01/endpoint-deprecated-evals-delete
+  kind: endpoint-deprecated
+  category: deprecation
+  severity: error
+  target:
+    type: operation
+    operation: DELETE /evals/{eval_id}
+    operation_id: deleteEval
+    location: request.path
+    pointer: ''
+    sdk_symbols:
+      python:
+      - openai.evals.delete
+  lifecycle:
+    deprecated_at: 2026-06-03
+    sunset_at: 2026-11-30
+  fixability: report_only
+  summary: "OpenAI shut down the Evals API on 2026-11-30: deleting an eval no longer works."
+  migration:
+    transforms:
+    - manual:
+        guidance: "No other OpenAI endpoint replaces the Evals API. OpenAI recommends moving evaluations to Promptfoo: rebuild the cases and graders from your exported datasets and results, then remove this call."
+    confidence_hint: high
+  verification:
+    contract: true
+    fixture_from_spec: false
+  evidence:
+  - https://developers.openai.com/api/docs/changelog
+  - https://developers.openai.com/api/docs/deprecations#2026-06-03-evals-platform
+  - https://developers.openai.com/api/docs/guides/evals
+- id: openai/2026-12-01/endpoint-deprecated-evals-runs-list
+  kind: endpoint-deprecated
+  category: deprecation
+  severity: error
+  target:
+    type: operation
+    operation: GET /evals/{eval_id}/runs
+    operation_id: getEvalRuns
+    location: request.path
+    pointer: ''
+    sdk_symbols:
+      python:
+      - openai.evals.runs.list
+  lifecycle:
+    deprecated_at: 2026-06-03
+    sunset_at: 2026-11-30
+  fixability: report_only
+  summary: "OpenAI shut down the Evals API on 2026-11-30: listing eval runs no longer works."
+  migration:
+    transforms:
+    - manual:
+        guidance: "No other OpenAI endpoint replaces the Evals API. OpenAI recommends moving evaluations to Promptfoo: rebuild the cases and graders from your exported datasets and results, then remove this call."
+    confidence_hint: high
+  verification:
+    contract: true
+    fixture_from_spec: false
+  evidence:
+  - https://developers.openai.com/api/docs/changelog
+  - https://developers.openai.com/api/docs/deprecations#2026-06-03-evals-platform
+  - https://developers.openai.com/api/docs/guides/evals
+- id: openai/2026-12-01/endpoint-deprecated-evals-runs-create
+  kind: endpoint-deprecated
+  category: deprecation
+  severity: error
+  target:
+    type: operation
+    operation: POST /evals/{eval_id}/runs
+    operation_id: createEvalRun
+    location: request.path
+    pointer: ''
+    sdk_symbols:
+      python:
+      - openai.evals.runs.create
+  lifecycle:
+    deprecated_at: 2026-06-03
+    sunset_at: 2026-11-30
+  fixability: report_only
+  summary: "OpenAI shut down the Evals API on 2026-11-30: starting an eval run no longer works."
+  migration:
+    transforms:
+    - manual:
+        guidance: "No other OpenAI endpoint replaces the Evals API. OpenAI recommends moving evaluations to Promptfoo: rebuild the cases and graders from your exported datasets and results, then remove this call."
+    confidence_hint: high
+  verification:
+    contract: true
+    fixture_from_spec: false
+  evidence:
+  - https://developers.openai.com/api/docs/changelog
+  - https://developers.openai.com/api/docs/deprecations#2026-06-03-evals-platform
+  - https://developers.openai.com/api/docs/guides/evals
+- id: openai/2026-12-01/endpoint-deprecated-evals-runs-retrieve
+  kind: endpoint-deprecated
+  category: deprecation
+  severity: error
+  target:
+    type: operation
+    operation: GET /evals/{eval_id}/runs/{run_id}
+    operation_id: getEvalRun
+    location: request.path
+    pointer: ''
+    sdk_symbols:
+      python:
+      - openai.evals.runs.retrieve
+  lifecycle:
+    deprecated_at: 2026-06-03
+    sunset_at: 2026-11-30
+  fixability: report_only
+  summary: "OpenAI shut down the Evals API on 2026-11-30: reading an eval run no longer works."
+  migration:
+    transforms:
+    - manual:
+        guidance: "No other OpenAI endpoint replaces the Evals API. OpenAI recommends moving evaluations to Promptfoo: rebuild the cases and graders from your exported datasets and results, then remove this call."
+    confidence_hint: high
+  verification:
+    contract: true
+    fixture_from_spec: false
+  evidence:
+  - https://developers.openai.com/api/docs/changelog
+  - https://developers.openai.com/api/docs/deprecations#2026-06-03-evals-platform
+  - https://developers.openai.com/api/docs/guides/evals
+- id: openai/2026-12-01/endpoint-deprecated-evals-runs-delete
+  kind: endpoint-deprecated
+  category: deprecation
+  severity: error
+  target:
+    type: operation
+    operation: DELETE /evals/{eval_id}/runs/{run_id}
+    operation_id: deleteEvalRun
+    location: request.path
+    pointer: ''
+    sdk_symbols:
+      python:
+      - openai.evals.runs.delete
+  lifecycle:
+    deprecated_at: 2026-06-03
+    sunset_at: 2026-11-30
+  fixability: report_only
+  summary: "OpenAI shut down the Evals API on 2026-11-30: deleting an eval run no longer works."
+  migration:
+    transforms:
+    - manual:
+        guidance: "No other OpenAI endpoint replaces the Evals API. OpenAI recommends moving evaluations to Promptfoo: rebuild the cases and graders from your exported datasets and results, then remove this call."
+    confidence_hint: high
+  verification:
+    contract: true
+    fixture_from_spec: false
+  evidence:
+  - https://developers.openai.com/api/docs/changelog
+  - https://developers.openai.com/api/docs/deprecations#2026-06-03-evals-platform
+  - https://developers.openai.com/api/docs/guides/evals
+- id: openai/2026-12-01/endpoint-deprecated-evals-runs-cancel
+  kind: endpoint-deprecated
+  category: deprecation
+  severity: error
+  target:
+    type: operation
+    operation: POST /evals/{eval_id}/runs/{run_id}/cancel
+    operation_id: cancelEvalRun
+    location: request.path
+    pointer: ''
+    sdk_symbols:
+      python:
+      - openai.evals.runs.cancel
+  lifecycle:
+    deprecated_at: 2026-06-03
+    sunset_at: 2026-11-30
+  fixability: report_only
+  summary: "OpenAI shut down the Evals API on 2026-11-30: cancelling an eval run no longer works."
+  migration:
+    transforms:
+    - manual:
+        guidance: "No other OpenAI endpoint replaces the Evals API. OpenAI recommends moving evaluations to Promptfoo: rebuild the cases and graders from your exported datasets and results, then remove this call."
+    confidence_hint: high
+  verification:
+    contract: true
+    fixture_from_spec: false
+  evidence:
+  - https://developers.openai.com/api/docs/changelog
+  - https://developers.openai.com/api/docs/deprecations#2026-06-03-evals-platform
+  - https://developers.openai.com/api/docs/guides/evals
+- id: openai/2026-12-01/endpoint-deprecated-evals-runs-output-items-list
+  kind: endpoint-deprecated
+  category: deprecation
+  severity: error
+  target:
+    type: operation
+    operation: GET /evals/{eval_id}/runs/{run_id}/output_items
+    operation_id: getEvalRunOutputItems
+    location: request.path
+    pointer: ''
+    sdk_symbols:
+      python:
+      - openai.evals.runs.output_items.list
+  lifecycle:
+    deprecated_at: 2026-06-03
+    sunset_at: 2026-11-30
+  fixability: report_only
+  summary: "OpenAI shut down the Evals API on 2026-11-30: listing an eval run's output items no longer works."
+  migration:
+    transforms:
+    - manual:
+        guidance: "No other OpenAI endpoint replaces the Evals API. OpenAI recommends moving evaluations to Promptfoo: rebuild the cases and graders from your exported datasets and results, then remove this call."
+    confidence_hint: high
+  verification:
+    contract: true
+    fixture_from_spec: false
+  evidence:
+  - https://developers.openai.com/api/docs/changelog
+  - https://developers.openai.com/api/docs/deprecations#2026-06-03-evals-platform
+  - https://developers.openai.com/api/docs/guides/evals
+- id: openai/2026-12-01/endpoint-deprecated-evals-runs-output-items-retrieve
+  kind: endpoint-deprecated
+  category: deprecation
+  severity: error
+  target:
+    type: operation
+    operation: GET /evals/{eval_id}/runs/{run_id}/output_items/{output_item_id}
+    operation_id: getEvalRunOutputItem
+    location: request.path
+    pointer: ''
+    sdk_symbols:
+      python:
+      - openai.evals.runs.output_items.retrieve
+  lifecycle:
+    deprecated_at: 2026-06-03
+    sunset_at: 2026-11-30
+  fixability: report_only
+  summary: "OpenAI shut down the Evals API on 2026-11-30: reading an eval run's output item no longer works."
+  migration:
+    transforms:
+    - manual:
+        guidance: "No other OpenAI endpoint replaces the Evals API. OpenAI recommends moving evaluations to Promptfoo: rebuild the cases and graders from your exported datasets and results, then remove this call."
+    confidence_hint: high
+  verification:
+    contract: true
+    fixture_from_spec: false
+  evidence:
+  - https://developers.openai.com/api/docs/changelog
+  - https://developers.openai.com/api/docs/deprecations#2026-06-03-evals-platform
+  - https://developers.openai.com/api/docs/guides/evals

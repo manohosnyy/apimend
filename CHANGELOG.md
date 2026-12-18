@@ -10,6 +10,10 @@ All notable changes to apimend are documented here. The format follows
 
 - The README links a merged real-world fix, and the guide and example workflows say to start manual runs from the default branch, since `prepare` refuses other commits.
 
+### Fixed
+
+- `publish` no longer fails with "already exists" when a manifest gains a change after its release's PR was opened and that PR's branch still exists, such as the version bump 0.5.0 added to the bundled Stripe and GitHub releases. The new PR goes to the next free branch, `apimend/<release>-r2`.
+
 ## [0.5.0] - 2026-12-18
 
 ### Added

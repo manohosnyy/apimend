@@ -8,6 +8,7 @@ from apimend.memory.rebuild import rebuild
 from apimend.memory.sync import (
     apply_tracked,
     handled_changes,
+    has_pull_request,
     open_pull_requests,
     pending_outcomes,
     reproposed,
@@ -239,3 +240,20 @@ def test_open_pull_requests_lists_open_prs_of_the_changes_by_number() -> None:
     )
     assert [r.number for r in open_pull_requests(mem, {CID})] == [2, 5]
     assert open_pull_requests(mem, set[str]()) == []
+
+
+@pytest.mark.parametrize(
+    ("item", "expected"),
+    [
+        (tracked(1), True),
+        (tracked(1, state="closed", merged=True), True),
+        (tracked(1, state="closed"), True),
+        (tracked(1, kind="issue"), False),
+        (tracked(1, change_ids=["other/change"]), False),
+    ],
+    ids=["open", "merged", "closed", "issue", "other change"],
+)
+def test_has_pull_request_counts_prs_of_the_changes_in_any_state(
+    item: TrackedItem, expected: bool
+) -> None:
+    assert has_pull_request(rebuild([item]), {CID}) is expected

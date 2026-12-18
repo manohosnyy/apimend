@@ -21,6 +21,10 @@ repository, rewrites its calls for a release that renamed `source` to `payment_m
 the shop's tests while checking every request against the new OpenAPI spec, and commits the fix
 to a branch.
 
+Real-world run: apimend found and verified
+[a Stripe fix in TimeTracker](https://github.com/DRYTRIX/TimeTracker/pull/1066), and the
+maintainers merged it.
+
 ## The problem
 
 APIs change under your code. A field is renamed, a parameter becomes required, an endpoint

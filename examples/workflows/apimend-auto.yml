@@ -20,7 +20,7 @@ name: apimend-auto
 on:
   schedule:
     - cron: "0 6 * * *"  # daily
-  workflow_dispatch:
+  workflow_dispatch:  # Start manual runs from the default branch; prepare refuses other commits.
 
 # Each job states its own permissions.
 permissions: {}

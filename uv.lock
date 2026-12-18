@@ -64,7 +64,7 @@ wheels = [
 
 [[package]]
 name = "apimend"
-version = "0.4.0"
+version = "0.5.0"
 source = { editable = "." }
 dependencies = [
     { name = "ast-grep-py" },

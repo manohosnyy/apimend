@@ -214,12 +214,12 @@ def test_registry_list_json() -> None:
         "from_version": "2022-11-28",
         "to_version": "2026-03-10",
         "provenance": "community",
-        "changes": 2,
-        "fixability": {"auto": 0, "assisted": 2, "report_only": 0},
+        "changes": 3,
+        "fixability": {"auto": 1, "assisted": 2, "report_only": 0},
     } in summaries
     (dahlia,) = [item for item in summaries if item["id"] == "stripe/stripe-2026-03-25.dahlia"]
-    assert dahlia["changes"] == 6
-    assert dahlia["fixability"] == {"auto": 0, "assisted": 1, "report_only": 5}
+    assert dahlia["changes"] == 7
+    assert dahlia["fixability"] == {"auto": 1, "assisted": 1, "report_only": 5}
     for item in summaries:
         assert set(item["fixability"]) == {"auto", "assisted", "report_only"}
         assert sum(item["fixability"].values()) == item["changes"]
@@ -235,7 +235,7 @@ def test_registry_list() -> None:
     assert "2022-11-28 -> 2026-03-10" in github
     assert "community" in github
     (dahlia,) = [line for line in lines if line.startswith("stripe/stripe-2026-03-25.dahlia ")]
-    assert dahlia.endswith("6 changes (1 assisted, 5 report_only)")
+    assert dahlia.endswith("7 changes (1 auto, 1 assisted, 5 report_only)")
 
 
 def test_registry_list_provider_json() -> None:
@@ -277,7 +277,8 @@ def test_registry_show() -> None:
     assert result.stdout.splitlines() == [
         prefix + "assignee  POST /repos/{owner}/{repo}/issues  assisted",
         prefix + "issue  PATCH /repos/{owner}/{repo}/issues/{issue_number}  assisted",
-        "2 changes",
+        "github/2026-03-10/api-version-bump  *  auto",
+        "3 changes",
     ]
 
 

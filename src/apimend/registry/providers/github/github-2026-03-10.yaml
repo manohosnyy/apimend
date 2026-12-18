@@ -81,3 +81,26 @@ changes:
     fixture_from_spec: false
   evidence:
   - https://docs.github.com/en/rest/about-the-rest-api/breaking-changes
+- id: github/2026-03-10/api-version-bump
+  kind: api-version-released
+  category: breaking
+  severity: warn
+  target:
+    type: operation
+    operation: '*'
+    location: request.header
+    pointer: X-GitHub-Api-Version
+  fixability: auto
+  summary: "Send `X-GitHub-Api-Version: 2026-03-10`, the version this release's fixes are written
+    for (was `2022-11-28`)."
+  migration:
+    transforms:
+    - bump_version:
+        header: X-GitHub-Api-Version
+        from: '2022-11-28'
+        to: '2026-03-10'
+  verification:
+    contract: true
+    fixture_from_spec: false
+  evidence:
+  - https://docs.github.com/en/rest/about-the-rest-api/breaking-changes

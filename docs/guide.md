@@ -186,7 +186,8 @@ finds no plan for the new attempt and fails. `command: run` is gone from the Act
 - Commit the manifest (unless you use a bundled registry id) and `.apimend.yml` at that commit:
   `publish` reads both from its checkout, not from the `prepare` job's files.
 - `prepare` runs only on the default branch's latest commit. If the default branch moved after
-  the run was triggered, it refuses; re-run the workflow.
+  the run was triggered, it refuses; re-run the workflow. When you start a run by hand (*Actions →
+  Run workflow*), choose the default branch: `prepare` refuses a run on any other commit.
 - `publish` can't commit a change to a `.py` file that `.gitattributes` marks binary (`binary`
   or `-diff`): the plan's diff has no text for it, so `publish` refuses the plan.
 

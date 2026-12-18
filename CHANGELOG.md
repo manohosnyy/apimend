@@ -6,6 +6,10 @@ All notable changes to apimend are documented here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- The README links a merged real-world fix, and the guide and example workflows say to start manual runs from the default branch, since `prepare` refuses other commits.
+
 ## [0.5.0] - 2026-12-18
 
 ### Added

@@ -21,8 +21,9 @@ from typing import Any, NoReturn, cast
 from urllib.parse import parse_qsl, urlsplit
 
 from jsonschema_path import SchemaPath
-from openapi_core import OpenAPI
+from openapi_core import Config, OpenAPI
 from openapi_core.datatypes import RequestParameters
+from openapi_core.deserializing.media_types.util import json_loads
 from openapi_spec_validator.validation.exceptions import OpenAPIValidationError
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from werkzeug.datastructures import Headers, ImmutableMultiDict
@@ -31,6 +32,14 @@ from apimend.errors import ToolError
 from apimend.models import AnyOperation, CheckResult, ContractViolation, OperationRef
 from apimend.tools.checks import TEST_TIMEOUT, run_tests
 from apimend.tools.http_resolver import match_path, strip_server
+from apimend.tools.nested_form import (
+    FORM_TYPE,
+    NESTED_FORM_TYPE,
+    Node,
+    nest,
+    request_as_json,
+    spec_for_json,
+)
 from apimend.tools.openapi_spec import SpecIndex
 
 RECORDER_MODULE = "apimend_contract_recorder"
@@ -101,22 +110,39 @@ class _OpenAPIRequest:
     parameters: RequestParameters  # openapi-core writes resolved path params here
 
 
-def _to_openapi(request: RecordedRequest) -> _OpenAPIRequest:
+def _to_openapi(
+    request: RecordedRequest, spec: Mapping[str, Any], operation: OperationRef | None
+) -> _OpenAPIRequest:
+    """The request as `openapi-core` takes it, its nested form fields and query parameters
+    decoded (`nested_form`) to match the spec `check_spec` validates against."""
     parts = urlsplit(request.url)
     headers = Headers(list(request.headers.items()))
+    query, content_type, body = request_as_json(
+        spec,
+        method=request.method,
+        template=operation.path if operation else None,
+        query=parse_qsl(parts.query, keep_blank_values=True),
+        content_type=(headers.get("Content-Type") or "").lower(),
+        body=request.body,
+    )
     return _OpenAPIRequest(
         host_url=f"{parts.scheme}://{parts.netloc}",
         path=parts.path or "/",
         method=request.method.lower(),
-        body=request.body,
-        content_type=(headers.get("Content-Type") or "").lower(),
+        body=body,
+        content_type=content_type,
         parameters=RequestParameters(
-            query=ImmutableMultiDict(parse_qsl(parts.query, keep_blank_values=True)),
+            query=ImmutableMultiDict(query),
             header=headers,
             cookie=ImmutableMultiDict(),
             path={},
         ),
     )
+
+
+def _public(message: str) -> str:
+    """The message with the form type the spec names, not the one it is validated as."""
+    return message.replace(NESTED_FORM_TYPE, FORM_TYPE)
 
 
 def error_message(error: BaseException) -> str:
@@ -224,6 +250,13 @@ def _body_has(request: RecordedRequest, segments: list[str]) -> bool:
 _ABSENT = object()
 
 
+def _plain(node: Node) -> object:
+    """A nested form as plain data, its values still text."""
+    if isinstance(node, list):
+        return node[-1]
+    return {key: _plain(child) for key, child in node.items()}
+
+
 def _body_value(request: RecordedRequest, segments: list[str]) -> object:
     """The body value at `segments` (JSON or form), or `_ABSENT`."""
     if request.body is None:
@@ -234,7 +267,7 @@ def _body_value(request: RecordedRequest, segments: list[str]) -> object:
     node: object
     if "form-urlencoded" in content_type.lower():
         text = request.body.decode("utf-8", errors="replace")
-        node = dict(parse_qsl(text, keep_blank_values=True))
+        node = _plain(nest(parse_qsl(text, keep_blank_values=True)))
     else:
         try:
             node = json.loads(request.body)
@@ -504,7 +537,10 @@ def check_spec(spec: Mapping[str, Any]) -> OpenAPI:
     """The spec as an `OpenAPI` validator; `ToolError` if it is invalid or not self-contained."""
     _reject_external_refs(spec)
     try:
-        return OpenAPI(SchemaPath.from_dict(dict(spec), handlers=_NoRetrieval()))
+        return OpenAPI(
+            SchemaPath.from_dict(spec_for_json(spec), handlers=_NoRetrieval()),
+            config=Config(extra_media_type_deserializers={NESTED_FORM_TYPE: json_loads}),
+        )
     except OpenAPIValidationError as exc:
         raise ToolError(
             f"the to_version spec is not a valid OpenAPI document: {exc.message}"
@@ -532,10 +568,13 @@ def validate_requests(
         operation = _operation_of(method, path, index)
         if operation is not None:
             seen.add(operation)
-        for error in openapi.unmarshal_request(_to_openapi(request)).errors:
+        for error in openapi.unmarshal_request(_to_openapi(request, spec, operation)).errors:
             violations.append(
                 ContractViolation(
-                    method=method, path=path, operation=operation, message=error_message(error)
+                    method=method,
+                    path=path,
+                    operation=operation,
+                    message=_public(error_message(error)),
                 )
             )
     return ContractResult(

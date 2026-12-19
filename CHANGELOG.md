@@ -18,6 +18,7 @@ All notable changes to apimend are documented here. The format follows
 
 ### Fixed
 
+- The contract check accepts valid Stripe requests. It failed every one to an operation with nested fields such as `expand`, so a Stripe fix whose tests send requests could never be verified. It also reports form fields those operations don't have, which it used to ignore.
 - `publish` no longer fails with "already exists" when a manifest gains a change after its release's PR was opened and that PR's branch still exists, such as the version bump 0.5.0 added to the bundled Stripe and GitHub releases. The new PR goes to the next free branch, `apimend/<release>-r2`.
 
 ## [0.5.0] - 2026-12-18

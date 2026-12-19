@@ -106,7 +106,7 @@ class StaticAnalyst:
                 confidence=1.0,
                 found_by="static",
             )
-            for c in await self._sdk_calls(state.source_dir, event.sdk_symbols)
+            for c in await self.sdk_calls(state.source_dir, event.sdk_symbols)
             if star or may_be_affected(event, c)
         )
         pins, unscanned = await self._version_pins(event, state) if star else ([], [])
@@ -177,7 +177,7 @@ class StaticAnalyst:
                 confidence=1.0,
                 found_by="static",
             )
-            for c in await self._sdk_calls(root, event.sdk_symbols)
+            for c in await self.sdk_calls(root, event.sdk_symbols)
         ]
         sites.sort(key=lambda s: (s.file, s.line, s.column))
         return ImpactReport(change_id=event.change_id, call_sites=sites)
@@ -226,7 +226,8 @@ class StaticAnalyst:
             self._calls[repo] = (calls, resolved)
         return self._calls[repo]
 
-    async def _sdk_calls(self, repo: Path, symbols: list[str]) -> list[SdkCall]:
+    async def sdk_calls(self, repo: Path, symbols: list[str]) -> list[SdkCall]:
+        """Every call to one of `symbols`, whatever fields it sends."""
         key = (repo, tuple(sorted(symbols)))
         if key not in self._sdk:
             self._sdk[key] = await asyncio.to_thread(find_sdk_calls, repo, key[1])
@@ -410,11 +411,11 @@ class LLMAnalyst:
             c for c in await self._static.unresolved_calls(root) if may_be_affected(event, c)
         ]
         # Calls that certainly escape the change: not leads, never sites.
-        cleared = {
-            (c.file, c.line)
-            for c in await self._static.http_calls(root)
-            if not may_be_affected(event, c)
-        }
+        read = [
+            *await self._static.http_calls(root),
+            *await self._static.sdk_calls(root, event.sdk_symbols),
+        ]
+        cleared = {(c.file, c.line) for c in read if not may_be_affected(event, c)}
         mentions, http_modules = await asyncio.to_thread(self._leads, files, event)
         mentions = [m for m in mentions if (m.file, m.line) not in cleared]
         prompt = build_prompt(

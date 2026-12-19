@@ -19,6 +19,7 @@ from pydantic import BaseModel, ConfigDict
 
 from apimend.log import get_logger
 from apimend.tools.body_keys import CallStyle, Fields, body_keys
+from apimend.tools.sdk_clients import find_client_calls
 from apimend.tools.url_values import url_values
 
 _log = get_logger("apimend.tools.code_search")
@@ -164,7 +165,8 @@ def find_sdk_calls_in_source(source: str, file: str, symbols: Sequence[str]) -> 
     """Calls whose callee resolves to one of `symbols` through this module's imports.
 
     `import pkg`, `import pkg as p`, `from pkg import A`, `from pkg import A as X` and
-    `from pkg.A import b` are followed; local rebindings and returned objects are not.
+    `from pkg.A import b` are followed, and so are the SDK's own client objects
+    (`client = OpenAI()`, `sdk_clients`); other rebindings and returned objects are not.
     """
     wanted = frozenset(symbols)
     packages = {symbol.split(".", 1)[0] for symbol in wanted}
@@ -187,8 +189,13 @@ def find_sdk_calls_in_source(source: str, file: str, symbols: Sequence[str]) -> 
         calls.append(
             SdkCall(file=file, line=start.line + 1, column=start.column + 1, symbol=symbol)
         )
+    calls.extend(
+        SdkCall(file=file, line=c.line, column=c.column, symbol=c.symbol)
+        for c in find_client_calls(source, aliases, wanted)
+    )
     if not calls:
         return calls
+    calls.sort(key=lambda c: (c.line, c.column))
     found = body_keys(source, [(c.line, c.column, "sdk") for c in calls])
     return [c.model_copy(update=_keys(k)) for c, k in zip(calls, found, strict=True)]
 

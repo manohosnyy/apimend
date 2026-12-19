@@ -4,7 +4,8 @@ with libcst.
 A site is a call whose callee chain `L.a1...` resolves through the module's imports to
 `from`. Names resolve exactly as `code_search.find_sdk_calls` resolves them (its
 `import_aliases`: absolute imports only, `import pkg.sub` binding `pkg`), so the sites it
-reports are the sites this codemod sees.
+reports are the sites this codemod sees, except calls on a client object (`sdk_clients`),
+which are `unresolved` here.
 
 With `F` / `T` the segments of `from` / `to`, `k` the first index where they differ, and
 `P` the dotted path the local name `L` is imported as:

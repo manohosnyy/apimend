@@ -118,9 +118,9 @@ Of the bundled manifests, only the AcmePay sample `acmepay/acmepay-2026-11-01` (
 `apimend demo` uses) is fixed without a model. In the others, only the Stripe and GitHub version
 bumps are `auto`; the rest are `assisted` and need a model, or `report_only` and become an issue
 for a human. Every OpenAI change is `report_only`: OpenAI shut down the Evals API and reusable
-prompts, and no code edit can replace them. Without a model, `scan` finds openai-python calls
-made on the module (`openai.responses.create`), not on a client (`client.responses.create`). Stripe has three bundled releases that chain (basil → clover →
-dahlia → endive), so a repository pinned to a 2025 version has a path to the newest.
+prompts, and no code edit can replace them. Stripe has three bundled releases that chain
+(basil → clover → dahlia → endive), so a repository pinned to a 2025 version has a path to the
+newest.
 
 Everything else needs a model:
 

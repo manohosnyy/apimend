@@ -1,0 +1,17 @@
+[project]
+name = "stripe-client"
+version = "0.1.0"
+description = "apimend eval repo: payments through stripe-python's StripeClient."
+requires-python = ">=3.11"
+dependencies = ["stripe>=17"]
+
+[dependency-groups]
+dev = ["pytest>=8.0", "responses>=0.25"]
+
+[tool.uv]
+package = false
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+addopts = ["-ra", "--strict-markers"]

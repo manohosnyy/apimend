@@ -11,7 +11,7 @@ from functools import cache
 from pathlib import Path
 
 import pytest
-from evals.fix_cases import load_fix_cases
+from evals.fix_cases import FixCase, load_fix_cases
 
 from apimend.agents.analyst import StaticAnalyst
 from apimend.agents.planner import StaticPlanner
@@ -41,7 +41,7 @@ def _unchanged(name: str, python: Path, scratch: Path) -> VerificationReport:
     case = next(c for c in CASES if c.name == name)
     repo = scratch / name
     shutil.copytree(case.repo, repo, ignore=shutil.ignore_patterns(".pytest_cache", "__pycache__"))
-    verifier = StaticVerifier(load_spec_document(case.to_spec), python=python)
+    verifier = StaticVerifier(load_spec_document(case.to_spec), python=python, env=case.test_env)
     patch = Patch(diff="", files=[], outcomes=[])
     return asyncio.run(verifier.verify(patch, RunState(repo=repo, workspace=repo)))
 
@@ -69,7 +69,9 @@ def test_every_spec_checkable_fix_case_fails_the_contract_without_a_fix(
 
     assert contract is not None
     assert contract.status == "failed"
-    assert "violate the 2027-03-01 spec" in contract.summary
+    case = next(c for c in CASES if c.name == name)
+    version = load_spec_document(case.to_spec)["info"]["version"]
+    assert f"violate the {version} spec" in contract.summary
 
 
 @pytest.mark.parametrize(
@@ -163,3 +165,70 @@ def test_sdk_rename_case_fails_stale_symbols_unfixed(sample_python: Path, scratc
 
     assert stale is not None
     assert stale.status == "failed"
+
+
+def _stripe_client_repo(scratch: Path, name: str) -> tuple[FixCase, Path, Path]:
+    case = next(c for c in CASES if c.name == "stripe-client-methods")
+    repo = scratch / name
+    shutil.copytree(case.repo, repo, ignore=shutil.ignore_patterns(".pytest_cache", "__pycache__"))
+    return case, repo, repo / "store/payments.py"
+
+
+def test_stripe_client_case_has_one_site_per_affected_call(scratch: Path) -> None:
+    case, repo, module = _stripe_client_repo(scratch, "stripe-client-scan")
+
+    async def scenario() -> dict[str, list[int]]:
+        state = RunState(repo=repo, workspace=repo)
+        events = await StaticWatcher(load_manifest(case.manifest)).watch(state)
+        state = state.model_copy(update={"events": events})
+        analyst = StaticAnalyst(load_spec(case.spec))
+        reports = [await analyst.analyze(e, state) for e in events]
+        assert [r.unscanned_calls for r in reports] == [[], [], []]
+        return {r.change_id.rsplit("/")[-1]: [s.line for s in r.call_sites] for r in reports}
+
+    lines = module.read_text(encoding="utf-8").splitlines()
+    checkout = next(i for i, line in enumerate(lines, 1) if "sessions.create(" in line)
+    update = next(i for i, line in enumerate(lines, 1) if "payment_intents.update(" in line)
+    pin = next(i for i, line in enumerate(lines, 1) if line.startswith("STRIPE_VERSION"))
+    assert asyncio.run(scenario()) == {
+        "request-property-removed-v1-checkout-sessions-payment": [checkout],
+        "request-property-removed-v1-payment-intents-intent-payment": [update],
+        "api-version-bump": [pin],
+    }
+
+
+@pytest.mark.parametrize(
+    ("edits", "tests", "contract"),
+    [
+        ({'"payment_method_types"': '"allowed_payment_method_types"'}, "passed", "passed"),
+        # Dropping the field satisfies the spec, but the shop would accept other methods.
+        (
+            {
+                '"payment_method_types": ["card"],': "",
+                '"payment_method_types": methods,': "",
+            },
+            "failed",
+            "passed",
+        ),
+    ],
+    ids=["replaced", "dropped"],
+)
+def test_stripe_client_case_accepts_only_a_fix_that_keeps_the_limit(
+    edits: dict[str, str], tests: str, contract: str, sample_python: Path, scratch: Path
+) -> None:
+    case, repo, module = _stripe_client_repo(scratch, f"stripe-client-{tests}")
+    source = module.read_text(encoding="utf-8").replace("2026-08-26.dahlia", "2026-09-30.endive")
+    for old, new in edits.items():
+        assert old in source
+        source = source.replace(old, new)
+    module.write_text(source, encoding="utf-8")
+    verifier = StaticVerifier(
+        load_spec_document(case.to_spec), python=sample_python, env=case.test_env
+    )
+
+    report = asyncio.run(
+        verifier.verify(Patch(diff="", files=[], outcomes=[]), RunState(repo=repo, workspace=repo))
+    )
+
+    checks = {c.name: c.status for c in report.checks}
+    assert (checks["tests"], checks["contract"]) == (tests, contract)

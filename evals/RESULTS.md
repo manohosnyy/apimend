@@ -238,3 +238,17 @@ Same command, after the review fixes rewrapped `agents/prompts/classify.md` at 1
 - 17 of 18 expected fixes verified (94%), the one expected issue (`ledger-refunds-scope`) right, 0 bad PRs: meets the fix-suite target. One run.
 - `ledger-idempotency-key` was not fixed after 3 repair rounds (tests: 3 failed; contract: 3 requests still violate the spec; the Critic did not accept the edit). It was routed to an issue, not a PR.
 - Run because NVIDIA retired `mistralai/mistral-large-4-1t-a52b` (requests return 410 Gone). This run replaces it in `docs/models.md`.
+
+## 2026-12-19, `stripe-client-methods` (new case), openai-chat:nvidia/nemotron-3-ultra-550b-a55b
+
+`uv run python -m evals.run --suite fix --model openai-chat:nvidia/nemotron-3-ultra-550b-a55b --case stripe-client-methods --reports <dir>` on `main` at `c365127` (0.5.1) plus this case, NVIDIA's free endpoint. Three runs, the last two in parallel. No prompt changed, and the other cases were not run again.
+
+| run | verified | issues | bad PRs | repair rounds | cost | pass |
+|---|---:|---:|---:|---:|---:|---|
+| 1 | 3/3 | 0/0 | 0 | 0 | $0.0000 (7 unpriced) | yes |
+| 2 | 3/3 | 0/0 | 0 | 0 | $0.0000 (7 unpriced) | yes |
+| 3 | 3/3 | 0/0 | 0 | 0 | $0.0000 (7 unpriced) | yes |
+
+- All three runs made the same correct edit: `payment_method_types` became `allowed_payment_method_types` with its value unchanged, in both call styles, and nothing else changed. Tests, contract and Critic passed.
+- The repo's tests also pass on the real stripe-python 17.2.0, before the fix and with it.
+- Found, not fixed here: every report lists the third checkout call, which doesn't send the field, as "needs a human". The scan had ruled it out, but the LLM Analyst claimed it again: `LLMAnalyst` excludes cleared HTTP calls from the model's claims, not cleared SDK calls. The score doesn't count extra sites.

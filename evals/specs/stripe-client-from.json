@@ -1,0 +1,555 @@
+{
+ "openapi": "3.0.0",
+ "info": {
+  "title": "Stripe API (trimmed for an apimend eval case)",
+  "version": "2026-08-26.dahlia"
+ },
+ "servers": [
+  {
+   "url": "https://api.stripe.com/"
+  }
+ ],
+ "security": [
+  {
+   "basicAuth": []
+  },
+  {
+   "bearerAuth": []
+  }
+ ],
+ "components": {
+  "securitySchemes": {
+   "basicAuth": {
+    "description": "Basic HTTP authentication. Allowed headers-- Authorization: Basic <api_key> | Authorization: Basic <base64 hash of `api_key:`>",
+    "scheme": "basic",
+    "type": "http"
+   },
+   "bearerAuth": {
+    "bearerFormat": "auth-scheme",
+    "description": "Bearer HTTP authentication. Allowed headers-- Authorization: Bearer <api_key>",
+    "scheme": "bearer",
+    "type": "http"
+   }
+  }
+ },
+ "paths": {
+  "/v1/checkout/sessions": {
+   "post": {
+    "operationId": "PostCheckoutSessions",
+    "summary": "Create a Checkout Session",
+    "parameters": [],
+    "requestBody": {
+     "required": false,
+     "content": {
+      "application/x-www-form-urlencoded": {
+       "encoding": {
+        "excluded_payment_method_types": {
+         "explode": true,
+         "style": "deepObject"
+        },
+        "expand": {
+         "explode": true,
+         "style": "deepObject"
+        },
+        "line_items": {
+         "explode": true,
+         "style": "deepObject"
+        },
+        "metadata": {
+         "explode": true,
+         "style": "deepObject"
+        },
+        "payment_method_types": {
+         "explode": true,
+         "style": "deepObject"
+        }
+       },
+       "schema": {
+        "additionalProperties": false,
+        "properties": {
+         "cancel_url": {
+          "description": "If set, Checkout displays a back button and customers will be directed to this URL if they decide to cancel payment and return to your website.",
+          "type": "string"
+         },
+         "customer": {
+          "description": "ID of an existing Customer, if one exists.",
+          "maxLength": 5000,
+          "type": "string"
+         },
+         "excluded_payment_method_types": {
+          "description": "A list of the types of payment methods (e.g., `card`) that should be excluded from this Checkout Session.",
+          "items": {
+           "enum": [
+            "acss_debit",
+            "affirm",
+            "afterpay_clearpay",
+            "alipay",
+            "alma",
+            "amazon_pay",
+            "au_becs_debit",
+            "bacs_debit",
+            "bancontact",
+            "billie",
+            "bizum",
+            "blik",
+            "boleto",
+            "card",
+            "cashapp",
+            "crypto",
+            "customer_balance",
+            "eps",
+            "fpx",
+            "giropay",
+            "grabpay",
+            "ideal",
+            "kakao_pay",
+            "klarna",
+            "konbini",
+            "kr_card",
+            "mb_way",
+            "mobilepay",
+            "multibanco",
+            "naver_pay",
+            "nz_bank_account",
+            "oxxo",
+            "p24",
+            "pay_by_bank",
+            "payco",
+            "paynow",
+            "paypal",
+            "payto",
+            "pix",
+            "promptpay",
+            "revolut_pay",
+            "samsung_pay",
+            "satispay",
+            "scalapay",
+            "sepa_debit",
+            "sofort",
+            "sunbit",
+            "swish",
+            "twint",
+            "upi",
+            "us_bank_account",
+            "wechat_pay",
+            "zip"
+           ],
+           "type": "string",
+           "x-stripeBypassValidation": true
+          },
+          "type": "array"
+         },
+         "expand": {
+          "description": "Specifies which fields in the response should be expanded.",
+          "items": {
+           "maxLength": 5000,
+           "type": "string"
+          },
+          "type": "array"
+         },
+         "line_items": {
+          "description": "A list of items the customer is purchasing.",
+          "items": {
+           "properties": {
+            "price": {
+             "maxLength": 5000,
+             "type": "string"
+            },
+            "quantity": {
+             "type": "integer"
+            }
+           },
+           "title": "line_item_params",
+           "type": "object"
+          },
+          "type": "array"
+         },
+         "metadata": {
+          "additionalProperties": {
+           "type": "string"
+          },
+          "description": "Set of [key-value pairs](https://docs.stripe.com/api/metadata) that you can attach to an object.",
+          "type": "object"
+         },
+         "mode": {
+          "description": "The mode of the Checkout Session.",
+          "enum": [
+           "payment",
+           "setup",
+           "subscription"
+          ],
+          "type": "string"
+         },
+         "payment_method_types": {
+          "description": "A list of the types of payment methods (e.g., `card`) this Checkout Session can accept.",
+          "items": {
+           "enum": [
+            "acss_debit",
+            "affirm",
+            "afterpay_clearpay",
+            "alipay",
+            "alma",
+            "amazon_pay",
+            "au_becs_debit",
+            "bacs_debit",
+            "bancontact",
+            "billie",
+            "bizum",
+            "blik",
+            "boleto",
+            "card",
+            "cashapp",
+            "crypto",
+            "customer_balance",
+            "eps",
+            "fpx",
+            "giropay",
+            "grabpay",
+            "ideal",
+            "kakao_pay",
+            "klarna",
+            "konbini",
+            "kr_card",
+            "link",
+            "mb_way",
+            "mobilepay",
+            "multibanco",
+            "naver_pay",
+            "nz_bank_account",
+            "oxxo",
+            "p24",
+            "pay_by_bank",
+            "payco",
+            "paynow",
+            "paypal",
+            "payto",
+            "pix",
+            "promptpay",
+            "revolut_pay",
+            "samsung_pay",
+            "satispay",
+            "scalapay",
+            "sepa_debit",
+            "sofort",
+            "sunbit",
+            "swish",
+            "twint",
+            "upi",
+            "us_bank_account",
+            "wechat_pay",
+            "zip"
+           ],
+           "type": "string",
+           "x-stripeBypassValidation": true
+          },
+          "type": "array"
+         },
+         "success_url": {
+          "description": "The URL to which Stripe should send customers when payment or setup\nis complete.",
+          "type": "string"
+         }
+        },
+        "type": "object"
+       }
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "description": "Successful response."
+     }
+    }
+   }
+  },
+  "/v1/payment_intents/{intent}": {
+   "post": {
+    "operationId": "PostPaymentIntentsIntent",
+    "summary": "Update a PaymentIntent",
+    "parameters": [
+     {
+      "in": "path",
+      "name": "intent",
+      "required": true,
+      "schema": {
+       "maxLength": 5000,
+       "type": "string"
+      },
+      "style": "simple"
+     }
+    ],
+    "requestBody": {
+     "required": false,
+     "content": {
+      "application/x-www-form-urlencoded": {
+       "encoding": {
+        "allowed_payment_method_types": {
+         "explode": true,
+         "style": "deepObject"
+        },
+        "excluded_payment_method_types": {
+         "explode": true,
+         "style": "deepObject"
+        },
+        "expand": {
+         "explode": true,
+         "style": "deepObject"
+        },
+        "metadata": {
+         "explode": true,
+         "style": "deepObject"
+        },
+        "payment_method_types": {
+         "explode": true,
+         "style": "deepObject"
+        }
+       },
+       "schema": {
+        "additionalProperties": false,
+        "properties": {
+         "allowed_payment_method_types": {
+          "description": "The list of payment method types allowed for use with this payment.",
+          "items": {
+           "enum": [
+            "acss_debit",
+            "affirm",
+            "afterpay_clearpay",
+            "alipay",
+            "alma",
+            "amazon_pay",
+            "au_becs_debit",
+            "bacs_debit",
+            "bancontact",
+            "billie",
+            "bizum",
+            "blik",
+            "boku_promptpay",
+            "boleto",
+            "capchase_pay",
+            "card",
+            "cashapp",
+            "check_scan",
+            "click_to_pay",
+            "crypto",
+            "customer_balance",
+            "demo_pay",
+            "duitnow",
+            "dummy_auth_push",
+            "dummy_passthrough_card",
+            "edenred",
+            "eps",
+            "fpx",
+            "gcash",
+            "getbalance",
+            "gift_card",
+            "giropay",
+            "gopay",
+            "grabpay",
+            "id_bank_transfer",
+            "ideal",
+            "kakao_pay",
+            "klarna",
+            "knet",
+            "konbini",
+            "kr_card",
+            "kr_market",
+            "kriya",
+            "link",
+            "mb_way",
+            "mobilepay",
+            "momo",
+            "mondu",
+            "multibanco",
+            "naver_pay",
+            "netbanking",
+            "ng_bank",
+            "ng_bank_transfer",
+            "ng_card",
+            "ng_market",
+            "ng_ussd",
+            "ng_wallet",
+            "nz_bank_account",
+            "octopus",
+            "oxxo",
+            "p24",
+            "paper_check",
+            "pay_by_bank",
+            "payco",
+            "paynow",
+            "paypal",
+            "paypay",
+            "payto",
+            "pix",
+            "promptpay",
+            "qris",
+            "rechnung",
+            "revolut_pay",
+            "samsung_pay",
+            "satispay",
+            "scalapay",
+            "sepa_debit",
+            "sequra",
+            "shop_pay",
+            "shopeepay",
+            "sofort",
+            "south_korea_market",
+            "stripe_balance",
+            "sunbit",
+            "swish",
+            "tamara",
+            "test_pay",
+            "touch_n_go",
+            "truemoney",
+            "twint",
+            "upi",
+            "us_bank_account",
+            "us_cash_voucher",
+            "vipps",
+            "wechat_pay",
+            "wero",
+            "zip"
+           ],
+           "type": "string",
+           "x-stripeBypassValidation": true
+          },
+          "type": "array"
+         },
+         "amount": {
+          "description": "Amount intended to be collected by this PaymentIntent.",
+          "type": "integer"
+         },
+         "currency": {
+          "description": "Three-letter [ISO currency code](https://www.iso.org/iso-4217-currency-codes.html), in lowercase.",
+          "format": "currency",
+          "type": "string"
+         },
+         "customer": {
+          "description": "ID of the Customer this PaymentIntent belongs to, if one exists.",
+          "maxLength": 5000,
+          "type": "string"
+         },
+         "description": {
+          "description": "An arbitrary string attached to the object.",
+          "maxLength": 1000,
+          "type": "string"
+         },
+         "excluded_payment_method_types": {
+          "anyOf": [
+           {
+            "items": {
+             "enum": [
+              "acss_debit",
+              "affirm",
+              "afterpay_clearpay",
+              "alipay",
+              "alma",
+              "amazon_pay",
+              "au_becs_debit",
+              "bacs_debit",
+              "bancontact",
+              "billie",
+              "bizum",
+              "blik",
+              "boleto",
+              "card",
+              "cashapp",
+              "crypto",
+              "customer_balance",
+              "eps",
+              "fpx",
+              "giropay",
+              "grabpay",
+              "ideal",
+              "kakao_pay",
+              "klarna",
+              "konbini",
+              "kr_card",
+              "mb_way",
+              "mobilepay",
+              "multibanco",
+              "naver_pay",
+              "nz_bank_account",
+              "oxxo",
+              "p24",
+              "pay_by_bank",
+              "payco",
+              "paynow",
+              "paypal",
+              "payto",
+              "pix",
+              "promptpay",
+              "revolut_pay",
+              "samsung_pay",
+              "satispay",
+              "scalapay",
+              "sepa_debit",
+              "sofort",
+              "sunbit",
+              "swish",
+              "twint",
+              "upi",
+              "us_bank_account",
+              "wechat_pay",
+              "zip"
+             ],
+             "type": "string",
+             "x-stripeBypassValidation": true
+            },
+            "type": "array"
+           },
+           {
+            "enum": [
+             ""
+            ],
+            "type": "string"
+           }
+          ],
+          "description": "The list of payment method types to exclude from use with this payment."
+         },
+         "expand": {
+          "description": "Specifies which fields in the response should be expanded.",
+          "items": {
+           "maxLength": 5000,
+           "type": "string"
+          },
+          "type": "array"
+         },
+         "metadata": {
+          "anyOf": [
+           {
+            "additionalProperties": {
+             "type": "string"
+            },
+            "type": "object"
+           },
+           {
+            "enum": [
+             ""
+            ],
+            "type": "string"
+           }
+          ],
+          "description": "Set of [key-value pairs](https://docs.stripe.com/api/metadata) that you can attach to an object."
+         },
+         "payment_method_types": {
+          "description": "The list of payment method types (for example, card) that this PaymentIntent can use.",
+          "items": {
+           "maxLength": 5000,
+           "type": "string"
+          },
+          "type": "array"
+         }
+        },
+        "type": "object"
+       }
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "description": "Successful response."
+     }
+    }
+   }
+  }
+ }
+}

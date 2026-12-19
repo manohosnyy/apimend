@@ -176,7 +176,7 @@ async def evaluate_fix(
                 from_spec=from_spec,
                 to_spec=to_spec,
                 python=case.python,
-                test_env=None,
+                test_env=case.test_env,
                 from_document=from_document,
                 max_cost=max(max_cost_usd - float(spent), 0.0),
                 models={"default": model},

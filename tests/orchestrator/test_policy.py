@@ -525,3 +525,28 @@ def test_changes_without_a_version_bump_route_as_before() -> None:
     state = state.model_copy(update={"events": state.events[1:]})
 
     assert _actions(route_all(state, "pr", pending={"x": "u"})) == {CHANGE: "draft_pr"}
+
+
+def test_nothing_ships_when_no_edit_can_move_the_version() -> None:
+    """The other fixes are for a version the repo would still not send."""
+    state = _bump_state("applied", "applied")
+    stuck = ImpactReport(change_id=BUMP, unmovable_version="set it by hand")
+    state = state.model_copy(update={"impacts": [stuck, *state.impacts[1:]]})
+
+    decisions = route_all(state, "pr")
+
+    assert _actions(decisions) == {BUMP: "issue", CHANGE: "issue"}
+    assert [d.reasons for d in decisions] == [["set it by hand"]] * 2
+    assert _actions(route_all(state, "report")) == {BUMP: "report", CHANGE: "report"}
+
+
+def test_an_unaffected_change_stays_skipped_when_the_version_cannot_move() -> None:
+    state = _bump_state("applied", "applied")
+    impacts = [
+        ImpactReport(change_id=BUMP, unmovable_version="set it by hand"),
+        ImpactReport(change_id=CHANGE),
+    ]
+
+    decisions = route_all(state.model_copy(update={"impacts": impacts}), "pr")
+
+    assert _actions(decisions) == {BUMP: "issue", CHANGE: "skip"}

@@ -75,7 +75,12 @@ from apimend.tools.contract_check import (
 )
 from apimend.tools.field_changes import sdk_call_at, unchecked_reason
 from apimend.tools.openapi_spec import operation_excerpt, webhook_operation
-from apimend.tools.pinned_versions import SDK_PINS, find_sdk_pins
+from apimend.tools.pinned_versions import (
+    SDK_PINS,
+    SDK_PLACES,
+    find_sdk_pins,
+    find_version_places,
+)
 from apimend.tools.repo_files import RepoFiles
 from apimend.tools.sandbox import worktree
 from apimend.tools.secret_guard import (
@@ -122,10 +127,12 @@ NOT_SENT = "no test request sent the new version"
 
 
 def _is_pin(plan: MigrationPlan, outcome: SiteOutcome) -> bool:
-    """Whether `outcome` is at one of `plan`'s SDK version pins (`pinned_versions.SDK_PINS`)."""
+    """Whether `outcome` is where `plan` sets the version through the SDK: one of its pins
+    (`SDK_PINS`), or a place that had none (`SDK_PLACES`). Neither is a call."""
     place = (outcome.file, outcome.line, outcome.column)
     return outcome.change_id == plan.change_id and any(
-        s.client in SDK_PINS and (s.file, s.line, s.column) == place for s in plan.sites
+        s.client in SDK_PINS | SDK_PLACES and (s.file, s.line, s.column) == place
+        for s in plan.sites
     )
 
 
@@ -411,7 +418,7 @@ class StaticVerifier:
         root: Path,
     ) -> tuple[list[str], list[str]]:
         """The SDK version pins a bump rewrote (`_is_pin`): those that still set the old
-        version, and the change ids of bumps no recorded request sent.
+        version, or no version, and the change ids of bumps no recorded request sent.
 
         An assignment sends nothing, so a pin is not a call site to reach. The new version
         sent by a request proves it; without one (tests that mock the SDK) only the source
@@ -435,6 +442,11 @@ class StaticVerifier:
                     for p in old
                     if (p.file, p.line) in applied
                 ]
+                if any(s.client in SDK_PLACES for s in plan.sites):
+                    left += [
+                        f"{p.file}:{p.line} still sets no version for {p.name}"
+                        for p in await asyncio.to_thread(find_version_places, root)
+                    ]
                 sent = sends_header(
                     recordings, self._spec, header=bump.header, value=bump.to_version
                 )

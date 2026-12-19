@@ -8,15 +8,20 @@ import pytest
 
 from apimend.tools.pinned_versions import (
     SDK_PINS,
+    SDK_PLACES,
     BundledRelease,
     PinnedVersion,
     detect,
     find_pinned_versions,
+    find_sdk_default,
     find_sdk_pins,
+    find_version_places,
+    imports_stripe,
     next_release,
     oldest,
     pins_in_source,
 )
+from apimend.tools.sdk_versions import SdkPin, SdkPins
 
 HEADERS = {
     "Stripe-Version": "stripe",
@@ -336,3 +341,123 @@ def test_detect_unordered_pins_choose_nothing(tmp_path: Path) -> None:
     assert detection.pin is None
     assert detection.next_release is None
     assert detection.reason == "can't tell which of 2026-05-01, v2 is oldest"
+
+
+SDK = SdkPins(
+    provider="stripe",
+    package="stripe",
+    through="14.4.2",
+    pins=(
+        SdkPin(since="12.5.0", api_version="2025-08-27.basil"),
+        SdkPin(since="14.4.0", api_version="2026-02-25.clover"),
+    ),
+)
+KEYED = "import stripe\nstripe.api_key = KEY\n"
+
+
+def _sdk_repo(tmp_path: Path, code: str = KEYED, **locks: str) -> Path:
+    (tmp_path / "pay.py").write_text(code, encoding="utf-8")
+    for name, version in locks.items():
+        (tmp_path / f"requirements-{name}.txt").write_text(f"stripe=={version}\n")
+    return tmp_path
+
+
+def test_detect_takes_the_locked_sdks_version_when_the_code_sets_none(tmp_path: Path) -> None:
+    [found] = detect(_sdk_repo(tmp_path, prod="14.4.1", dev="14.4.0"), STRIPE, [SDK])
+
+    assert (found.pin, found.pins, found.reason) == ("2026-02-25.clover", (), None)
+    assert found.next_release == "stripe/stripe-2026-03-25.dahlia"
+    assert found.sdk is not None
+    assert (found.sdk.locked.version, found.sdk.locked.file) == ("14.4.0", "requirements-dev.txt")
+
+
+def test_detect_chooses_nothing_when_lock_files_send_different_versions(tmp_path: Path) -> None:
+    [found] = detect(_sdk_repo(tmp_path, prod="12.5.0", dev="14.4.1"), STRIPE, [SDK])
+
+    assert (found.pin, found.next_release) == (None, None)
+    assert found.reason == (
+        "the locked stripe releases send different API versions "
+        "(14.4.1 at requirements-dev.txt:1, 12.5.0 at requirements-prod.txt:1)"
+    )
+
+
+@pytest.mark.parametrize("other", ["15.0.0", "11.0.0", "14.4.0b1"])
+def test_detect_chooses_nothing_when_one_lock_is_unknown(tmp_path: Path, other: str) -> None:
+    [found] = detect(_sdk_repo(tmp_path, prod="14.4.1", dev=other), STRIPE, [SDK])
+
+    assert (found.pin, found.next_release) == (None, None)
+    assert found.reason is not None
+    assert f"stripe {other}" in found.reason
+
+
+def test_detect_ignores_a_locked_sdk_no_file_imports(tmp_path: Path) -> None:
+    """Often another package's dependency: no run could ever move its version."""
+    assert detect(_sdk_repo(tmp_path, "x = 1  # stripe\n", prod="14.4.1"), STRIPE, [SDK]) == []
+
+
+def test_detect_needs_a_lock_or_a_table(tmp_path: Path) -> None:
+    assert detect(_sdk_repo(tmp_path), STRIPE, [SDK]) == []
+    assert detect(_sdk_repo(tmp_path, prod="14.4.1"), STRIPE) == []
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "stripe.api_version = settings.VERSION",
+        "stripe.api_version = None",
+        "setattr(stripe, 'api_version', V)",
+        "stripe.Refund.create(stripe_version=V)",
+        "H = {'Stripe-Version': V}",
+        "c = stripe.StripeClient(KEY, **options)",
+    ],
+)
+def test_a_version_that_cannot_be_read_still_counts_as_set(tmp_path: Path, line: str) -> None:
+    repo = _sdk_repo(tmp_path, f"{KEYED}{line}\n", prod="14.4.1")
+
+    default = find_sdk_default(repo, provider="stripe", header="Stripe-Version", sdks=[SDK])
+
+    assert default is not None
+    assert default.api_version is None
+    assert default.reason == "the code sets the version at pay.py:3 in a way apimend can't read"
+
+
+def test_a_version_in_the_code_leaves_no_sdk_default(tmp_path: Path) -> None:
+    repo = _sdk_repo(tmp_path, KEYED + "stripe.api_version = '2025-09-30.clover'\n", prod="14.4.1")
+
+    assert find_sdk_default(repo, provider="stripe", header="Stripe-Version", sdks=[SDK]) is None
+    assert find_sdk_default(repo, provider="github", header="X", sdks=[SDK]) is None
+
+
+def test_version_places_are_the_key_and_the_clients(tmp_path: Path) -> None:
+    code = (
+        "import stripe\n"
+        "from stripe import StripeClient\n"
+        "\n"
+        "def a():\n"
+        "    stripe.api_key = KEY\n"
+        "é = StripeClient(KEY)\n"
+        "stripe.api_key = old\n"
+        "stripe.api_version = V\n"
+        "c = stripe.StripeClient(KEY, stripe_version=V)\n"
+    )
+    places = find_version_places(_sdk_repo(tmp_path, code))
+
+    assert [(p.name, p.file, p.line, p.column) for p in places] == [
+        ("stripe.api_key", "pay.py", 5, 5),
+        ("stripe.StripeClient", "pay.py", 6, 5),
+    ]
+    assert {p.name for p in places} == SDK_PLACES
+
+
+@pytest.mark.parametrize(
+    ("code", "uses"),
+    [
+        ("import stripe\n", True),
+        ("import stripe.error\n", True),
+        ("from stripe import Refund\n", True),
+        ("from .stripe import x\n", False),
+        ("import striped  # stripe\n", False),
+    ],
+)
+def test_imports_stripe(tmp_path: Path, code: str, uses: bool) -> None:
+    assert imports_stripe(_sdk_repo(tmp_path, code)) is uses

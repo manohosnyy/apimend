@@ -72,7 +72,12 @@ from apimend.tools.operation_transforms import (
     update_version_test_expectations,
 )
 from apimend.tools.payload_transforms import apply_payload_shape_change
-from apimend.tools.pinned_versions import SDK_PINS, find_sdk_pins
+from apimend.tools.pinned_versions import (
+    SDK_PINS,
+    SDK_PLACES,
+    find_sdk_pins,
+    find_version_places,
+)
 from apimend.tools.repo_files import RepoFiles
 from apimend.tools.sdk_transforms import apply_rename_symbol
 from apimend.tools.transforms import SiteEdit, apply_rename_field
@@ -82,6 +87,7 @@ from apimend.tools.value_transforms import (
     apply_move_field,
     apply_remove_field,
 )
+from apimend.tools.version_insert import insert_version, moved_line
 from apimend.tools.workspace import Workspace, relocate_call
 
 _log = get_logger("apimend.agents.fixer")
@@ -107,6 +113,69 @@ FileTransform = (
 )
 
 
+def set_versions(
+    plans: Sequence[MigrationPlan],
+    state: RunState,
+    outcomes: Sequence[SiteOutcome],
+    tests: dict[str, list[str]],
+) -> list[SiteOutcome]:
+    """The last codemod: write the version a bump moves to in a repo that sets none, at the
+    plan's `SDK_PLACES` sites. It adds lines, so it runs after every edit that goes by line,
+    and the other outcomes (`outcomes`) get their new position. `tests` receives the test
+    files whose assertion of the old version it updated. Returns all outcomes."""
+    root = state.source_dir
+    done = list(outcomes)
+    for plan in plans:
+        places = [s for s in plan.sites if s.client in SDK_PLACES]
+        bump = next(
+            (t for t in plan.transforms if isinstance(t, BumpVersionSpec) and t.header), None
+        )
+        if plan.strategy != "codemod" or not places or bump is None or bump.header is None:
+            continue
+        edited = insert_version(root, bump.to_version)
+        _log.info("fixer.version_set", files=len(edited))
+        done = [_moved(o, edited.get(o.file, [])) for o in done]
+        try:
+            updated = update_version_test_expectations(
+                root,
+                header=bump.header,
+                from_version=bump.from_version,
+                to_version=bump.to_version,
+            )
+        except ToolError as exc:
+            # The version stands; a test still pinning the old one fails it.
+            _log.warning("fixer.test_expectations_failed", error=str(exc))
+        else:
+            if updated:
+                files = [*tests.get(plan.change_id, []), *(f for f, _ in updated)]
+                tests[plan.change_id] = list(dict.fromkeys(files))
+        left = {p.file for p in find_version_places(root)}
+        done += [
+            SiteOutcome(
+                change_id=plan.change_id,
+                file=s.file,
+                line=s.line,
+                column=s.column,
+                status="unresolved" if s.file in left else "applied",
+                detail="sets no version; add it by hand"
+                if s.file in left
+                else f"{bump.header} set to {bump.to_version}",
+            )
+            for s in places
+        ]
+    return done
+
+
+def _moved(outcome: SiteOutcome, added_after: Sequence[int]) -> SiteOutcome:
+    line = outcome.after_line or outcome.line
+    now = moved_line(line, added_after)
+    if now == line:
+        return outcome
+    return outcome.model_copy(
+        update={"after_line": now, "after_column": outcome.after_column or outcome.column}
+    )
+
+
 class StaticFixer:
     async def fix(self, plans: Sequence[MigrationPlan], state: RunState) -> Patch:
         root = state.source_dir
@@ -118,6 +187,7 @@ class StaticFixer:
                 outcomes.extend(self.apply(plan, state, test_files=updated))
                 if updated:
                     tests[plan.change_id] = updated
+        outcomes = set_versions(plans, state, outcomes, tests)
         files = await sandbox.changed_files(root)
         if not files:
             return Patch(diff="", files=[], outcomes=outcomes)
@@ -135,7 +205,8 @@ class StaticFixer:
     ) -> list[SiteOutcome]:
         """Apply every transform of one plan; one outcome per site. `refused_files`, when
         given, receives the files holding a header source `change_auth_header` refused;
-        `test_files` the test files whose pinned auth scheme or API version it updated."""
+        `test_files` the test files whose pinned auth scheme or API version it updated.
+        `SDK_PLACES` sites get their outcome from `set_versions`, which runs last."""
         # `"*"` is not a webhook: it takes the operation path below.
         if isinstance(plan.operation, WebhookRef):
             return self._apply_webhook(plan, plan.operation, state)
@@ -148,12 +219,13 @@ class StaticFixer:
 
         by_file: dict[str, list[CallSite]] = defaultdict(list)
         pins = [s for s in plan.sites if s.client in SDK_PINS]
-        sdk_sites = [s for s in plan.sites if s.client not in HTTP_CLIENTS | SDK_PINS]
+        settings = SDK_PINS | SDK_PLACES
+        sdk_sites = [s for s in plan.sites if s.client not in HTTP_CLIENTS | settings]
         renames = any(isinstance(t, RenameSymbolSpec) for t in plan.transforms)
         for site in plan.sites:
             if site.client in HTTP_CLIENTS:
                 by_file[site.file].append(site)
-            elif site.client not in SDK_PINS and not renames:
+            elif site.client not in settings and not renames:
                 # SDK calls send their arguments as the payload: the transforms only
                 # understand raw HTTP calls, so these need a human or the LLM Fixer.
                 # `rename_symbol` is the one transform that reads SDK sites.
@@ -798,7 +870,27 @@ class LLMFixer:
         self._refused[root] = refused
         self._tests[root] = {change: files for change, files in tests.items() if files}
         self._workspaces.pop(root, None)  # files may have changed under a previous one
-        return await self._llm_round(plans, state, codemod, feedback=None)
+        patch = await self._llm_round(plans, state, codemod, feedback=None)
+        if not any(s.client in SDK_PLACES for p in plans for s in p.sites):
+            return patch
+        outcomes = set_versions(plans, state, patch.outcomes, self._tests[root])
+        # A repair round starts from the codemods' outcomes, now that the files hold the added
+        # lines. A site the model took over stays `unresolved` here, so it is asked again.
+        kept = {_key(o): o for o in (*codemod, *(o for o in outcomes if o.by == "codemod"))}
+        self._codemod[root] = list(kept.values())
+        files = await sandbox.changed_files(root)
+        workspace = self._workspaces.get(root)
+        if workspace is not None:
+            for file in set(workspace.files.files()) & set(files):
+                workspace.files.refresh(file)
+        return patch.model_copy(
+            update={
+                "diff": await sandbox.diff(root) if files else "",
+                "files": files,
+                "outcomes": sorted(outcomes, key=lambda o: (o.change_id, o.file, o.line, o.column)),
+                "test_expectations": dict(self._tests[root]),
+            }
+        )
 
     async def repair(
         self, plans: Sequence[MigrationPlan], feedback: RepairFeedback, state: RunState
@@ -909,7 +1001,7 @@ class LLMFixer:
                 for s in plan.sites
                 if _key((plan.change_id, s)) in unresolved
                 and not (auth and s.client in HTTP_CLIENTS)
-                and s.client not in SDK_PINS
+                and s.client not in SDK_PINS | SDK_PLACES
             ]
         return []
 

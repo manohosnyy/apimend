@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import ast
 import os
-from collections.abc import Iterator, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 
@@ -103,8 +103,8 @@ def is_test_file(path: str) -> bool:
     return in_test_dir or name.startswith("test_") or name.endswith("_test.py")
 
 
-def iter_python_files(root: Path) -> Iterator[Path]:
-    """Regular `.py` files under `root`, sorted.
+def iter_files(root: Path, wanted: Callable[[str], bool]) -> Iterator[Path]:
+    """Regular files under `root` whose name is `wanted`, sorted.
 
     Skips symlinks, virtualenvs (any dir with `pyvenv.cfg`), hidden and build dirs.
     """
@@ -122,9 +122,14 @@ def iter_python_files(root: Path) -> Iterator[Path]:
             current / f
             for f in filenames
             # Symlinks could point outside the repo or at a device; only regular files.
-            if f.endswith(".py") and not (current / f).is_symlink() and (current / f).is_file()
+            if wanted(f) and not (current / f).is_symlink() and (current / f).is_file()
         )
     yield from sorted(found)
+
+
+def iter_python_files(root: Path) -> Iterator[Path]:
+    """`iter_files` for `.py` files."""
+    return iter_files(root, lambda name: name.endswith(".py"))
 
 
 def iter_python_sources(root: Path) -> Iterator[tuple[str, str]]:

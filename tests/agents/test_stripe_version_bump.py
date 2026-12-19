@@ -74,10 +74,17 @@ def test_refund(monkeypatch):
 """
 
 
-def _repo(tmp_path: Path, billing: str = API_VERSION, test: str | None = None) -> Path:
+def _repo(
+    tmp_path: Path,
+    billing: str = API_VERSION,
+    test: str | None = None,
+    locked: str | None = None,
+) -> Path:
     repo = tmp_path / "repo"
     shutil.copytree(FIXTURES / "repos/stripe_sdk", repo)
     (repo / "billing.py").write_text(billing, encoding="utf-8")
+    if locked is not None:
+        (repo / "requirements.txt").write_text(f"stripe=={locked}\n", encoding="utf-8")
     if test is not None:
         (repo / "tests/test_billing.py").write_text(test, encoding="utf-8")
 
@@ -109,6 +116,10 @@ def _scan(repo: Path) -> ImpactReport:
     return asyncio.run(scenario())
 
 
+# The stand-in sends what stripe-python 15.6.0 does, where the code sets no version.
+ENV = {"PYTHONPATH": str(STAND_IN), "STAND_IN_API_VERSION": OLD}
+
+
 def _run(repo: Path) -> tuple[RunState, Decision]:
     """Scan, plan, fix and verify the bump, then route it with `autonomy: pr`."""
     state = RunState(repo=repo, workspace=repo)
@@ -125,7 +136,7 @@ def _run(repo: Path) -> tuple[RunState, Decision]:
         verifier = StaticVerifier(
             load_spec_document(SPEC),
             python=Path(sys.executable),
-            env={"PYTHONPATH": str(STAND_IN)},
+            env=ENV,
         )
         report = await verifier.verify(patch, fixed)
         return fixed.model_copy(update={"verification": report})
@@ -394,3 +405,125 @@ def test_the_model_is_not_asked_for_calls_when_the_version_is_found(tmp_path: Pa
         return await analyst.analyze(await _bump_event(state), state)
 
     assert [s.client for s in asyncio.run(scenario()).call_sites] == ["stripe.api_version"]
+
+
+# --- no version in the code: the locked stripe-python's --------------------------------
+
+SDK = "15.6.0"  # sends OLD
+UNSET = API_VERSION.replace(f'stripe.api_version = "{OLD}"\n', "")
+UNSET_CLIENT = CLIENT.replace(", stripe_version=VERSION", "").replace(f'VERSION = "{OLD}"\n', "")
+
+
+def test_with_no_version_set_the_sites_are_where_the_key_is_given(tmp_path: Path) -> None:
+    impact = _scan(_repo(tmp_path, UNSET, locked=SDK))
+
+    [site] = impact.call_sites
+    assert (site.client, site.file, site.line, site.column) == (
+        "stripe.api_key",
+        "billing.py",
+        5,
+        1,
+    )
+    [note] = impact.notes
+    assert note.startswith(
+        f"the code sets no API version, so requests send {OLD}, the one stripe 15.6.0 "
+        "(requirements.txt:1) sends."
+    )
+    assert "upgrading stripe no longer changes it" in note
+    assert impact.unmovable_version is None
+
+
+@pytest.mark.parametrize("locked", [None, "14.4.1", "16.0.0", "99.0.0"])
+def test_no_site_when_the_sdk_sends_another_version(tmp_path: Path, locked: str | None) -> None:
+    impact = _scan(_repo(tmp_path, UNSET, locked=locked))
+
+    assert (impact.call_sites, impact.notes, impact.unmovable_version) == ([], [], None)
+
+
+@pytest.mark.parametrize(
+    ("billing", "after"),
+    [
+        (UNSET, API_VERSION.replace(OLD, NEW)),
+        (UNSET_CLIENT, UNSET_CLIENT.replace('("x")', f'("x", stripe_version="{NEW}")')),
+    ],
+)
+def test_a_pr_sets_the_version_the_tests_then_send(
+    tmp_path: Path, billing: str, after: str
+) -> None:
+    repo = _repo(tmp_path, billing, locked=SDK)
+
+    state, decision = _run(repo)
+
+    assert (repo / "billing.py").read_text(encoding="utf-8") == after
+    assert (repo / "requirements.txt").read_text(encoding="utf-8") == f"stripe=={SDK}\n"
+    assert state.patch is not None
+    assert [(o.status, o.detail) for o in state.patch.outcomes] == [
+        ("applied", f"Stripe-Version set to {NEW}")
+    ]
+    assert _contract(state) == ("passed", f"1 requests matched the {NEW} spec", [])
+    assert decision.action == "pr"
+
+
+def test_a_version_set_but_never_sent_is_a_draft(tmp_path: Path) -> None:
+    state, decision = _run(_repo(tmp_path, UNSET, test=MOCKED_TEST, locked=SDK))
+
+    assert _contract(state)[0] == "passed"
+    assert decision.action == "draft_pr"
+    assert "no test request sent the new version" in decision.reasons[-1]
+
+
+def test_a_place_left_without_a_version_fails_the_contract_check(tmp_path: Path) -> None:
+    """The Verifier reads the source itself; it doesn't take the Fixer's word."""
+    repo = _repo(tmp_path, UNSET, test=MOCKED_TEST, locked=SDK)
+    state, _ = _run(repo)
+    (repo / "billing.py").write_text(UNSET, encoding="utf-8")
+    assert state.patch is not None
+
+    verifier = StaticVerifier(load_spec_document(SPEC), python=Path(sys.executable), env=ENV)
+    report = asyncio.run(verifier.verify(state.patch, state))
+
+    contract = report.check("contract")
+    assert contract is not None
+    assert contract.details == ["billing.py:5 still sets no version for stripe.api_key"]
+
+
+def test_a_test_asserting_the_sdks_version_is_updated(tmp_path: Path) -> None:
+    test = (FIXTURES / "repos/stripe_sdk/tests/test_billing.py").read_text(encoding="utf-8")
+    test += f'    assert route.calls[0].request.headers["Stripe-Version"] == "{OLD}"\n'
+    state, decision = _run(_repo(tmp_path, UNSET, test=test, locked=SDK))
+
+    assert state.patch is not None
+    assert state.patch.test_expectations == {BUMP: ["tests/test_billing.py"]}
+    assert decision.action == "pr"
+
+
+def test_with_nowhere_to_set_it_the_change_is_an_issue(tmp_path: Path) -> None:
+    """Stripe gets its key some other way, so no PR may claim the version moved."""
+    billing = UNSET.replace('stripe.api_key = "x"\n', 'setattr(stripe, "api_key", "x")\n')
+
+    state, decision = _run(_repo(tmp_path, billing, locked=SDK))
+
+    assert state.patch is not None
+    assert state.patch.diff == ""
+    assert decision.action == "issue"
+    [reason] = decision.reasons
+    assert reason.endswith(f'set `stripe.api_version = "{NEW}"` by hand with the other changes')
+
+
+def test_a_lock_alone_is_no_use_of_stripe(tmp_path: Path) -> None:
+    impact = _scan(_repo(tmp_path, "def refund(payment_intent):\n    return {}\n", locked=SDK))
+
+    assert (impact.call_sites, impact.unmovable_version) == ([], None)
+
+
+def test_the_model_is_not_asked_for_calls_when_the_sdk_sets_the_version(tmp_path: Path) -> None:
+    def refuse(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        raise AssertionError("the model was called")
+
+    state = RunState(repo=(repo := _repo(tmp_path, UNSET, locked=SDK)), workspace=repo)
+    analyst = LLMAnalyst(load_spec(SPEC), model=FunctionModel(refuse), budget=RunBudget(1))
+
+    async def scenario() -> ImpactReport:
+        return await analyst.analyze(await _bump_event(state), state)
+
+    assert [s.client for s in asyncio.run(scenario()).call_sites] == ["stripe.api_key"]

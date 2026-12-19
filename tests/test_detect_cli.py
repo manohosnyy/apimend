@@ -103,7 +103,8 @@ def test_nothing_pinned(tmp_path: Path) -> None:
     assert text.exit_code == 0, text.output
     assert text.output == (
         "no pinned API version found (looked for Acme-Version, Stripe-Version, "
-        "X-GitHub-Api-Version, stripe.api_version and stripe_version)\n"
+        "X-GitHub-Api-Version, stripe.api_version, stripe_version, and a stripe release in "
+        "uv.lock, poetry.lock or requirements*.txt)\n"
     )
     assert as_json.output == "[]\n"
 
@@ -115,3 +116,55 @@ def test_a_file_name_with_control_characters_is_printed_safely(tmp_path: Path) -
 
     assert "\x1b" not in result.output
     assert "a [2Jb.py:1" in result.output
+
+
+def _detect(repo: Path) -> tuple[str, list[str]]:
+    text = runner.invoke(app, ["registry", "detect", str(repo)])
+    as_json = runner.invoke(app, ["registry", "detect", str(repo), "--json"])
+    assert text.exit_code == 0, text.output
+    return text.output, json.loads(as_json.output)
+
+
+KEY = "import stripe\nstripe.api_key = KEY\n"
+
+
+def test_no_version_in_the_code_takes_the_locked_sdks(tmp_path: Path) -> None:
+    repo = _repo(tmp_path, **{"pay.py": KEY, "requirements.txt": "stripe==14.4.1\n"})
+
+    assert _detect(repo) == (
+        "stripe: 2026-02-25.clover, pinned by SDK stripe 14.4.1 (requirements.txt:1); "
+        "the code sets none\n"
+        "  next release: stripe/stripe-2026-03-25.dahlia\n",
+        ["stripe/stripe-2026-03-25.dahlia"],
+    )
+
+
+def test_a_version_in_the_code_wins_over_the_sdks(tmp_path: Path) -> None:
+    code = KEY + "stripe.api_version = '2026-08-26.dahlia'\n"
+    repo = _repo(tmp_path, **{"pay.py": code, "requirements.txt": "stripe==14.4.1\n"})
+
+    assert _detect(repo) == (
+        "stripe: pinned to 2026-08-26.dahlia at pay.py:3\n"
+        "  next release: stripe/stripe-2026-09-30.endive\n",
+        ["stripe/stripe-2026-09-30.endive"],
+    )
+
+
+def test_a_version_the_scan_cannot_read_chooses_nothing(tmp_path: Path) -> None:
+    code = KEY + "stripe.api_version = settings.STRIPE_VERSION\n"
+    repo = _repo(tmp_path, **{"pay.py": code, "requirements.txt": "stripe==14.4.1\n"})
+
+    assert _detect(repo) == (
+        "stripe: SDK stripe 14.4.1 (requirements.txt:1)\n"
+        "  no next release: the code sets the version at pay.py:3 in a way apimend can't read\n",
+        [],
+    )
+
+
+def test_an_sdk_with_no_version_of_its_own_chooses_nothing(tmp_path: Path) -> None:
+    repo = _repo(tmp_path, **{"pay.py": KEY, "requirements.txt": "stripe==5.5.0\n"})
+
+    text, ids = _detect(repo)
+
+    assert "sends no version of its own, so the account's default applies" in text
+    assert ids == []

@@ -234,6 +234,21 @@ hidden directories, `build`, `dist`, `node_modules` and `site-packages`). A pin 
   (`STRIPE_VERSION = "2026-02-25.clover"`). A constant imported from another module, an
   f-string or a function argument is not read.
 
+If the code sets no Stripe version, stripe-python sends the one its release pins. `detect` then
+reads that release from `uv.lock`, `poetry.lock` or a `stripe==X` line in `requirements*.txt`, and
+looks up the API version in a table apimend bundles:
+
+```text
+stripe: 2026-02-25.clover, pinned by SDK stripe 14.4.1 (uv.lock:361); the code sets none
+  next release: stripe/stripe-2026-03-25.dahlia
+```
+
+It chooses nothing, and says why, when the code sets a version it can't read (such as
+`stripe.api_version = settings.STRIPE_VERSION`), when lock files lead to different API versions,
+and for a pre-release, a release before 6.0.0 (those use your account's default version) or one
+newer than the table. A range such as `stripe>=12` is not read, and a locked stripe-python that
+no Python file imports is ignored.
+
 From the pin it chooses at most one release per provider:
 
 - the bundled release whose `from_version` is the pin exactly;
@@ -263,8 +278,13 @@ parameter or imported from another module. The same goes for a call on a Stripe 
 can't follow, such as `intent.confirm(payment_method_types=[...])`, when it names the field that
 changes, or on an `intent.save()` after the code sets that field on `intent`. The PR lists those
 calls: check them before you merge. Calls on a client created in the same module or class, or on an
-object a Stripe call returned in the same function or module, are scanned like any other. If the
-code sets no version, stripe-python sends its own, which changes when you upgrade the package.
+object a Stripe call returned in the same function or module, are scanned like any other.
+
+**When the code sets no version**, the PR adds one: `stripe.api_version = "..."` after each
+`stripe.api_key = ...`, and `stripe_version="..."` on each `StripeClient(...)`. From then on,
+upgrading stripe-python no longer changes the API version your code uses: apimend or you move it.
+If the code has neither (the key is passed on each call, say), there is nowhere safe to add it, so
+the release gets an issue that names the line to write, not a PR.
 
 In the Action, copy
 [`examples/workflows/apimend-auto.yml`](../examples/workflows/apimend-auto.yml) instead of
@@ -280,8 +300,8 @@ In the Action, copy
 - `fail-fast: false` lets the other `prepare` legs finish when one fails, but GitHub skips the
   whole `publish` job when any job it needs failed. Fix the cause, then *Re-run all jobs*.
 
-Not yet: reading an SDK version from a lockfile (the SDK's default API version), several
-releases per provider in one run, and repositories in languages other than Python.
+Not yet: several releases per provider in one run, and repositories in languages other than
+Python.
 
 ## Model keys in the Action (`model-env`)
 

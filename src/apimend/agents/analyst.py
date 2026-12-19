@@ -47,6 +47,7 @@ from apimend.models import (
     SdkRef,
     WebhookRef,
 )
+from apimend.registry.sdk_pins import load_sdk_pins
 from apimend.tools.code_search import (
     HttpCall,
     SdkCall,
@@ -59,11 +60,67 @@ from apimend.tools.code_search import (
 from apimend.tools.field_changes import may_be_affected, shows_field
 from apimend.tools.http_resolver import ResolvedCall, resolve_call
 from apimend.tools.openapi_spec import SpecIndex
-from apimend.tools.pinned_versions import SDK_PINS, find_sdk_pins
+from apimend.tools.pinned_versions import (
+    SDK_PINS,
+    SDK_PLACES,
+    find_sdk_default,
+    find_sdk_pins,
+    find_version_places,
+)
 from apimend.tools.repo_files import Mention, RepoFiles
 from apimend.tools.webhook_resolver import WebhookHandler, find_webhook_handlers
 
 _log = get_logger("apimend.agents.analyst")
+
+
+@dataclass(frozen=True)
+class _SdkVersion:
+    """A repo that sends the version a bump moves only because its locked SDK does."""
+
+    sites: list[CallSite]  # where the code can set it
+    note: str
+    unmovable: str | None  # set when there is no such place
+
+
+def _sdk_version(event: ChangeEvent, root: Path) -> _SdkVersion | None:
+    """For a release's version bump, the places to write the new version in a repo that
+    sets none: those where the code gives the SDK its key (`find_version_places`). None
+    when the code sets a version, the locked SDK sends another one, or nothing uses it."""
+    bump = next((t for t in event.transforms if isinstance(t, BumpVersionSpec) and t.header), None)
+    if bump is None or bump.header is None:
+        return None
+    default = find_sdk_default(
+        root, provider=event.provider, header=bump.header, sdks=load_sdk_pins()
+    )
+    if default is None or default.api_version != bump.from_version:
+        return None
+    sdk = f"{default.package} {default.locked.version}"
+    where = f"{default.locked.file}:{default.locked.line}"
+    sites = [
+        CallSite(
+            file=place.file,
+            line=place.line,
+            column=place.column,
+            client=place.name,
+            operation=event.operation,
+            confidence=1.0,
+            found_by="static",
+        )
+        for place in find_version_places(root)
+    ]
+    note = (
+        f"the code sets no API version, so requests send {default.api_version}, the one {sdk} "
+        f"({where}) sends. Once the code sets a version, upgrading {default.package} no longer "
+        "changes it: from then on, apimend or you move it"
+    )
+    unmovable = (
+        None
+        if sites
+        else f"the code sets no API version, so requests send the one {sdk} ({where}) sends, and "
+        "there is no `stripe.api_key = ...` or `StripeClient(...)` to set one next to: set "
+        f'`stripe.api_version = "{bump.to_version}"` by hand with the other changes'
+    )
+    return _SdkVersion(sites=sites, note=note, unmovable=unmovable)
 
 
 class StaticAnalyst:
@@ -112,16 +169,23 @@ class StaticAnalyst:
         )
         pins, unscanned = await self._version_pins(event, state) if star else ([], [])
         sites.extend(pins)
+        default = await asyncio.to_thread(_sdk_version, event, state.source_dir) if star else None
+        if default is not None:
+            sites.extend(default.sites)
         sites.sort(key=lambda s: (s.file, s.line, s.column))
         if not sites:
             unscanned = []  # nothing to bump: the change is skipped
         return ImpactReport(
             change_id=event.change_id,
             call_sites=sites,
+            unmovable_version=default.unmovable if default is not None else None,
             notes=[
-                f"{call} may be called on a client or object the scan can't follow: check it "
-                "against this release's changes"
-                for call in unscanned
+                *([default.note] if default is not None and default.sites else []),
+                *(
+                    f"{call} may be called on a client or object the scan can't follow: check it "
+                    "against this release's changes"
+                    for call in unscanned
+                ),
             ],
             unscanned_calls=unscanned,
         )
@@ -409,7 +473,9 @@ class LLMAnalyst:
             return static  # decision 8: webhook handlers never reach a model
         if isinstance(event.operation, SdkRef):
             return static  # an SDK symbol is found exactly: there are no leads for a model
-        if any(s.client in SDK_PINS for s in static.call_sites):
+        if static.unmovable_version is not None or any(
+            s.client in SDK_PINS | SDK_PLACES for s in static.call_sites
+        ):
             return static  # a version bump rewrites the pins found, not the calls they reach
         root = state.source_dir
         files = self._files.setdefault(root, RepoFiles(root))

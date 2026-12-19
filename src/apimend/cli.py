@@ -63,6 +63,7 @@ from apimend.registry.loader import (
     resolve_manifest,
 )
 from apimend.registry.schema import Manifest
+from apimend.registry.sdk_pins import load_sdk_pins
 from apimend.report import render_opened, render_report, render_summary
 from apimend.tools import sandbox
 from apimend.tools.checks import find_python
@@ -1501,7 +1502,15 @@ def _bundled_header_releases() -> list[BundledRelease]:
 def _detection_lines(detection: Detection) -> list[str]:
     where = [f"{sanitize(p.file, 200)}:{p.line}" for p in detection.pins]
     versions = sorted({p.version for p in detection.pins})
-    if len(versions) == 1:
+    if (sdk := detection.sdk) is not None:
+        locked = f"SDK {sdk.package} {sdk.locked.version} "
+        locked += f"({sanitize(sdk.locked.file, 200)}:{sdk.locked.line})"
+        lines = (
+            [f"{detection.provider}: {sdk.api_version}, pinned by {locked}; the code sets none"]
+            if sdk.api_version is not None
+            else [f"{detection.provider}: {locked}"]
+        )
+    elif len(versions) == 1:
         lines = [f"{detection.provider}: pinned to {versions[0]} at {', '.join(where)}"]
     else:
         lines = [f"{detection.provider}: pinned to {len(versions)} versions; the oldest counts"]
@@ -1509,7 +1518,7 @@ def _detection_lines(detection: Detection) -> list[str]:
     if detection.next_release is not None:
         lines.append(f"  next release: {detection.next_release}")
     else:
-        lines.append(f"  no next release: {detection.reason}")
+        lines.append(f"  no next release: {sanitize(detection.reason or '', 1000)}")
     return lines
 
 
@@ -1532,12 +1541,14 @@ def registry_detect(
 ) -> None:
     """Find the API versions a repo pins and the bundled release that comes next for each.
 
-    Reads the repo's Python files only (never runs them). One release per provider: the
-    one that starts at the pinned version exactly, or none.
+    Reads the repo's Python files (never runs them). When they set no Stripe version, reads
+    the stripe-python release in uv.lock, poetry.lock or requirements*.txt, and takes the
+    version that release sends. One release per provider: the one that starts at the pinned
+    version exactly, or none.
     """
     with _user_errors():
         releases = _bundled_header_releases()
-        detections = detect_releases(repo, releases)
+        detections = detect_releases(repo, releases, load_sdk_pins())
         if json_output:
             ids = [d.next_release for d in detections if d.next_release is not None]
             typer.echo(json.dumps(ids))
@@ -1546,7 +1557,8 @@ def registry_detect(
             headers = ", ".join(sorted({r.header for r in releases}))
             typer.echo(
                 f"no pinned API version found (looked for {headers}, "
-                "stripe.api_version and stripe_version)"
+                "stripe.api_version, stripe_version, and a stripe release in uv.lock, "
+                "poetry.lock or requirements*.txt)"
             )
             return
         for detection in detections:

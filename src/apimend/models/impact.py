@@ -37,3 +37,7 @@ class ImpactReport(BaseModel):
     # SDK client or object the scan can't follow, `<symbol> (<file>:<line>)`. It is no site of
     # any change.
     unscanned_calls: list[str] = Field(default_factory=list[str])
+    # A version bump only: why no edit can move the version, when the repo sends the old one
+    # because its SDK release does. No other change of the release may ship then: it would be
+    # written for a version the repo doesn't send.
+    unmovable_version: str | None = None

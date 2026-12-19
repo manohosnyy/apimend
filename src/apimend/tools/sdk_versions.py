@@ -137,7 +137,8 @@ def _toml_versions(text: str, package: str) -> Iterator[tuple[str, int]]:
 
 def _requirement_versions(text: str, package: str) -> Iterator[tuple[str, int]]:
     exact = re.compile(
-        rf"\s*{re.escape(package)}\s*(?:\[[^\]]*\])?\s*={{2,3}}\s*({_VERSION})\s*(?:$|[;#\\]|--)",
+        # One way to match each run of spaces, so a hostile line takes linear time.
+        rf"\s*{re.escape(package)}\s*(?:\[[^\]]*\]\s*)?={{2,3}}\s*({_VERSION})\s*(?:$|[;#\\]|--)",
         re.IGNORECASE,
     )
     for number, line in enumerate(text.splitlines(), 1):

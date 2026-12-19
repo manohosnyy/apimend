@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import time
 from pathlib import Path
 
 import pytest
@@ -187,3 +188,13 @@ def test_a_lock_that_is_not_utf8_is_skipped(tmp_path: Path) -> None:
     assert locked_versions(tmp_path, "stripe") == [
         LockedVersion(version="14.4.1", file="requirements.txt", line=1)
     ]
+
+
+@pytest.mark.parametrize("line", ["stripe" + " " * 200_000 + "x", "stripe[" + " " * 200_000])
+def test_a_hostile_requirements_line_is_read_in_linear_time(tmp_path: Path, line: str) -> None:
+    start = time.perf_counter()
+
+    assert _locked(tmp_path, "requirements.txt", f"{line}\nstripe==14.4.1\n") == [
+        ("14.4.1", "requirements.txt", 2)
+    ]
+    assert time.perf_counter() - start < 5  # quadratic: minutes

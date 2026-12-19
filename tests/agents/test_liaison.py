@@ -710,6 +710,9 @@ def _untrusted_state(field: str, payload: str) -> RunState:
     elif field == "guidance":
         event = event.model_copy(update={"guidance": payload})
     update: dict[str, object] = {"events": [event]}
+    if field == "routing reason":  # it can name a file of the scanned repo
+        reason = f"locked at {payload}/uv.lock:1"
+        update["decisions"] = [d.model_copy(update={"reasons": [reason]}) for d in state.decisions]
     if field == "critic objection":
         assert state.verification is not None
         objection = CriticObjection(change_id=A, file=payload, line=10, problem=payload)
@@ -717,7 +720,9 @@ def _untrusted_state(field: str, payload: str) -> RunState:
     return state.model_copy(update=update)
 
 
-@pytest.mark.parametrize("field", ["summary", "guidance", "outcome detail", "critic objection"])
+@pytest.mark.parametrize(
+    "field", ["summary", "guidance", "outcome detail", "critic objection", "routing reason"]
+)
 @pytest.mark.parametrize("payload", _UNTRUSTED_PAYLOADS)
 def test_untrusted_text_is_inert_in_the_pr_body(field: str, payload: str) -> None:
     [pr] = _compose(_untrusted_state(field, payload))
@@ -728,6 +733,19 @@ def test_untrusted_text_is_inert_in_the_pr_body(field: str, payload: str) -> Non
     assert "<https" not in pr.body
     # Every `](` is escaped, so no link or image can form.
     assert all(pr.body[i - 1] == "\\" for i in (m.start() for m in re.finditer(r"\]\(", pr.body)))
+
+
+def test_a_routing_reason_keeps_its_link_to_a_github_item() -> None:
+    """`merge only once the code is migrated: <change> (<PR>)` is there to be followed."""
+    state = _state({A: "draft_pr"})
+    url = "https://github.com/acme/shop/pull/7"
+    reasons = [f"merge later: x ({url})", "https://github.com/acme/shop/pull/7@evil.example"]
+    decisions = [d.model_copy(update={"reasons": reasons}) for d in state.decisions]
+
+    [pr] = _compose(state.model_copy(update={"decisions": decisions}))
+
+    assert f"x ({url}); " in pr.body
+    assert "https://github.com/acme/shop/pull/7@" not in pr.body
 
 
 def test_evidence_urls_stay_links() -> None:

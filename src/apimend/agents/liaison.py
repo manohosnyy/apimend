@@ -235,6 +235,17 @@ def _untrusted(text: str) -> str:
     return _inert_urls(_inert_refs(_cell(_links_inert(text))))
 
 
+_GITHUB_ITEM = re.compile(
+    r"https\\\[:\\\]//(github\.com/[A-Za-z0-9-]+/[A-Za-z0-9._-]+/(?:pull|issues)/\d+)(?=[),;\s]|$)"
+)
+
+
+def _reasons(reasons: Sequence[str]) -> str:
+    """Routing reasons, inert: they can name a file of the scanned repo. Only the URL of a
+    GitHub PR or issue stays a link, so a reviewer can follow the one a change waits for."""
+    return _GITHUB_ITEM.sub(r"https://\1", _untrusted("; ".join(reasons)))
+
+
 def _untrusted_block(text: str) -> str:
     """The same as `_untrusted`, keeping newlines (for the multi-line summary)."""
     return _inert_urls(_inert_refs(_text(_links_inert(text))))
@@ -332,7 +343,7 @@ def _change_section(state: RunState, event: ChangeEvent, decision: Decision) -> 
     if event.sunset_at:
         meta += f" · **Sunset:** {event.sunset_at.isoformat()}"
     lines = [f"### `{event.change_id}`", "", _untrusted_block(event.summary.strip()), "", meta, ""]
-    lines += [f"**Routing:** {_cell('; '.join(decision.reasons))}", ""]
+    lines += [f"**Routing:** {_reasons(decision.reasons)}", ""]
     lines += [f"**Edited by:** {edited_by(list(outcomes.values()))}", ""]
     if needs_admin(event):
         lines += ["**Admin action needed:** no code change in this repo fixes this.", ""]

@@ -370,7 +370,9 @@ class StaticVerifier:
         unreached, reasons, settled = self._sdk_from_source(unreached, patch, state, root)
         plans = [p for p in state.plans if p.change_id not in settled]
         required = required_operations(plans, patch)
+        version = self._version(state)
         contract = self._contract(
+            version,
             tests,
             violations,
             result.operations_seen,
@@ -383,7 +385,7 @@ class StaticVerifier:
             pins_left=pins_left,
             bump_from_source=bool(bumps_from_source),
         )
-        webhooks = [await self._webhooks(hooks, root)] if hooks else []
+        webhooks = [await self._webhooks(hooks, root, version)] if hooks else []
         stale = renamed_symbols(state.plans)
         stale_checks = [await self._stale_symbols(root, stale)] if stale else []
         lint, types = await self._style_checks(root, patch.files)
@@ -395,6 +397,11 @@ class StaticVerifier:
         )
         _log.info("verifier.done", passed=report.passed, requests=result.requests_checked)
         return report
+
+    def _version(self, state: RunState) -> str:
+        """The API version the run migrates to, for the summaries. The spec's own version is
+        only the fallback: GitHub's says 1.1.4 for every API version."""
+        return next((e.to_version for e in state.events), self._spec_version)
 
     async def _pins(
         self,
@@ -530,7 +537,7 @@ class StaticVerifier:
         return still, reasons, settled
 
     async def _webhooks(
-        self, sites: Mapping[WebhookSite, list[PayloadShapeChangeSpec]], root: Path
+        self, sites: Mapping[WebhookSite, list[PayloadShapeChangeSpec]], root: Path, version: str
     ) -> CheckResult:
         """Run each rewritten handler once on its event's `to_version` fixture (decision 5).
 
@@ -608,7 +615,6 @@ class StaticVerifier:
             "verifier.webhooks", ran=ran, failed=failing, errors=len(errors), skipped=len(skipped)
         )
         details = [*failures, *errors, *skipped][:_MAX_DETAILS]
-        version = self._spec_version
         if failing:
             verb = "does" if failing == 1 else "do"
             summary = f"{_plural(failing, 'webhook handler', 'webhook handlers')} {verb} not "
@@ -651,6 +657,7 @@ class StaticVerifier:
 
     def _contract(
         self,
+        version: str,
         tests: CheckResult,
         violations: list[ContractViolation],
         seen: frozenset[OperationRef],
@@ -683,12 +690,12 @@ class StaticVerifier:
             details.append(f"{record_errors} requests could not be recorded")
         if violations:
             noun = "request" if len(violations) == 1 else "requests"
-            summary = f"{len(violations)} {noun} violate the {self._spec_version} spec"
+            summary = f"{len(violations)} {noun} violate the {version} spec"
             return CheckResult(name="contract", status="failed", summary=summary, details=details)
         if missing or record_errors:
             summary = missing[0] if missing else "some requests could not be recorded"
             return CheckResult(name="contract", status="failed", summary=summary, details=details)
-        summary = f"{checked} requests matched the {self._spec_version} spec"
+        summary = f"{checked} requests matched the {version} spec"
         if from_source:
             noun = "SDK call" if from_source == 1 else "SDK calls"
             summary += f"; {from_source} {noun} checked from source"

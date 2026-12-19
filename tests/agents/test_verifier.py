@@ -61,6 +61,13 @@ def _new_spec() -> dict[str, Any]:
     return load_spec_document(NEW_SPEC)
 
 
+def _spec_with_its_own_version() -> dict[str, Any]:
+    """Like GitHub's OpenAPI file, whose `info.version` (1.1.4) is not the API version."""
+    spec = _new_spec()
+    spec["info"]["version"] = "1.1.4"
+    return spec
+
+
 async def _fixed_state(repo: Path, *, to_pointer: str = "/payment_method") -> RunState:
     state = RunState(repo=repo, workspace=repo)
     [event, _webhook] = await StaticWatcher(load_manifest(MANIFEST)).watch(state)
@@ -185,7 +192,7 @@ def test_contract_fails_when_a_request_still_sends_the_old_field_under_a_lenient
 ) -> None:
     state = asyncio.run(_fixed_state(sample_git_repo))
     asyncio.run(run_git(["checkout", "--", "acme_shop/checkout.py"], cwd=sample_git_repo))
-    spec = _new_spec()
+    spec = _spec_with_its_own_version()
     del spec["components"]["schemas"]["CreateChargeRequest"]["additionalProperties"]
     spec["components"]["schemas"]["CreateChargeRequest"]["required"].remove("payment_method")
     assert state.patch is not None
@@ -195,6 +202,7 @@ def test_contract_fails_when_a_request_still_sends_the_old_field_under_a_lenient
     contract = report.check("contract")
     assert contract is not None
     assert contract.status == "failed"
+    assert contract.summary.endswith(" violate the 2026-11-01 spec")
     assert any("still sends /source" in d for d in contract.details)
     assert not report.passed
 
@@ -485,7 +493,7 @@ def test_webhooks_check_passes_for_a_correct_rewrite(tmp_path: Path) -> None:
     assert fixed.patch is not None
     assert [o.status for o in fixed.patch.outcomes] == ["applied", "applied"]
 
-    report = _verify_webhooks(fixed)
+    report = _verify_webhooks(fixed, _spec_with_its_own_version())
 
     assert [c.name for c in report.checks] == [
         "secret_guard",
@@ -501,6 +509,19 @@ def test_webhooks_check_passes_for_a_correct_rewrite(tmp_path: Path) -> None:
     )
     # A handler sends no request: its site is not an unreached call site.
     assert _status(report, "contract") == "passed"
+
+
+def test_without_a_manifest_version_the_summaries_name_the_specs_own(tmp_path: Path) -> None:
+    repo = _webhook_repo(tmp_path, {"shop/__init__.py": "", "shop/hooks.py": TABLE_HOOKS})
+    state = _webhook_state(repo, [("shop/hooks.py", 1, 1)])
+    assert state.events == []
+
+    report = _verify_webhooks(state, _spec_with_its_own_version())
+
+    contract = report.check("contract")
+    assert contract is not None
+    assert contract.summary == "0 requests matched the 1.1.4 spec"
+    assert _webhooks(report)[1] == "1 webhook handler does not match the 1.1.4 payload"
 
 
 def test_webhooks_check_fails_for_a_stale_read(tmp_path: Path) -> None:
@@ -1060,7 +1081,7 @@ def _sdk_fix_state(repo: Path, call: str) -> RunState:
 
 def _sdk_contract(tmp_path: Path, call: str) -> tuple[str, str, list[str]]:
     repo = _webhook_repo(tmp_path, {"shop/__init__.py": "", "shop/pay.py": ""})
-    report = _verify_webhooks(_sdk_fix_state(repo, call))
+    report = _verify_webhooks(_sdk_fix_state(repo, call), _spec_with_its_own_version())
     check = report.check("contract")
     assert check is not None
     return check.status, check.summary, check.details

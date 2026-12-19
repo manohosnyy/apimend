@@ -14,6 +14,7 @@ All notable changes to apimend are documented here. The format follows
 ### Fixed
 
 - With a model, an SDK call that doesn't send the changed field is no longer listed as "needs a human". The scan had ruled it out, but the model could report it again; HTTP calls were already protected.
+- The contract and webhook check summaries in a PR name the API version the manifest migrates to ("3 requests matched the 2026-03-10 spec"), not the version written in the provider's OpenAPI file, which for GitHub is 1.1.4.
 
 ## [0.5.1] - 2026-12-19
 

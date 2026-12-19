@@ -166,7 +166,8 @@ def find_sdk_calls_in_source(source: str, file: str, symbols: Sequence[str]) -> 
 
     `import pkg`, `import pkg as p`, `from pkg import A`, `from pkg import A as X` and
     `from pkg.A import b` are followed, and so are the SDK's own client objects
-    (`client = OpenAI()`, `sdk_clients`); other rebindings and returned objects are not.
+    (`client = OpenAI()`) and the objects stripe-python returns (`intent.confirm()`), both in
+    `sdk_clients`; other rebindings are not.
     """
     wanted = frozenset(symbols)
     packages = {symbol.split(".", 1)[0] for symbol in wanted}
@@ -176,8 +177,7 @@ def find_sdk_calls_in_source(source: str, file: str, symbols: Sequence[str]) -> 
     aliases = _aliases(root)
     if not aliases:
         return []
-    calls: list[SdkCall] = []
-    styles: dict[tuple[int, int], CallStyle] = {}
+    calls: list[sdk_clients.ClientCall] = []
     for call in root.find_all(kind="call"):
         function = call.field("function")
         chain = _dotted(function) if function is not None else None
@@ -187,19 +187,25 @@ def find_sdk_calls_in_source(source: str, file: str, symbols: Sequence[str]) -> 
         if symbol not in wanted:
             continue
         start = call.range().start
-        calls.append(
-            SdkCall(file=file, line=start.line + 1, column=start.column + 1, symbol=symbol)
+        calls.append(sdk_clients.ClientCall(start.line + 1, start.column + 1, symbol))
+    calls += sdk_clients.find_client_calls(source, aliases, wanted)
+    calls += sdk_clients.find_returned_object_calls(source, aliases, wanted)
+    return _with_fields(source, file, calls)
+
+
+def _with_fields(source: str, file: str, calls: list[sdk_clients.ClientCall]) -> list[SdkCall]:
+    """`calls`, sorted, with the fields each one sends where its source shows them."""
+    calls = sorted(calls, key=lambda c: (c.line, c.column, c.symbol))
+    readable: list[tuple[int, int, CallStyle]] = [
+        (c.line, c.column, c.style) for c in calls if c.style is not None
+    ]
+    fields = iter(body_keys(source, readable) if readable else [])
+    return [
+        SdkCall(file=file, line=c.line, column=c.column, symbol=c.symbol).model_copy(
+            update=_keys(next(fields) if c.style is not None else None)
         )
-    for c in sdk_clients.find_client_calls(source, aliases, wanted):
-        calls.append(SdkCall(file=file, line=c.line, column=c.column, symbol=c.symbol))
-        styles[(c.line, c.column)] = c.style or "sdk"
-    if not calls:
-        return calls
-    calls.sort(key=lambda c: (c.line, c.column))
-    found = body_keys(
-        source, [(c.line, c.column, styles.get((c.line, c.column), "sdk")) for c in calls]
-    )
-    return [c.model_copy(update=_keys(k)) for c, k in zip(calls, found, strict=True)]
+        for c in calls
+    ]
 
 
 def find_unfollowed_calls(root: Path, symbols: Sequence[str]) -> list[SdkCall]:
@@ -225,17 +231,21 @@ def find_unfollowed_calls_in_source(
     """`find_unfollowed_calls` in one module, with the fields each call sends where its
     source shows them."""
     leads = sdk_clients.find_unfollowed_calls(source, import_aliases(source), symbols)
-    leads.sort(key=lambda c: (c.line, c.column, c.symbol))
-    readable: list[tuple[int, int, CallStyle]] = [
-        (c.line, c.column, c.style) for c in leads if c.style is not None
-    ]
-    fields = iter(body_keys(source, readable) if readable else [])
-    return [
-        SdkCall(file=file, line=c.line, column=c.column, symbol=c.symbol).model_copy(
-            update=_keys(next(fields) if c.style is not None else None)
-        )
-        for c in leads
-    ]
+    return _with_fields(source, file, leads)
+
+
+def find_unfollowed_object_calls(root: Path, symbols: Sequence[str]) -> list[SdkCall]:
+    """Calls named like one of `symbols` on an object whose class the source doesn't show
+    (`sdk_clients.find_unfollowed_object_calls`), where it shows a field they send. Leads,
+    never call sites; only modules that mention the package are read, and no test files."""
+    packages = {symbol.split(".", 1)[0] for symbol in symbols}
+    found: list[SdkCall] = []
+    for rel, source in iter_python_sources(root) if packages else ():
+        if is_test_file(rel) or not any(package in source for package in packages):
+            continue
+        leads = sdk_clients.find_unfollowed_object_calls(source, import_aliases(source), symbols)
+        found += [c for c in _with_fields(source, rel, leads) if c.body_keys or c.optional_keys]
+    return found
 
 
 def _keys(fields: Fields | None) -> dict[str, tuple[str, ...] | None]:

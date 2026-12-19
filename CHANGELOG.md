@@ -6,6 +6,10 @@ All notable changes to apimend are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- `scan` finds calls on the objects stripe-python returns, without a model: `intent = stripe.PaymentIntent.retrieve(id)`, then `intent.confirm(...)`, or the two chained. If the code doesn't show where the object came from, the version-bump PR lists the call and is a draft, but only when the call names the changed field. `save()` is not scanned yet.
+
 ### Fixed
 
 - With a model, an SDK call that doesn't send the changed field is no longer listed as "needs a human". The scan had ruled it out, but the model could report it again; HTTP calls were already protected.

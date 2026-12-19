@@ -20,6 +20,10 @@ show the host), a client returned by a call or imported from another module stay
 are left to the LLM Analyst. `find_unfollowed_calls` names the calls that look like one of
 these, for a caller that must not miss any.
 
+stripe-python's objects make calls too: `intent.confirm()` is `stripe.PaymentIntent.confirm`.
+`find_returned_object_calls` adds those where every binding of the name, looked up the same
+way, is a stripe-python call that returns that class, or the call is chained to one.
+
 Calls are reported under the module-level symbols manifests name. openai-python's client has
 the module's own paths; stripe-python's doesn't (`stripe.PaymentIntent.modify` is
 `client.v1.payment_intents.update`), and `client_paths` derives them.
@@ -84,16 +88,42 @@ _STRIPE_NO_ID = frozenset(
 )
 
 
+# stripe-python's methods that return an object of their own class (17.2.0: checked on every
+# class of the bundled symbols).
+_STRIPE_RETURNS_OWN = frozenset(
+    {
+        "apply_customer_balance",
+        "cancel",
+        "capture",
+        "confirm",
+        "create",
+        "increment_authorization",
+        "migrate",
+        "modify",
+        "pause",
+        "reject",
+        "resume",
+        "retrieve",
+        "verify_microdeposits",
+    }
+)
+
+
 class _Sdk(NamedTuple):
     constructors: frozenset[str]
     host: str  # the provider's domain: it or any subdomain is the provider's API
     paths: Callable[[str], tuple[str, ...]]  # a symbol without its package -> client paths
+    returns_own: frozenset[str] = frozenset()  # methods that return their own class's object
+
+
+# Methods called on the class, not on an object of it.
+_STRIPE_NO_OBJECT = _STRIPE_NO_ID | {"modify", "retrieve"}
 
 
 # Per package, its client classes. `AzureOpenAI` is left out: it calls Azure, not OpenAI.
 SDK_CLIENTS: Mapping[str, _Sdk] = {
     "openai": _Sdk(frozenset({"OpenAI", "AsyncOpenAI"}), "openai.com", _own_path),
-    "stripe": _Sdk(frozenset({"StripeClient"}), "stripe.com", _stripe_paths),
+    "stripe": _Sdk(frozenset({"StripeClient"}), "stripe.com", _stripe_paths, _STRIPE_RETURNS_OWN),
 }
 # A StripeClient call takes no other keyword: an ORM's `user.subscriptions.create(plan=...)`
 # isn't one.
@@ -136,10 +166,11 @@ class _Scope:
     parent: _Scope | None
 
 
-# Per name: how many times it is bound, and the package of each client bound to it.
+# Per name: how many times it is bound, the package of each client bound to it, and the values.
 class _Bound(NamedTuple):
     counts: Counter[str]
     clients: Mapping[str, list[str]]
+    values: Mapping[str, list[ast.expr]] = {}  # what each name is assigned, where shown
 
     def package(self, name: str) -> str | None:
         """The package `name` is a client of, when every binding of it is one."""
@@ -181,12 +212,62 @@ def find_unfollowed_calls(
         return []
 
 
+def find_returned_object_calls(
+    source: str, aliases: Mapping[str, str], symbols: Collection[str]
+) -> list[ClientCall]:
+    """Calls to one of `symbols` on an object the SDK returned (`intent.confirm()`)."""
+    methods = _object_methods(symbols)
+    if not any(f".{name}" in source for name in methods):
+        return []
+    try:
+        calls = list(_Module(ast.parse(source), aliases).object_calls(methods))
+        return _in_characters(source, calls)
+    except (SyntaxError, ValueError, RecursionError, MemoryError):
+        return []
+
+
+def find_unfollowed_object_calls(
+    source: str, aliases: Mapping[str, str], symbols: Collection[str]
+) -> list[ClientCall]:
+    """Calls named like one of `symbols` on an object nothing shows the class of. The name
+    proves little (`payment.confirm()` is often a database record's), so a caller needs more,
+    such as the field the call sends. Leads, never call sites."""
+    acting = [s for s in symbols if s.rpartition(".")[2] not in _STRIPE_NO_OBJECT]
+    methods = _object_methods(acting)
+    if not any(f".{name}" in source for name in methods):
+        return []
+    try:
+        module = _Module(ast.parse(source), aliases)
+        return _in_characters(source, list(module.unfollowed_object_calls(methods)))
+    except (SyntaxError, ValueError, RecursionError, MemoryError):
+        return []
+
+
+# Per method name, `_async` included, the symbol it is on each class: `confirm` ->
+# {"stripe.PaymentIntent": "stripe.PaymentIntent.confirm"}.
+_Methods = Mapping[str, Mapping[str, str]]
+
+
+def _object_methods(symbols: Collection[str]) -> _Methods:
+    methods: dict[str, dict[str, str]] = {}
+    for symbol in sorted(symbols):
+        owner, _, method = symbol.rpartition(".")
+        package, _, resource = owner.partition(".")
+        sdk = SDK_CLIENTS.get(package)
+        if sdk is None or not sdk.returns_own or not resource:
+            continue
+        for name in (method, f"{method}_async"):
+            methods.setdefault(name, {})[owner] = symbol
+    return methods
+
+
 class _Module:
     def __init__(self, module: ast.Module, aliases: Mapping[str, str]) -> None:
         self._module = module
         self._aliases = aliases
         self._names: dict[int, _Bound] = {}
         self._attributes: dict[int, _Bound] = {}
+        self._objects: dict[tuple[int, str], str | None] = {}
         self._shared = {
             name
             for node in ast.walk(module)
@@ -263,6 +344,85 @@ class _Module:
             style = _style(symbol.split(".", 1)[0], path) if chain is not None else None
             yield ClientCall(call.lineno, call.col_offset, symbol, style)
 
+    def object_calls(self, methods: _Methods) -> Iterator[ClientCall]:
+        """Calls to `methods` on an object of their class, with `ast`'s byte columns."""
+        for call, owner, style in self._method_calls(methods):
+            symbol = methods[call.attr].get(owner) if owner is not None else None
+            if symbol is not None:
+                yield ClientCall(call.lineno, call.col_offset, symbol, style)
+
+    def unfollowed_object_calls(self, methods: _Methods) -> Iterator[ClientCall]:
+        """Calls named like `methods` on an object of no known class, likewise."""
+        for call, owner, style in self._method_calls(methods):
+            chain = _chain(call)
+            if owner is None and (chain is None or chain[0] not in self._aliases):
+                for symbol in methods[call.attr].values():
+                    yield ClientCall(call.lineno, call.col_offset, symbol, style)
+
+    def _method_calls(
+        self, methods: _Methods
+    ) -> Iterator[tuple[ast.Attribute, str | None, CallStyle]]:
+        """Each call whose method is named in `methods`: its function, the SDK class of the
+        object it is made on where the source shows it, and how to find its arguments."""
+        producers = _producers({owner for owners in methods.values() for owner in owners})
+        for node, scope in self._nodes():
+            if not isinstance(node, ast.Call) or not isinstance(node.func, ast.Attribute):
+                continue
+            if node.func.attr not in methods:
+                continue
+            value = node.func.value
+            if isinstance(value, ast.Name):
+                yield node.func, self._object(value.id, scope, producers), "sdk"
+            else:
+                style = "sdk" if _chain(value) is not None else "chained"
+                yield node.func, self._returned(value, scope, producers), style
+
+    def _object(self, name: str, scope: _Scope, producers: Mapping[str, str]) -> str | None:
+        """The SDK class `name` is an object of where `scope` reads it: every binding of it is
+        a call that returns one, `None`, or a method of the object that returns it again."""
+        if name in self._shared:
+            return None
+        current: _Scope | None = scope
+        while current is not None:
+            if current is scope or not isinstance(current.node, ast.ClassDef):
+                bound = self._bound(current.node)
+                if bound.counts[name]:
+                    key = (id(current.node), name)
+                    if key not in self._objects:
+                        self._objects[key] = self._bound_object(name, bound, current, producers)
+                    return self._objects[key]
+            current = current.parent
+        return None
+
+    def _bound_object(
+        self, name: str, bound: _Bound, scope: _Scope, producers: Mapping[str, str]
+    ) -> str | None:
+        values = bound.values.get(name, [])
+        if len(values) != bound.counts[name]:
+            return None
+        found = {
+            self._returned(value, scope, producers)
+            for value in values
+            if not _is_none(value) and not _returns_itself(value, name)
+        }
+        return found.pop() if len(found) == 1 else None
+
+    def _returned(self, value: ast.expr, scope: _Scope, producers: Mapping[str, str]) -> str | None:
+        """The SDK class of the object `value` returns, when it is a call that shows it."""
+        if isinstance(value, ast.Await):
+            value = value.value
+        chain = _chain(value.func) if isinstance(value, ast.Call) else None
+        if chain is None:
+            return None
+        if chain[0] in self._aliases:
+            return _returned_class(".".join([self._aliases[chain[0]], *chain[1:]]))
+        found = self._on_client(chain, scope)
+        if found is None:
+            return None
+        # A path no known class has still shows that the object is none of those.
+        path = f"{found[0]}:{found[1]}"
+        return producers.get(path, path)
+
     def _name(self, name: str, scope: _Scope) -> str | None:
         """The package `name` is a client of where `scope` reads it."""
         if name in self._shared:
@@ -293,8 +453,13 @@ class _Module:
     def _bound(self, node: ast.AST) -> _Bound:
         if id(node) not in self._names:
             clients: dict[str, list[str]] = {}
+            values: dict[str, list[ast.expr]] = {}
             counts = bindings(node)
             for child in children_in_scope(node):
+                if not isinstance(child, ast.withitem):  # `__enter__` may return another object
+                    for target, value in _assigned(child):
+                        if isinstance(target, ast.Name):
+                            values.setdefault(target.id, []).append(value)
                 for target, package in self._client_targets(child):
                     if isinstance(target, ast.Name):
                         clients.setdefault(target.id, []).append(package)
@@ -304,7 +469,7 @@ class _Module:
                     and isinstance(child.target, ast.Name)
                 ):
                     counts[child.target.id] -= 1  # `client: OpenAI` alone binds nothing
-            self._names[id(node)] = _Bound(counts, clients)
+            self._names[id(node)] = _Bound(counts, clients, values)
         return self._names[id(node)]
 
     def _class_attributes(self, node: ast.ClassDef) -> _Bound:
@@ -334,14 +499,7 @@ class _Module:
 
     def _client_targets(self, node: ast.AST) -> Iterator[tuple[ast.expr, str]]:
         """What `node` binds to a new client, with the client's package."""
-        pairs: list[tuple[ast.expr, ast.expr]] = []
-        if isinstance(node, ast.Assign):
-            pairs = [(target, node.value) for target in node.targets]
-        elif isinstance(node, (ast.AnnAssign, ast.NamedExpr)) and node.value is not None:
-            pairs = [(node.target, node.value)]
-        elif isinstance(node, ast.withitem) and node.optional_vars is not None:
-            pairs = [(node.optional_vars, node.context_expr)]
-        for target, value in pairs:
+        for target, value in _assigned(node):
             if (package := self._constructed(value)) is not None:
                 yield target, package
 
@@ -364,6 +522,51 @@ class _Module:
             if keyword.arg in ("provider", "base_addresses") and not _is_none(keyword.value):
                 return None
         return package
+
+
+def _assigned(node: ast.AST) -> list[tuple[ast.expr, ast.expr]]:
+    """What `node` binds, each with its value; a `with` item's value is its context."""
+    if isinstance(node, ast.Assign):
+        return [(target, node.value) for target in node.targets]
+    if isinstance(node, (ast.AnnAssign, ast.NamedExpr)) and node.value is not None:
+        return [(node.target, node.value)]
+    if isinstance(node, ast.withitem) and node.optional_vars is not None:
+        return [(node.optional_vars, node.context_expr)]
+    return []
+
+
+def _returned_class(called: str) -> str | None:
+    """The class of the object a call to the dotted name `called` returns: the class itself
+    (`stripe.PaymentIntent(...)`), or a method of it that returns its own object."""
+    owner, _, name = called.rpartition(".")
+    sdk = SDK_CLIENTS.get(called.split(".", 1)[0])
+    if sdk is None or not sdk.returns_own or not owner:
+        return None
+    if name[:1].isupper():
+        return called
+    return owner if name.removesuffix("_async") in sdk.returns_own and "." in owner else None
+
+
+def _producers(owners: Collection[str]) -> dict[str, str]:
+    """The client calls (`<package>:<path>`) that return an object of one of `owners`, each
+    with its class."""
+    return {
+        f"{package}:{path}": owner
+        for owner in owners
+        for package in [owner.split(".", 1)[0]]
+        for method in SDK_CLIENTS[package].returns_own
+        for path in client_paths(f"{owner}.{method}")
+    }
+
+
+def _returns_itself(value: ast.expr, name: str) -> bool:
+    """`intent.confirm(...)` assigned to `intent`: an object of the class it already had."""
+    if isinstance(value, ast.Await):
+        value = value.value
+    chain = _chain(value.func) if isinstance(value, ast.Call) else None
+    if chain is None or len(chain) != 2 or chain[0] != name:
+        return False
+    return chain[1].removesuffix("_async") in _STRIPE_RETURNS_OWN
 
 
 def _is_host(value: ast.expr, host: str) -> bool:

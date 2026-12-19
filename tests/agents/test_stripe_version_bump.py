@@ -211,11 +211,61 @@ def test_a_call_on_a_client_that_is_not_followed_makes_a_draft(
     call = f"{CHECKOUT} (billing.py:{line})"
     assert impact.unscanned_calls == [call]
     assert impact.notes == [
-        f"{call} may be called on a client the scan can't follow: check it against this "
+        f"{call} may be called on a client or object the scan can't follow: check it against this "
         "release's changes"
     ]
     assert decision.action == "draft_pr"
     assert decision.reasons[-1].endswith(f"these calls are made on: {call}")
+
+
+CONFIRM = "stripe.PaymentIntent.confirm"
+
+
+@pytest.mark.parametrize(
+    ("body", "listed"),
+    [
+        # `payment_method_types` is what the release removes from a confirmation.
+        ("intent.confirm(payment_method_types=['card'])", True),
+        ("get_intent().confirm(payment_method_types=['card'])", True),
+        ("intent.confirm()", False),  # pretix: as often a database record's method
+        ("intent.confirm(**params)", False),
+        ("intent.confirm(return_url='u')", False),
+        ("sub.resume(db)", False),  # robosystems
+        ("customer.delete_discount(reason='x')", False),  # only the response changes
+    ],
+)
+def test_a_call_on_an_object_of_an_unknown_class_is_listed_when_it_shows_the_field(
+    tmp_path: Path, body: str, listed: bool
+) -> None:
+    billing = API_VERSION + f"\n\ndef act(intent, sub, customer, params, db):\n    return {body}\n"
+    line = billing.count("\n")
+
+    state, decision = _run(_repo(tmp_path, billing))
+
+    calls = [f"{CONFIRM} (billing.py:{line})"] if listed else []
+    assert state.impacts[0].unscanned_calls == calls
+    assert decision.action == ("draft_pr" if listed else "pr")
+
+
+def test_another_change_finds_its_call_on_a_returned_object(tmp_path: Path) -> None:
+    billing = API_VERSION + (
+        "\n\ndef act(pi):\n"
+        "    intent = stripe.PaymentIntent.retrieve(pi)\n"
+        "    intent.confirm(return_url='u')\n"
+        "    intent.confirm(payment_method_types=['card'])\n"
+    )
+    repo = _repo(tmp_path, billing)
+    state = RunState(repo=repo, workspace=repo)
+
+    async def scenario() -> list[ImpactReport]:
+        watched = state.model_copy(update={"events": await _events(state)})
+        analyst = StaticAnalyst(load_spec(SPEC))
+        return [await analyst.analyze(e, watched) for e in watched.events]
+
+    reports = asyncio.run(scenario())
+    sites = [(s.client, s.line) for r in reports for s in r.call_sites if r.change_id != BUMP]
+    assert sites == [(CONFIRM, billing.count("\n"))]
+    assert [c for r in reports for c in r.unscanned_calls] == []
 
 
 def test_another_change_finds_its_call_on_a_client(tmp_path: Path) -> None:

@@ -155,3 +155,38 @@ def test_stripe_releases_chain_without_a_gap() -> None:
             earlier.id,
             later.id,
         )
+
+
+OPENAI = PROVIDERS / "openai" / "openai-2026-12-01.yaml"
+
+
+def test_openai_changes_name_their_python_sdk_call() -> None:
+    for change in load_manifest(OPENAI).changes:
+        target = change.target
+        assert target.type == "operation"
+        symbols = target.sdk_symbols.get("python", [])
+        assert symbols, change.id
+        assert all(s.startswith("openai.") for s in symbols), change.id
+
+
+def test_openai_prompt_and_evals_sdk_calls_are_sites() -> None:
+    from apimend.tools.code_search import find_sdk_calls_in_source
+
+    source = (
+        "import openai\n"
+        'openai.responses.create(prompt={"id": "pmpt_1"})\n'
+        'openai.evals.runs.output_items.list("run_1", eval_id="eval_1")\n'
+    )
+    symbols = [
+        s
+        for c in load_manifest(OPENAI).changes
+        if c.target.type == "operation"
+        for s in c.target.sdk_symbols["python"]
+    ]
+
+    calls = find_sdk_calls_in_source(source, "app.py", symbols)
+
+    assert [(c.line, c.symbol) for c in calls] == [
+        (2, "openai.responses.create"),
+        (3, "openai.evals.runs.output_items.list"),
+    ]

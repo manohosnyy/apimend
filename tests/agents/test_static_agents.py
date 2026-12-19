@@ -332,6 +332,17 @@ def test_a_removed_field_reaches_only_calls_that_may_send_it(tmp_path: Path) -> 
     assert _sites(tmp_path, code) == [4, 6, 8]
 
 
+def test_a_deprecated_field_reaches_only_calls_that_may_send_it(tmp_path: Path) -> None:
+    code = (
+        f'    requests.post({CHARGES}, json={{"amount": 1, "source": "tok"}})\n'  # 4: sends it
+        f'    requests.post({CHARGES}, json={{"amount": 1}})\n'  # 5: certainly not
+        "    acmepay.Charge.create(amount=1)\n"  # 6: certainly not
+        "    acmepay.Charge.create(**extra)\n"  # 7: unknown
+    )
+    for kind in ("request-property-deprecated", "request-property-deprecated-with-sunset"):
+        assert _sites(tmp_path, code, kind=kind) == [4, 7], kind
+
+
 def test_a_removed_field_reaches_only_sdk_calls_that_may_send_it(tmp_path: Path) -> None:
     code = (
         '    acmepay.Charge.create(amount=1, source="tok")\n'  # 4

@@ -8,6 +8,8 @@ All notable changes to apimend are documented here. The format follows
 
 ### Changed
 
+- The bundled `openai/openai-2026-12-01` manifest is reviewed and now `community`. It drops 3 realtime `noise_reduction` changes OpenAI's changelog doesn't name, and reports the calls hit by OpenAI's 2026-11-30 shutdown of reusable prompts (`prompt`) and the Evals API: 17 `report_only` changes, each naming its openai-python call.
+- A deprecated request-body field flags only the calls that may send it.
 - The README links a merged real-world fix, and the guide and example workflows say to start manual runs from the default branch, since `prepare` refuses other commits.
 
 ### Fixed

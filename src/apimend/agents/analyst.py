@@ -53,9 +53,10 @@ from apimend.tools.code_search import (
     find_http_calls,
     find_sdk_calls,
     find_unfollowed_calls,
+    find_unfollowed_object_calls,
     locate_call,
 )
-from apimend.tools.field_changes import may_be_affected
+from apimend.tools.field_changes import may_be_affected, shows_field
 from apimend.tools.http_resolver import ResolvedCall, resolve_call
 from apimend.tools.openapi_spec import SpecIndex
 from apimend.tools.pinned_versions import SDK_PINS, find_sdk_pins
@@ -118,8 +119,8 @@ class StaticAnalyst:
             change_id=event.change_id,
             call_sites=sites,
             notes=[
-                f"{call} may be called on a client the scan can't follow: check it against this "
-                "release's changes"
+                f"{call} may be called on a client or object the scan can't follow: check it "
+                "against this release's changes"
                 for call in unscanned
             ],
             unscanned_calls=unscanned,
@@ -131,7 +132,8 @@ class StaticAnalyst:
         """For a release's version bump, where the repo sets the old version through the
         provider's SDK: a site each, since `"*"` names no SDK call. And the calls another
         change of the release may break that look made on an SDK client the scan can't
-        follow, so no site says so."""
+        follow, or on an object of an unknown class when they show the changed field
+        (`payment.confirm()` alone is often a database record's), so no site says so."""
         root = state.source_dir
         bumps = [t for t in event.transforms if isinstance(t, BumpVersionSpec) and t.header]
         if not bumps:
@@ -158,11 +160,15 @@ class StaticAnalyst:
         ]
         symbols = sorted({s for e in others for s in e.sdk_symbols})
         leads = await asyncio.to_thread(find_unfollowed_calls, root, symbols)
-        unscanned = [
-            f"{c.symbol} ({c.file}:{c.line})"
-            for c in leads
-            if any(c.symbol in e.sdk_symbols and may_be_affected(e, c) for e in others)
+        objects = await asyncio.to_thread(find_unfollowed_object_calls, root, symbols)
+        found = [
+            c
+            for rule, calls in ((may_be_affected, leads), (shows_field, objects))
+            for c in calls
+            if any(c.symbol in e.sdk_symbols and rule(e, c) for e in others)
         ]
+        found.sort(key=lambda c: (c.file, c.line, c.column, c.symbol))
+        unscanned = [f"{c.symbol} ({c.file}:{c.line})" for c in found]
         return sites, list(dict.fromkeys(unscanned))
 
     async def _analyze_sdk(self, event: ChangeEvent, root: Path) -> ImpactReport:

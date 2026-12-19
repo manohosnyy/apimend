@@ -53,13 +53,25 @@ def may_be_affected(event: ChangeEvent, call: HttpCall | SdkCall) -> bool:
     keys = call.body_keys
     if keys is None or event.location != "request.body" or not event.pointer.startswith("/"):
         return True
-    segments = [s.replace("~1", "/").replace("~0", "~") for s in event.pointer[1:].split("/")]
-    may_send = segments[0] in keys or segments[0] in call.optional_keys
     if event.kind in SENT_FIELD_KINDS:
-        return may_send
+        return shows_field(event, call)
     if event.kind in REQUIRED_FIELD_KINDS:
-        return may_send if len(segments) > 1 else segments[0] not in keys
+        nested = "/" in event.pointer[1:]
+        return shows_field(event, call) if nested else _top_level(event) not in keys
     return True
+
+
+def shows_field(event: ChangeEvent, call: HttpCall | SdkCall) -> bool:
+    """True when `call`'s source names the request-body field `event` changes, or the parent
+    of a nested one, among those it sends or may send."""
+    if event.location != "request.body" or not event.pointer.startswith("/"):
+        return False
+    return _top_level(event) in (*(call.body_keys or ()), *call.optional_keys)
+
+
+def _top_level(event: ChangeEvent) -> str:
+    """The first name in the pointer: `a` for `/a/b`."""
+    return event.pointer[1:].split("/", 1)[0].replace("~1", "/").replace("~0", "~")
 
 
 def sdk_call_at(

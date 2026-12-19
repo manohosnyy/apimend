@@ -15,6 +15,8 @@ the source shows all of them, and None otherwise. `Fields.sure` are always sent;
 - an SDK call: its keyword argument names (a trailing `_`, as in `from_`, dropped), since
   SDKs send their keyword arguments as body fields, plus the keys of a `**name` read by
   the same rules as `json=name`; a `*`, or a `**` of anything else, makes it unknown;
+- a call on an object an SDK call returned (`intent.confirm(...)`, or chained to that call):
+  the same;
 - a call on a `StripeClient`: the keys of its `params` argument (by keyword or position),
   read by the same rules as `json=`. No `params` sends no field.
 
@@ -35,7 +37,7 @@ from apimend.tools.url_values import FunctionNames, function_chains
 
 _Function = ast.FunctionDef | ast.AsyncFunctionDef | ast.Lambda
 
-CallStyle = Literal["verb", "generic", "sdk", "params", "id_params"]
+CallStyle = Literal["verb", "generic", "sdk", "chained", "params", "id_params"]
 # The positional arguments an HTTP call may have before its body would be one: `post(url)`,
 # `request(method, url)`.
 _POSITIONAL = {"verb": 1, "generic": 2}
@@ -132,7 +134,7 @@ def body_keys(source: str, calls: Sequence[tuple[int, int, CallStyle]]) -> list[
         call = _the_call(at.get((line, column), []), style)
         if call is None:
             results.append(None)
-        elif style == "sdk":
+        elif style in ("sdk", "chained"):
             results.append(_keyword_names(call, lambda name, line=line: local_dict(line, name)))
         elif style in _PARAMS_AT:
             at_position = _PARAMS_AT[style]
@@ -147,9 +149,20 @@ def body_keys(source: str, calls: Sequence[tuple[int, int, CallStyle]]) -> list[
 
 def _the_call(candidates: list[ast.Call], style: CallStyle) -> ast.Call | None:
     """The scanned call among the calls starting at its position: `f(...).g()` starts
-    where `f(...)` does. An HTTP call is `name.method(...)`, an SDK call a dotted name."""
-    matches = [c for c in candidates if _dotted(c.func, sdk=style not in _POSITIONAL)]
+    where `f(...)` does. An HTTP call is `name.method(...)`, an SDK call a dotted name, a
+    chained one a method of what a call returns (`stripe.PaymentIntent.retrieve(x).confirm()`)."""
+    if style == "chained":
+        matches = [c for c in candidates if _on_returned(c.func)]
+    else:
+        matches = [c for c in candidates if _dotted(c.func, sdk=style not in _POSITIONAL)]
     return matches[0] if len(matches) == 1 else None
+
+
+def _on_returned(func: ast.expr) -> bool:
+    value = func.value if isinstance(func, ast.Attribute) else None
+    if isinstance(value, ast.Await):
+        value = value.value
+    return isinstance(value, ast.Call) and _dotted(value.func, sdk=True)
 
 
 def _dotted(func: ast.expr, *, sdk: bool) -> bool:

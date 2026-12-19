@@ -259,8 +259,11 @@ after them.
 This works for stripe-python too, wherever the code sets the version itself. The PR is a draft in
 two more cases: no test request sends the new version (the tests mock the SDK), or a call the
 release may break looks made on a `StripeClient` the scan can't follow, such as one passed in as a
-parameter or imported from another module. The PR lists those calls: check them before you merge.
-Calls on a client created in the same module or class are scanned like any other. If the code sets
+parameter or imported from another module. The same goes for a call on a Stripe object the scan
+can't follow, such as `intent.confirm(payment_method_types=[...])`, when it names the field that
+changes. The PR lists those calls: check them before you merge. Calls on a client created in the
+same module or class, or on an object a Stripe call returned in the same function or module, are
+scanned like any other. `save()` is not scanned. If the code sets
 no version, stripe-python sends its own, which changes when you upgrade the package.
 
 In the Action, copy

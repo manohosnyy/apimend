@@ -221,7 +221,9 @@ NO_PIN_REASON = "no pinned version in the code: nothing to bump"
 UNSENT_BUMP_REASON = (
     "version bump: no test request sent the new version, so only the source was checked"
 )
-UNSCANNED_REASON = "version bump: the scan can't follow the client these calls are made on: "
+UNSCANNED_REASON = (
+    "version bump: the scan can't follow the client or object these calls are made on: "
+)
 
 
 def _version_bump_decisions(
@@ -232,8 +234,8 @@ def _version_bump_decisions(
     left with `unresolved` sites, or handled by an item in `pending` that is no merged
     PR), the bump is at most a draft PR whose reason names them: the PR's fixes are only
     right on the new version, and the rest breaks on it. So it is when no test request sent
-    the new version, or when calls the release may break look made on an SDK client the
-    scan can't follow."""
+    the new version, or when calls the release may break look made on an SDK client
+    or object the scan can't follow."""
     bumps = {e.change_id for e in state.events if is_version_bump(e)}
     if not bumps:
         return decisions

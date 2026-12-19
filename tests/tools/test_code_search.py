@@ -251,6 +251,233 @@ def test_find_sdk_calls_ignores_lookalikes() -> None:
     assert find_sdk_calls_in_source(source, "app.py", SDK) == []
 
 
+OPENAI_SDK = ["openai.responses.create", "openai.evals.runs.create"]
+
+
+def _openai_lines(source: str) -> list[tuple[int, int, str]]:
+    calls = find_sdk_calls_in_source(dedent(source), "app.py", OPENAI_SDK)
+    return [(c.line, c.column, c.symbol) for c in calls]
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        # a module client used in a function, sync and async
+        """\
+        from openai import OpenAI
+        client = OpenAI()
+        def ask():
+            return client.responses.create(input="hi")
+        """,
+        """\
+        import openai
+        client = openai.AsyncOpenAI(api_key=KEY, timeout=5)
+        async def ask():
+            return client.responses.create(input="hi")
+        """,
+        # local, annotated, aliased
+        """\
+        from openai import OpenAI as Client
+        def ask():
+            client: Client = Client()
+            return client.responses.create(input="hi")
+        """,
+        # a context manager
+        """\
+        from openai import AsyncOpenAI
+        async def ask():
+            async with AsyncOpenAI() as client:
+                return client.responses.create(input="hi")
+        """,
+        # every binding is a client
+        """\
+        from openai import OpenAI
+        client = OpenAI() if False else None
+        def ask(client=None):
+            client = None
+        def go():
+            if KEY: c = OpenAI(api_key=KEY)
+            else: c = OpenAI()
+            return c.responses.create(input="hi")
+        """,
+        # on self, with and without a bare annotation
+        """\
+        from openai import OpenAI
+        class Bot:
+            client: OpenAI
+            def __init__(self):
+                self.client = OpenAI()
+            def ask(self):
+                return self.client.responses.create(input="hi")
+        """,
+        """\
+        from openai import OpenAI
+        class Bot:
+            client = OpenAI()
+            def ask(self):
+                return self.client.responses.create(input="hi")
+        """,
+        # OpenAI's own hosts
+        """\
+        from openai import OpenAI
+        client = OpenAI(base_url="https://eu.api.openai.com/v1")
+        def ask():
+            return client.responses.create(input="hi")
+        """,
+    ],
+)
+def test_find_sdk_calls_on_a_client_object(source: str) -> None:
+    lines = dedent(source).splitlines()
+    (line,) = [i for i, text in enumerate(lines, 1) if ".responses.create(" in text]
+    column = lines[line - 1].index("return ") + len("return ") + 1
+
+    assert _openai_lines(source) == [(line, column, "openai.responses.create")]
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        # a parameter hides the module's client; its type proves no host
+        """\
+        from openai import OpenAI
+        client = OpenAI()
+        def ask(client):
+            return client.responses.create(input="hi")
+        """,
+        """\
+        from openai import OpenAI
+        def ask(client: OpenAI):
+            return client.responses.create(input="hi")
+        """,
+        # bound to something else too
+        """\
+        from openai import OpenAI
+        client = OpenAI()
+        client = wrap(client)
+        client.responses.create(input="hi")
+        """,
+        """\
+        from openai import OpenAI
+        client = OpenAI()
+        def reset():
+            global client
+            client = Fake()
+        client.responses.create(input="hi")
+        """,
+        # another provider behind the same SDK, or possibly one
+        """\
+        from openai import OpenAI
+        client = OpenAI(base_url="https://api.groq.com/openai/v1")
+        client.responses.create(input="hi")
+        """,
+        """\
+        from openai import OpenAI
+        client = OpenAI(base_url="https://openai.com.evil.example/v1")
+        client.responses.create(input="hi")
+        """,
+        """\
+        from openai import OpenAI
+        client = OpenAI(base_url=URL)
+        client.responses.create(input="hi")
+        """,
+        """\
+        from openai import OpenAI
+        client = OpenAI(**options)
+        client.responses.create(input="hi")
+        """,
+        """\
+        from openai import OpenAI
+        from openai.providers import bedrock
+        client = OpenAI(provider=bedrock(region="us-west-2"))
+        client.responses.create(input="hi")
+        """,
+        """\
+        from openai import AzureOpenAI
+        client = AzureOpenAI()
+        client.responses.create(input="hi")
+        """,
+        # same names, another package
+        """\
+        from other import OpenAI
+        import openai
+        client = OpenAI()
+        client.responses.create(input="hi")
+        """,
+        # `self.client` set to something else too, or in another class
+        """\
+        from openai import OpenAI
+        class Bot:
+            def __init__(self, client=None):
+                self.client = OpenAI()
+                if client: self.client = client
+            def ask(self):
+                return self.client.responses.create(input="hi")
+        """,
+        """\
+        from openai import OpenAI
+        class A:
+            def __init__(self):
+                self.client = OpenAI()
+        class B:
+            def ask(self):
+                return self.client.responses.create(input="hi")
+        """,
+        """\
+        from openai import OpenAI
+        class Bot:
+            def __init__(self):
+                self._client = OpenAI()
+            @property
+            def client(self):
+                return self._client
+            def ask(self):
+                return self.client.responses.create(input="hi")
+        """,
+        # a class attribute is not a name in its methods
+        """\
+        from openai import OpenAI
+        class Bot:
+            client = OpenAI()
+            def ask(self):
+                return client.responses.create(input="hi")
+        """,
+        # another operation
+        """\
+        from openai import OpenAI
+        client = OpenAI()
+        client.chat.completions.create(messages=[])
+        """,
+    ],
+)
+def test_find_sdk_calls_leaves_unproven_clients_alone(source: str) -> None:
+    assert _openai_lines(source) == []
+
+
+def test_client_calls_mix_with_module_calls_and_read_their_fields() -> None:
+    source = dedent(
+        """\
+        import openai
+        client = openai.OpenAI()
+        openai.responses.create(prompt={"id": "p"})
+        s = "é"; client.responses.create(model="m", input="hi"); client.evals.runs.create("e")
+        """
+    )
+    calls = find_sdk_calls_in_source(source, "app.py", OPENAI_SDK)
+
+    assert [(c.line, c.column, c.symbol, c.body_keys) for c in calls] == [
+        (3, 1, "openai.responses.create", ("prompt",)),
+        (4, 10, "openai.responses.create", ("input", "model")),
+        (4, 58, "openai.evals.runs.create", ()),
+    ]
+
+
+def test_hostile_client_sources_do_not_crash() -> None:
+    head = "from openai import OpenAI\nclient = OpenAI()\n"
+    for tail in ("client" + ".a" * 5000 + "()\n", "x = " + "1+" * 20000 + "1\n", "def (\n", "\0"):
+        source = head + "client.responses.create()\n" + tail
+        assert len(find_sdk_calls_in_source(source, "m.py", OPENAI_SDK)) <= 1
+
+
 def test_find_sdk_calls_walks_the_repo(tmp_path: Path) -> None:
     (tmp_path / "pkg").mkdir()
     (tmp_path / "pkg" / "a.py").write_text("import acmepay\nacmepay.Charge.create()\n")

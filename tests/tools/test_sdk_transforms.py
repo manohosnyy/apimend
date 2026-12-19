@@ -397,6 +397,24 @@ def test_apply_reports_an_unreadable_file(tmp_path: Path) -> None:
     ]
 
 
+def test_a_call_on_a_client_object_is_unresolved() -> None:
+    # The search follows `client = OpenAI()`; the rename leaves such a call for the Fixer.
+    source = _src(
+        """
+        from openai import OpenAI
+
+        client = OpenAI()
+        client.responses.create(input="hi")
+        """
+    )
+    new, edits = run(
+        source, from_symbol="openai.responses.create", to_symbol="openai.responses.generate"
+    )
+
+    assert new == source
+    assert statuses(edits) == ["unresolved"]
+
+
 def test_a_hostile_deep_chain_is_unresolved_not_a_crash(tmp_path: Path) -> None:
     source = "import acmepay\nacmepay.Charge.create()\nx = acmepay" + ".Charge" * 1000 + ".a()\n"
     (tmp_path / "deep.py").write_text(source)

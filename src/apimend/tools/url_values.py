@@ -31,16 +31,16 @@ _UNBOUNDED = 1_000_000  # a `global` / `nonlocal` declaration: any number of bin
 MAX_VALUE_CHARS = 4096
 
 
-def _children_in_scope(node: ast.AST) -> Iterator[ast.AST]:
+def children_in_scope(node: ast.AST) -> Iterator[ast.AST]:
     """Every node under `node` in its own scope: nested functions, lambdas and classes are
     yielded (they bind their name here) but not entered."""
     for child in ast.iter_child_nodes(node):
         yield child
         if not isinstance(child, _SCOPES):
-            yield from _children_in_scope(child)
+            yield from children_in_scope(child)
 
 
-def _bindings(scope: ast.AST) -> Counter[str]:
+def bindings(scope: ast.AST) -> Counter[str]:
     """How many times each name is bound in `scope` (a module or a function), counting
     every form of binding; a `global` or `nonlocal` name counts as unbounded."""
     counts: Counter[str] = Counter()
@@ -49,7 +49,7 @@ def _bindings(scope: ast.AST) -> Counter[str]:
         for arg in (*args.posonlyargs, *args.args, *args.kwonlyargs, args.vararg, args.kwarg):
             if arg is not None:
                 counts[arg.arg] += 1
-    for node in _children_in_scope(scope):
+    for node in children_in_scope(scope):
         if isinstance(node, ast.Name) and isinstance(node.ctx, (ast.Store, ast.Del)):
             counts[node.id] += 1
         elif isinstance(node, (*_FUNCTIONS, ast.ClassDef)):
@@ -72,7 +72,7 @@ def module_constants(module: ast.Module) -> dict[str, str]:
     declared_global = {
         name for node in ast.walk(module) if isinstance(node, ast.Global) for name in node.names
     }
-    counts = _bindings(module)
+    counts = bindings(module)
     constants: dict[str, str] = {}
     for stmt in module.body:
         target: ast.expr | None = None
@@ -119,9 +119,9 @@ class FunctionNames:
     """One function's bindings, computed once however many calls it holds."""
 
     def __init__(self, function: _Function) -> None:
-        self.counts = _bindings(function)
+        self.counts = bindings(function)
         self.assigned: dict[str, ast.expr | None] = {}
-        for node in _children_in_scope(function):
+        for node in children_in_scope(function):
             target: ast.expr | None = None
             value: ast.expr | None = None
             if isinstance(node, ast.Assign) and len(node.targets) == 1:

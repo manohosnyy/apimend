@@ -6,6 +6,10 @@ All notable changes to apimend are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- `scan` finds openai-python calls made on a client object without a model: `client = OpenAI()` or `AsyncOpenAI()`, at module level, in a function, in a `with` block or on `self`. A client with another `base_url` or `provider`, an `AzureOpenAI` client, and a client passed in as a parameter are still left to the model.
+
 ### Changed
 
 - The bundled `openai/openai-2026-12-01` manifest is reviewed and now `community`. It drops 3 realtime `noise_reduction` changes OpenAI's changelog doesn't name, and reports the calls hit by OpenAI's 2026-11-30 shutdown of reusable prompts (`prompt`) and the Evals API: 17 `report_only` changes, each naming its openai-python call.

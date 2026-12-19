@@ -40,9 +40,9 @@ _LOOPS = (
     ast.DictComp,
     ast.GeneratorExp,
 )
-# More saves of one name in one scope than this are not told apart: real code has a few,
-# and reading each one costs time.
-_MAX_SAVES = 100
+# Each save of an object reads every use of it in the scope. Past this many reads (say 100
+# saves and 200 uses) its saves are not told apart: hostile sources would cost minutes.
+_MAX_READS = 20_000
 
 _Position = tuple[int, int]  # line and byte column
 _Block = tuple[int, str]  # the statement list a statement is in: its owner and field
@@ -95,24 +95,24 @@ class SavedObjects:
         for name in names:
             self._uses.setdefault(name.id, []).append(self._use(name))
         self._changed = {name for name, uses in self._uses.items() if any(map(self._changes, uses))}
-        self._of: dict[tuple[str, ...], list[_Use]] = {}
-        self._crowded: dict[tuple[str, ...], SavedFields] = {}
+        self._of: dict[tuple[str, int], dict[tuple[str | None, ...], list[_Use]]] = {}
+        self._crowded: dict[tuple[str, ...], SavedFields | None] = {}
 
     def fields(self, call: ast.Call, base: Sequence[str]) -> SavedFields:
         """What `call`, a `save()` on the dotted name `base` in this scope, sends."""
         key, below = tuple(base), tuple(base[1:])
-        if key not in self._of:
-            self._of[key] = [
-                _Use(use.node, use.path[len(below) :])
-                for use in self._uses.get(base[0], [])
-                if use.path[: len(below)] == below
-            ]
-            if sum(use.path == ("save",) for use in self._of[key]) > _MAX_SAVES:
-                shown = (self._set_by(use)[0] for use in self._of[key])
+        uses = self._uses_of(base[0], below)
+        inner = self._nested.get(base[0], []) if not below else []
+        if key not in self._crowded:
+            saves = sum(use.path == ("save",) for use in uses)
+            self._crowded[key] = None
+            if saves * (len(uses) + len(inner)) > _MAX_READS:
+                shown = (self._set_by(use)[0] for use in uses)
                 self._crowded[key] = SavedFields(_NOTHING.union(*shown), complete=False)
-        if key in self._crowded:
-            return self._crowded[key]
-        uses, around = self._of[key], self._around(call)
+        crowded = self._crowded[key]
+        if crowded is not None:
+            return crowded
+        around = self._around(call)
         new = clean = _START  # the latest new object, and the latest with no change to send
         for use in uses:
             statement, fresh = self._starts_again(use, key)
@@ -130,12 +130,23 @@ class SavedObjects:
             # Whatever took the object before an earlier save may still change it.
             if not known and _runs_before(use.node, call, around, new):
                 complete = False
-        inner = self._nested.get(base[0], [])
         if any(_runs_before(scope, call, around, new) for scope in inner):
             complete = False
         return SavedFields(frozenset(names), complete)
 
     # Uses of a name ----------------------------------------------------------------
+
+    def _uses_of(self, name: str, below: tuple[str, ...]) -> list[_Use]:
+        """The uses of `name.<below>`, with what is read from it. Grouped once per depth, so
+        thousands of objects under one name each read only their own."""
+        depth = len(below)
+        if (name, depth) not in self._of:
+            grouped = self._of[(name, depth)] = {}
+            for use in self._uses.get(name, []):
+                if len(use.path) >= depth:
+                    own = _Use(use.node, use.path[depth:])
+                    grouped.setdefault(use.path[:depth], []).append(own)
+        return self._of[(name, depth)].get(below, [])
 
     def _use(self, name: ast.Name) -> _Use:
         node: _Reference = name

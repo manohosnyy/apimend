@@ -3,6 +3,7 @@ What counts as sent was checked on stripe-python 17.2.0."""
 
 from __future__ import annotations
 
+import time
 from pathlib import Path
 from textwrap import dedent, indent
 
@@ -197,3 +198,21 @@ def test_hostile_sources_stay_fast_and_do_not_crash() -> None:
     assert _calls(head + "c" + ".a" * 5000 + " = 1\nc.save()\n") is not None
     nested = "".join(" " * i + "if c.a:\n" for i in range(90))
     assert _calls(head + nested + " " * 90 + "c.save()\n") is not None
+
+
+def test_thousands_of_objects_under_one_name_are_read_in_linear_time() -> None:
+    """About 2 s; over 30 s when each save read every use of `c`."""
+    body = "".join(f"c.a{i}.x = 1\nc.a{i}.save()\n" for i in range(12_000))
+    source = "import stripe\nc = stripe.Customer.retrieve('c')\n" + body
+    start = time.perf_counter()
+    find_sdk_calls_in_source(source, "m.py", [CUSTOMER])
+    assert time.perf_counter() - start < 20
+
+
+@pytest.mark.parametrize(("sets", "saves", "body_keys"), [(5, 20, ()), (500, 50, None)])
+def test_a_name_with_too_much_to_read_shows_its_fields_but_is_not_complete(
+    sets: int, saves: int, body_keys: tuple[str, ...] | None
+) -> None:
+    head = "import stripe\nc = stripe.Customer.retrieve('c')\n"
+    call = _calls(head + "c.email = 'x'\n" * sets + "c.save()\n" * saves)[0]
+    assert (call.body_keys, call.optional_keys) == (body_keys, ("email",))

@@ -6,6 +6,8 @@ All notable changes to apimend are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.5.1] - 2026-12-19
+
 ### Added
 
 - The version bump of the bundled Stripe releases reaches repos that call Stripe only through stripe-python: `stripe.api_version`, `stripe_version=` on a call or on `StripeClient`, and `options={"stripe_version": ...}`, which `registry detect` now reads too. The PR is a draft when no test request sends the new version (a mocked SDK), or when a call the release may break looks made on a `StripeClient` the scan can't follow; the PR lists those calls.
@@ -17,6 +19,7 @@ All notable changes to apimend are documented here. The format follows
 - The bundled `openai/openai-2026-12-01` manifest is reviewed and now `community`. It drops 3 realtime `noise_reduction` changes OpenAI's changelog doesn't name, and reports the calls hit by OpenAI's 2026-11-30 shutdown of reusable prompts (`prompt`) and the Evals API: 17 `report_only` changes, each naming its openai-python call.
 - A deprecated request-body field flags only the calls that may send it.
 - The README links a merged real-world fix, and the guide and example workflows say to start manual runs from the default branch, since `prepare` refuses other commits.
+- The example workflows and the README pin `manohosnyy/apimend@v0.5.1`.
 
 ### Fixed
 
@@ -114,7 +117,8 @@ First public release.
 
 - Breaking: the Action moved from `action/` to the repository root (`uses: manohosnyy/apimend@...`). Existing SHA pins to `.../action@<sha>` keep working, but `uses: manohosnyy/apimend/action@main` no longer resolves.
 
-[Unreleased]: https://github.com/manohosnyy/apimend/compare/v0.5.0...HEAD
+[Unreleased]: https://github.com/manohosnyy/apimend/compare/v0.5.1...HEAD
+[0.5.1]: https://github.com/manohosnyy/apimend/compare/v0.5.0...v0.5.1
 [0.5.0]: https://github.com/manohosnyy/apimend/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/manohosnyy/apimend/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/manohosnyy/apimend/compare/v0.2.0...v0.3.0

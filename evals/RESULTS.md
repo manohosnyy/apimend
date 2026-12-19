@@ -252,3 +252,14 @@ Same command, after the review fixes rewrapped `agents/prompts/classify.md` at 1
 - All three runs made the same correct edit: `payment_method_types` became `allowed_payment_method_types` with its value unchanged, in both call styles, and nothing else changed. Tests, contract and Critic passed.
 - The repo's tests also pass on the real stripe-python 17.2.0, before the fix and with it.
 - Found, not fixed here: every report lists the third checkout call, which doesn't send the field, as "needs a human". The scan had ruled it out, but the LLM Analyst claimed it again: `LLMAnalyst` excludes cleared HTTP calls from the model's claims, not cleared SDK calls. The score doesn't count extra sites.
+
+### Re-run with cleared SDK calls excluded
+
+Same command, two runs in parallel, after `LLMAnalyst` also drops the model's claims on SDK calls the scan ruled out. No prompt changed.
+
+| run | verified | issues | bad PRs | repair rounds | cost | pass |
+|---|---:|---:|---:|---:|---:|---|
+| 1 | 3/3 | 0/0 | 0 | 0 | $0.0000 (7 unpriced) | yes |
+| 2 | 3/3 | 0/0 | 0 | 0 | $0.0000 (7 unpriced) | yes |
+
+- The third checkout call is no longer in either report; the edits are the same as before.

@@ -6,6 +6,10 @@ All notable changes to apimend are documented here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- With a model, an SDK call that doesn't send the changed field is no longer listed as "needs a human". The scan had ruled it out, but the model could report it again; HTTP calls were already protected.
+
 ## [0.5.1] - 2026-12-19
 
 ### Added

@@ -413,3 +413,33 @@ def test_a_call_that_cannot_send_the_removed_field_is_not_a_lead(repo: Path) -> 
     [prompt] = prompts
     assert "odd.py:2" not in prompt
     assert [s.file for s in report.call_sites] == ["app.py"]
+
+
+def test_an_sdk_call_that_cannot_send_the_removed_field_is_never_a_site(repo: Path) -> None:
+    """The scan read the call's fields, so the model can't bring it back (found on the
+    `stripe-client-methods` eval case, 2026-12-19). A call it can't read stays open."""
+    (repo / "sdk.py").write_text(
+        dedent(
+            """\
+            import acmepay
+
+            def pay(fields):
+                acmepay.Charge.create(
+                    amount=5,
+                )
+                acmepay.Charge.create(source="x")
+                other.Charge.create(amount=5)
+            """
+        ),
+        encoding="utf-8",
+    )
+    event = _event(repo).model_copy(update={"sdk_symbols": ["acmepay.Charge.create"]})
+    claims = [_site("sdk.py", line) for line in (4, 5, 7, 8)]
+    analyst = LLMAnalyst(
+        load_spec(OLD_SPEC), model=FunctionModel(_answer(claims)), budget=RunBudget(1)
+    )
+
+    report = asyncio.run(analyst.analyze(event, RunState(repo=repo)))
+
+    found = [(s.line, s.found_by) for s in report.call_sites if s.file == "sdk.py"]
+    assert found == [(7, "static"), (8, "llm")]

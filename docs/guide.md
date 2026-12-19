@@ -261,10 +261,10 @@ two more cases: no test request sends the new version (the tests mock the SDK), 
 release may break looks made on a `StripeClient` the scan can't follow, such as one passed in as a
 parameter or imported from another module. The same goes for a call on a Stripe object the scan
 can't follow, such as `intent.confirm(payment_method_types=[...])`, when it names the field that
-changes. The PR lists those calls: check them before you merge. Calls on a client created in the
-same module or class, or on an object a Stripe call returned in the same function or module, are
-scanned like any other. `save()` is not scanned. If the code sets
-no version, stripe-python sends its own, which changes when you upgrade the package.
+changes, or on an `intent.save()` after the code sets that field on `intent`. The PR lists those
+calls: check them before you merge. Calls on a client created in the same module or class, or on an
+object a Stripe call returned in the same function or module, are scanned like any other. If the
+code sets no version, stripe-python sends its own, which changes when you upgrade the package.
 
 In the Action, copy
 [`examples/workflows/apimend-auto.yml`](../examples/workflows/apimend-auto.yml) instead of

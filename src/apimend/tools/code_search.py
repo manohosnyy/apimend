@@ -75,7 +75,9 @@ class SdkCall(BaseModel):
     column: int  # 1-based, start of the call expression
     symbol: str  # the matched symbol, e.g. "acmepay.Charge.create"
     # Its keyword argument names and the keys of a `**` local dict, sorted; None with `*`
-    # or another `**` (`body_keys`). `optional_keys`: as on `HttpCall`.
+    # or another `**` (`body_keys`). `optional_keys`: as on `HttpCall`. A `save()` has the
+    # attributes set on its object there (`saved_fields`), with `body_keys` () when they are
+    # all it can send, and None when it may send others.
     body_keys: tuple[str, ...] | None = None
     optional_keys: tuple[str, ...] = ()
 
@@ -166,8 +168,8 @@ def find_sdk_calls_in_source(source: str, file: str, symbols: Sequence[str]) -> 
 
     `import pkg`, `import pkg as p`, `from pkg import A`, `from pkg import A as X` and
     `from pkg.A import b` are followed, and so are the SDK's own client objects
-    (`client = OpenAI()`) and the objects stripe-python returns (`intent.confirm()`), both in
-    `sdk_clients`; other rebindings are not.
+    (`client = OpenAI()`) and the objects stripe-python returns (`intent.confirm()`,
+    `customer.save()`), both in `sdk_clients`; other rebindings are not.
     """
     wanted = frozenset(symbols)
     packages = {symbol.split(".", 1)[0] for symbol in wanted}
@@ -200,12 +202,18 @@ def _with_fields(source: str, file: str, calls: list[sdk_clients.ClientCall]) ->
         (c.line, c.column, c.style) for c in calls if c.style is not None
     ]
     fields = iter(body_keys(source, readable) if readable else [])
-    return [
-        SdkCall(file=file, line=c.line, column=c.column, symbol=c.symbol).model_copy(
-            update=_keys(next(fields) if c.style is not None else None)
-        )
-        for c in calls
-    ]
+    found: list[SdkCall] = []
+    for c in calls:
+        if c.saved is not None:
+            keys = {
+                "body_keys": () if c.saved.complete else None,
+                "optional_keys": tuple(sorted(c.saved.names)),
+            }
+        else:
+            keys = _keys(next(fields) if c.style is not None else None)
+        call = SdkCall(file=file, line=c.line, column=c.column, symbol=c.symbol)
+        found.append(call.model_copy(update=keys))
+    return found
 
 
 def find_unfollowed_calls(root: Path, symbols: Sequence[str]) -> list[SdkCall]:

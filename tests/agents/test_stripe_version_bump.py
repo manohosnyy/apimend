@@ -247,6 +247,52 @@ def test_a_call_on_an_object_of_an_unknown_class_is_listed_when_it_shows_the_fie
     assert decision.action == ("draft_pr" if listed else "pr")
 
 
+SAVES = (FIXTURES / "repos/stripe_save/billing.py").read_text(encoding="utf-8")
+MODIFY = "stripe.PaymentIntent.modify"
+
+
+def test_a_save_is_a_site_of_the_change_to_a_field_it_sends(tmp_path: Path) -> None:
+    """`card_only` sets the removed field, `describe` doesn't, `close` is no Stripe object."""
+    repo = _repo(tmp_path, SAVES)
+    state = RunState(repo=repo, workspace=repo)
+
+    async def scenario() -> list[ImpactReport]:
+        watched = state.model_copy(update={"events": await _events(state)})
+        analyst = StaticAnalyst(load_spec(SPEC))
+        return [await analyst.analyze(e, watched) for e in watched.events]
+
+    reports = asyncio.run(scenario())
+    sites = [(s.client, s.line) for r in reports for s in r.call_sites if r.change_id != BUMP]
+    assert sites == [(MODIFY, 16)]
+    assert [c for r in reports for c in r.unscanned_calls] == []
+
+
+@pytest.mark.parametrize(
+    ("body", "listed"),
+    [
+        ("intent.payment_method_types = ['card']\n    intent.save()", True),
+        ("intent.amount = 1\n    intent.save()", False),  # not the changed field
+        ("print(intent.payment_method_types)\n    intent.save()", False),  # only read
+        ("intent.payment_method_types = []\n    intent.save(update_fields=['x'])", False),
+    ],
+)
+def test_a_save_on_an_object_of_an_unknown_class_is_listed_when_it_sets_the_field(
+    tmp_path: Path, body: str, listed: bool
+) -> None:
+    billing = API_VERSION + f"\n\ndef act(intent):\n    {body}\n"
+    line = billing.count("\n")
+
+    state, decision = _run(_repo(tmp_path, billing))
+
+    # A `save()` doesn't show which of the two classes it is.
+    symbols = [MODIFY, "stripe.SetupIntent.modify"]
+    calls = [f"{s} (billing.py:{line})" for s in symbols] if listed else []
+    assert state.impacts[0].unscanned_calls == calls
+    assert decision.action == ("draft_pr" if listed else "pr")
+    if listed:
+        assert all(call in decision.reasons[-1] for call in calls)
+
+
 def test_another_change_finds_its_call_on_a_returned_object(tmp_path: Path) -> None:
     billing = API_VERSION + (
         "\n\ndef act(pi):\n"

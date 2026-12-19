@@ -75,7 +75,7 @@ code needs to adopt.
    ```bash
    mkdir -p .github/workflows
    curl -fsSL -o .github/workflows/apimend.yml \
-     https://raw.githubusercontent.com/manohosnyy/apimend/v0.5.0/examples/workflows/apimend.yml
+     https://raw.githubusercontent.com/manohosnyy/apimend/v0.5.1/examples/workflows/apimend.yml
    ```
 
    - The example sets `manifest:` in both jobs to the bundled Stripe release
@@ -101,7 +101,7 @@ copy [`examples/workflows/apimend-respond.yml`](examples/workflows/apimend-respo
 the same edits, and the same `model-env` on its `respond` step) and comment
 `/apimend fix <instruction>` on the PR: apimend pushes one verified revision and replies.
 
-The examples pin `manohosnyy/apimend@v0.5.0`; for the strictest setup, pin that release's
+The examples pin `manohosnyy/apimend@v0.5.1`; for the strictest setup, pin that release's
 commit SHA instead. Every command, input and option is in
 [docs/guide.md](docs/guide.md).
 

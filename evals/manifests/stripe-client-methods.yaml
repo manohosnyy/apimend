@@ -1,0 +1,101 @@
+# Eval manifest (stripe-client-methods): three changes of the bundled stripe-2026-09-30.endive
+# release, copied as they are there.
+manifest: 0.3.1
+provider:
+  id: stripe
+  name: Stripe
+  spec: https://github.com/stripe/openapi
+  versioning:
+    scheme: header
+    header: Stripe-Version
+release:
+  id: stripe-client-methods
+  from_version: 2026-08-26.dahlia
+  to_version: 2026-09-30.endive
+  published: '2026-12-03'
+  provenance: community
+  reviewed_by:
+  - '@manohosnyy'
+  sources:
+  - https://docs.stripe.com/changelog/endive
+changes:
+- id: stripe/2026-09-30.endive/request-property-removed-v1-checkout-sessions-payment
+  kind: request-property-removed
+  category: breaking
+  severity: warn
+  target:
+    type: operation
+    operation: POST /v1/checkout/sessions
+    operation_id: PostCheckoutSessions
+    location: request.body
+    pointer: /payment_method_types
+    sdk_symbols: { python: [stripe.checkout.Session.create] }
+  fixability: assisted
+  summary: The `payment_method_types` parameter on Checkout Sessions was removed; use `allowed_payment_method_types`
+    or `excluded_payment_method_types` instead.
+  migration:
+    transforms:
+    - manual:
+        guidance: Replace `payment_method_types` with `allowed_payment_method_types` (to explicitly allow
+          specific methods) or `excluded_payment_method_types` (to block specific methods). These new
+          parameters filter the dynamically eligible payment methods rather than defining a static list.
+          Alternatively, rely on dynamic payment methods configured in the Dashboard.
+    guidance: The changelog explains this enables dynamic payment methods. `allowed_payment_method_types`
+      acts as a filter on the dynamically computed eligible methods. Update your Checkout Session creation
+      code accordingly.
+    confidence_hint: high
+  verification:
+    contract: true
+    fixture_from_spec: false
+  evidence:
+  - https://docs.stripe.com/changelog/endive
+- id: stripe/2026-09-30.endive/request-property-removed-v1-payment-intents-intent-payment
+  kind: request-property-removed
+  category: breaking
+  severity: warn
+  target:
+    type: operation
+    operation: POST /v1/payment_intents/{intent}
+    operation_id: PostPaymentIntentsIntent
+    location: request.body
+    pointer: /payment_method_types
+    sdk_symbols: { python: [stripe.PaymentIntent.modify] }
+  fixability: assisted
+  summary: The `payment_method_types` parameter on Payment Intent update was removed; use `allowed_payment_method_types`
+    or `excluded_payment_method_types` instead.
+  migration:
+    transforms:
+    - manual:
+        guidance: Replace `payment_method_types` with `allowed_payment_method_types` or `excluded_payment_method_types`
+          when updating a PaymentIntent. These filter dynamically eligible methods.
+    guidance: Same change as PaymentIntent creation. The parameter was removed from the update endpoint
+      as well.
+    confidence_hint: high
+  verification:
+    contract: true
+    fixture_from_spec: false
+  evidence:
+  - https://docs.stripe.com/changelog/endive
+- id: stripe/2026-09-30.endive/api-version-bump
+  kind: api-version-released
+  category: breaking
+  severity: warn
+  target:
+    type: operation
+    operation: '*'
+    location: request.header
+    pointer: Stripe-Version
+  fixability: auto
+  summary: "Send `Stripe-Version: 2026-09-30.endive`, the version this release's fixes are written
+    for (was `2026-08-26.dahlia`)."
+  migration:
+    transforms:
+    - bump_version:
+        header: Stripe-Version
+        from: '2026-08-26.dahlia'
+        to: '2026-09-30.endive'
+  verification:
+    contract: true
+    fixture_from_spec: false
+  evidence:
+  - https://docs.stripe.com/changelog/endive

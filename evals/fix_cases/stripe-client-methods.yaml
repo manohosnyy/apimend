@@ -1,0 +1,12 @@
+# Calls on a `StripeClient` held on `self`: `payment_method_types` goes to the LLM Fixer, once inside
+# `params={...}` and once in a local dict passed after the PaymentIntent id; the version pin is a
+# codemod. The tests accept the old and the new field, but not a fix that drops the limit.
+repo: evals/repos/stripe-client
+manifest: evals/manifests/stripe-client-methods.yaml
+spec: evals/specs/stripe-client-from.json
+to_spec: evals/specs/stripe-client-to.json
+sdk_path: evals/sdk_stubs
+expect:
+  stripe/2026-09-30.endive/request-property-removed-v1-checkout-sessions-payment: verified
+  stripe/2026-09-30.endive/request-property-removed-v1-payment-intents-intent-payment: verified
+  stripe/2026-09-30.endive/api-version-bump: verified

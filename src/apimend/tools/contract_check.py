@@ -449,6 +449,17 @@ def find_stale_operations(
     ]
 
 
+def sends_header(
+    recordings: Sequence[RecordedRequest], spec: Mapping[str, Any], *, header: str, value: str
+) -> bool:
+    """Whether a recorded request to some operation of `spec` sends `header: value`."""
+    return any(
+        name.lower() == header.lower() and sent == value
+        for request, _ in _requests_to(recordings, spec, AnyOperation())
+        for name, sent in request.headers.items()
+    )
+
+
 def find_stale_header(
     recordings: Sequence[RecordedRequest],
     spec: Mapping[str, Any],

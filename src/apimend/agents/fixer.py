@@ -72,6 +72,7 @@ from apimend.tools.operation_transforms import (
     update_version_test_expectations,
 )
 from apimend.tools.payload_transforms import apply_payload_shape_change
+from apimend.tools.pinned_versions import SDK_PINS, find_sdk_pins
 from apimend.tools.repo_files import RepoFiles
 from apimend.tools.sdk_transforms import apply_rename_symbol
 from apimend.tools.transforms import SiteEdit, apply_rename_field
@@ -146,12 +147,13 @@ class StaticFixer:
                 results[key] = (status, detail)
 
         by_file: dict[str, list[CallSite]] = defaultdict(list)
-        sdk_sites = [s for s in plan.sites if s.client not in HTTP_CLIENTS]
+        pins = [s for s in plan.sites if s.client in SDK_PINS]
+        sdk_sites = [s for s in plan.sites if s.client not in HTTP_CLIENTS | SDK_PINS]
         renames = any(isinstance(t, RenameSymbolSpec) for t in plan.transforms)
         for site in plan.sites:
             if site.client in HTTP_CLIENTS:
                 by_file[site.file].append(site)
-            elif not renames:
+            elif site.client not in SDK_PINS and not renames:
                 # SDK calls send their arguments as the payload: the transforms only
                 # understand raw HTTP calls, so these need a human or the LLM Fixer.
                 # `rename_symbol` is the one transform that reads SDK sites.
@@ -176,6 +178,10 @@ class StaticFixer:
                 )
                 for site in http_sites:
                     record((site.file, site.line, site.column), status, detail)
+                for key, pin_status, pin_detail in self._bumped_pins(
+                    state, pins, transform, transform.header, status, detail
+                ):
+                    record(key, pin_status, pin_detail)
             elif isinstance(transform, ChangeAuthHeaderSpec):
                 for key, status, detail in self._auth_header(
                     state, http_sites, transform, refused_files, test_files
@@ -462,6 +468,33 @@ class StaticFixer:
                 test_files.extend(f for f in dict.fromkeys(f for f, _ in updated))
         where = ", ".join(f"{file}:{line}" for file, line in edits)
         return "applied", f"{header} now {transform.to_version} ({where})"
+
+    @staticmethod
+    def _bumped_pins(
+        state: RunState,
+        pins: list[CallSite],
+        transform: BumpVersionSpec,
+        header: str,
+        status: SiteStatus,
+        detail: str,
+    ) -> list[tuple[Key, SiteStatus, str]]:
+        """The bump's outcome at each SDK pin: `applied` only where the old version is gone,
+        whatever the codemod rewrote elsewhere."""
+        if not pins:
+            return []
+        left = {
+            (pin.file, pin.line)
+            for pin in find_sdk_pins(
+                state.source_dir, header=header, version=transform.from_version
+            )
+        }
+        kept = f"still sets {transform.from_version}; change it by hand"
+        return [
+            ((s.file, s.line, s.column), "unresolved", kept)
+            if (s.file, s.line) in left
+            else ((s.file, s.line, s.column), status, detail)
+            for s in pins
+        ]
 
 
 # --- LLM Fixer ------------------------------------------------------------------------
@@ -860,7 +893,8 @@ class LLMFixer:
         site the `change_auth_header` codemod left unresolved is never glued: it refuses
         what it cannot prove is the provider's alone (e.g. a header helper shared with
         GitHub calls), and the obvious model edit is exactly that. A human takes it.
-        SDK sites, which the codemod never examines, are still glued."""
+        SDK sites, which the codemod never examines, are still glued; SDK version pins are
+        no calls, so one the bump left is a human's too."""
         if plan.strategy == "llm_edit":
             return list(plan.sites)
         if plan.strategy == "codemod" and plan.llm_glue:
@@ -875,6 +909,7 @@ class LLMFixer:
                 for s in plan.sites
                 if _key((plan.change_id, s)) in unresolved
                 and not (auth and s.client in HTTP_CLIENTS)
+                and s.client not in SDK_PINS
             ]
         return []
 

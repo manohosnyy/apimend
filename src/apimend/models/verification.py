@@ -61,6 +61,8 @@ class VerificationReport(BaseModel):
     checks: list[CheckResult]
     contract_violations: list[ContractViolation] = Field(default_factory=list[ContractViolation])
     requests_checked: int = 0
+    # Change ids of version bumps no test request sent: only the source shows the new version.
+    bumps_from_source: list[str] = Field(default_factory=list[str])
     objections: list[CriticObjection] = Field(default_factory=list[CriticObjection])
 
     def check(self, name: CheckName) -> CheckResult | None:

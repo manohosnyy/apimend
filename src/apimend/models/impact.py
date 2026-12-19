@@ -33,3 +33,6 @@ class ImpactReport(BaseModel):
     change_id: str
     call_sites: list[CallSite] = Field(default_factory=list[CallSite])
     notes: list[str] = Field(default_factory=list[str])  # e.g. why the LLM pass stopped
+    # A version bump only: where the repo builds SDK clients whose calls the scan can't see,
+    # `<client class> (<file>:<line>)`. Calls the release breaks may be among them.
+    unscanned_clients: list[str] = Field(default_factory=list[str])

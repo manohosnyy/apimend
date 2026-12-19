@@ -269,6 +269,24 @@ def test_bump_version_rewrites_the_stripe_version_keyword() -> None:
     assert lines == [2, 3]
 
 
+def test_bump_version_rewrites_the_stripe_version_option() -> None:
+    source = _src(
+        """
+        client.v1.refunds.create(p, options={"stripe_version": "2025-08-27.basil"})
+        opts["stripe_version"] = "2025-08-27.basil"
+        other = {"version": "2025-08-27.basil"}
+        """
+    )
+
+    new, lines = _stripe_bump(source)
+
+    assert 'options={"stripe_version": "2025-09-30.clover"}' in new
+    assert 'opts["stripe_version"] = "2025-09-30.clover"' in new
+    assert 'other = {"version": "2025-08-27.basil"}' in new
+    assert lines == [1, 2]
+    assert _stripe_bump(source, header="X-GitHub-Api-Version") == (source, [])
+
+
 def test_bump_version_rewrites_an_annotated_header_store() -> None:
     source = 'h: dict[str, str] = {}\nh["Stripe-Version"]: str = "2025-08-27.basil"\n'
 
@@ -313,6 +331,7 @@ def test_bump_version_moves_every_pin_registry_detect_finds(tmp_path: Path) -> N
             H = {"Stripe-Version": "2025-08-27.basil"}
             s = requests.Session()
             s.headers["stripe-version"] = V
+            c.v1.refunds.create(p, options={"stripe_version": V})
             """
         ),
         encoding="utf-8",

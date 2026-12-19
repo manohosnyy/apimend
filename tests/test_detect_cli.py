@@ -103,7 +103,7 @@ def test_nothing_pinned(tmp_path: Path) -> None:
     assert text.exit_code == 0, text.output
     assert text.output == (
         "no pinned API version found (looked for Acme-Version, Stripe-Version, "
-        "X-GitHub-Api-Version, stripe.api_version and stripe_version=)\n"
+        "X-GitHub-Api-Version, stripe.api_version and stripe_version)\n"
     )
     assert as_json.output == "[]\n"
 

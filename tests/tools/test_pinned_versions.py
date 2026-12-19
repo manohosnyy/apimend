@@ -7,10 +7,12 @@ from pathlib import Path
 import pytest
 
 from apimend.tools.pinned_versions import (
+    SDK_PINS,
     BundledRelease,
     PinnedVersion,
     detect,
     find_pinned_versions,
+    find_sdk_pins,
     next_release,
     oldest,
     pins_in_source,
@@ -169,6 +171,41 @@ def test_stripe_version_keyword() -> None:
         ("stripe", "2026-08-26.dahlia", 2),
         ("stripe", "2026-08-26.dahlia", 3),
     ]
+
+
+def test_stripe_version_option() -> None:
+    source = (
+        "client.v1.refunds.create(p, options={'stripe_version': '2026-08-26.dahlia'})\n"
+        "opts = {}\n"
+        "opts['stripe_version'] = '2026-08-26.dahlia'\n"
+        "other = {'STRIPE_VERSION': '2026-08-26.dahlia', 'version': '2026-08-26.dahlia'}\n"
+    )
+    assert _pins(source) == [
+        ("stripe", "2026-08-26.dahlia", 1),
+        ("stripe", "2026-08-26.dahlia", 3),
+    ]
+
+
+def test_sdk_pins_are_stripe_pythons_own_settings(tmp_path: Path) -> None:
+    (tmp_path / "pay.py").write_text(
+        "import stripe\n"
+        "V = '2026-08-26.dahlia'\n"
+        "stripe.api_version = V\n"
+        "h = {'Stripe-Version': '2026-08-26.dahlia'}\n"
+        "s = 'é'; f(stripe_version='2026-08-26.dahlia')\n"
+        "f(stripe_version='2025-09-30.clover')\n",
+        encoding="utf-8",
+    )
+
+    pins = find_sdk_pins(tmp_path, header="stripe-version", version="2026-08-26.dahlia")
+
+    # Not the header: a raw request sends it. Columns count characters, not bytes.
+    assert [(p.name, p.line, p.column) for p in pins] == [
+        ("stripe.api_version", 2, 1),
+        ("stripe_version", 5, 27),
+    ]
+    assert {p.name for p in pins} == SDK_PINS
+    assert find_sdk_pins(tmp_path, header="Acme-Version", version="2026-08-26.dahlia") == []
 
 
 def test_stripe_patterns_need_stripe_among_the_providers() -> None:

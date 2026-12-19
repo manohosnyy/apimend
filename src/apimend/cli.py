@@ -1546,7 +1546,7 @@ def registry_detect(
             headers = ", ".join(sorted({r.header for r in releases}))
             typer.echo(
                 f"no pinned API version found (looked for {headers}, "
-                "stripe.api_version and stripe_version=)"
+                "stripe.api_version and stripe_version)"
             )
             return
         for detection in detections:

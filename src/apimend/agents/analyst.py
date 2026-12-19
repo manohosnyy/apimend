@@ -38,6 +38,7 @@ from apimend.errors import AgentError, BudgetExceededError
 from apimend.log import get_logger
 from apimend.models import (
     AnyOperation,
+    BumpVersionSpec,
     CallSite,
     ChangeEvent,
     ImpactReport,
@@ -56,7 +57,9 @@ from apimend.tools.code_search import (
 from apimend.tools.field_changes import may_be_affected
 from apimend.tools.http_resolver import ResolvedCall, resolve_call
 from apimend.tools.openapi_spec import SpecIndex
+from apimend.tools.pinned_versions import SDK_PINS, find_sdk_pins
 from apimend.tools.repo_files import Mention, RepoFiles
+from apimend.tools.sdk_clients import UNSCANNED_CLIENTS
 from apimend.tools.webhook_resolver import WebhookHandler, find_webhook_handlers
 
 _log = get_logger("apimend.agents.analyst")
@@ -106,8 +109,47 @@ class StaticAnalyst:
             for c in await self._sdk_calls(state.source_dir, event.sdk_symbols)
             if star or may_be_affected(event, c)
         )
+        pins, clients = await self._version_pins(event, state.source_dir) if star else ([], [])
+        sites.extend(pins)
         sites.sort(key=lambda s: (s.file, s.line, s.column))
-        return ImpactReport(change_id=event.change_id, call_sites=sites)
+        if not sites:
+            clients = []  # nothing to bump: the change is skipped
+        return ImpactReport(
+            change_id=event.change_id,
+            call_sites=sites,
+            notes=[
+                f"calls made on {client} are not scanned: check them against this release's changes"
+                for client in clients
+            ],
+            unscanned_clients=clients,
+        )
+
+    async def _version_pins(
+        self, event: ChangeEvent, root: Path
+    ) -> tuple[list[CallSite], list[str]]:
+        """For a release's version bump, where the repo sets the old version through the
+        provider's SDK: a site each, since `"*"` names no SDK call. And the SDK clients it
+        builds whose calls the scan can't see."""
+        bumps = [t for t in event.transforms if isinstance(t, BumpVersionSpec) and t.header]
+        if not bumps:
+            return [], []
+        sites = [
+            CallSite(
+                file=pin.file,
+                line=pin.line,
+                column=pin.column,
+                client=pin.name,
+                operation=event.operation,
+                confidence=1.0,
+                found_by="static",
+            )
+            for bump in bumps
+            for pin in await asyncio.to_thread(
+                find_sdk_pins, root, header=bump.header or "", version=bump.from_version
+            )
+        ]
+        built = await self._sdk_calls(root, list(UNSCANNED_CLIENTS.get(event.provider, ())))
+        return sites, [f"{c.symbol} ({c.file}:{c.line})" for c in built]
 
     async def _analyze_sdk(self, event: ChangeEvent, root: Path) -> ImpactReport:
         """An SDK change reaches exactly the calls of its symbols: no HTTP site is one."""
@@ -346,6 +388,8 @@ class LLMAnalyst:
             return static  # decision 8: webhook handlers never reach a model
         if isinstance(event.operation, SdkRef):
             return static  # an SDK symbol is found exactly: there are no leads for a model
+        if any(s.client in SDK_PINS for s in static.call_sites):
+            return static  # a version bump rewrites the pins found, not the calls they reach
         root = state.source_dir
         files = self._files.setdefault(root, RepoFiles(root))
         unresolved = [
@@ -386,7 +430,7 @@ class LLMAnalyst:
             claimed=len(findings.sites),
             kept=len(sites) - len(static.call_sites),
         )
-        return ImpactReport(change_id=event.change_id, call_sites=sites, notes=static.notes)
+        return static.model_copy(update={"call_sites": sites})
 
     def _leads(self, files: RepoFiles, event: ChangeEvent) -> tuple[list[Mention], list[Mention]]:
         needles: list[str] = []

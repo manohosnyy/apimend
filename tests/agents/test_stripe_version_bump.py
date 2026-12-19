@@ -1,0 +1,257 @@
+"""The bundled Stripe release's version bump in repos that reach Stripe only through
+stripe-python: scan, fix, verify and route, once per way to set the version."""
+
+from __future__ import annotations
+
+import asyncio
+import shutil
+import sys
+from pathlib import Path
+
+import pytest
+from pydantic_ai.messages import ModelMessage, ModelResponse
+from pydantic_ai.models.function import AgentInfo, FunctionModel
+
+from apimend.agents.analyst import LLMAnalyst, StaticAnalyst
+from apimend.agents.base import RunBudget
+from apimend.agents.fixer import StaticFixer
+from apimend.agents.planner import StaticPlanner
+from apimend.agents.verifier import StaticVerifier
+from apimend.agents.watcher import StaticWatcher
+from apimend.models import ChangeEvent, Decision, ImpactReport, RunState
+from apimend.orchestrator.policy import route_all
+from apimend.registry.loader import load_manifest
+from apimend.tools.openapi_spec import load_spec, load_spec_document
+from apimend.tools.sandbox import run_git
+
+ROOT = Path(__file__).resolve().parents[2]
+FIXTURES = ROOT / "tests/fixtures"
+MANIFEST = ROOT / "src/apimend/registry/providers/stripe/stripe-2026-09-30.endive.yaml"
+SPEC = FIXTURES / "stripe/openapi.json"
+STAND_IN = FIXTURES / "stripe/stand_in"
+OLD, NEW = "2026-08-26.dahlia", "2026-09-30.endive"
+BUMP = f"stripe/{NEW}/api-version-bump"
+
+API_VERSION = (FIXTURES / "repos/stripe_sdk/billing.py").read_text(encoding="utf-8")
+PER_CALL = f"""\
+import stripe
+
+stripe.api_key = "x"
+
+
+def refund(payment_intent):
+    return stripe.Refund.create(payment_intent=payment_intent, stripe_version="{OLD}")
+"""
+CLIENT = f"""\
+from stripe import StripeClient
+
+VERSION = "{OLD}"
+client = StripeClient("x", stripe_version=VERSION)
+
+
+def refund(payment_intent):
+    return client.v1.refunds.create({{"payment_intent": payment_intent}})
+"""
+OPTIONS = f"""\
+from stripe import StripeClient
+
+client = StripeClient("x")
+
+
+def refund(payment_intent):
+    return client.v1.refunds.create(
+        {{"payment_intent": payment_intent}}, options={{"stripe_version": "{OLD}"}}
+    )
+"""
+# The SDK is mocked away: no request leaves the test.
+MOCKED_TEST = """\
+import billing
+
+
+def test_refund(monkeypatch):
+    monkeypatch.setattr("stripe.Refund.create", lambda **_: {"id": "re_1"})
+    assert billing.refund("pi_1")["id"] == "re_1"
+"""
+
+
+def _repo(tmp_path: Path, billing: str = API_VERSION, test: str | None = None) -> Path:
+    repo = tmp_path / "repo"
+    shutil.copytree(FIXTURES / "repos/stripe_sdk", repo)
+    (repo / "billing.py").write_text(billing, encoding="utf-8")
+    if test is not None:
+        (repo / "tests/test_billing.py").write_text(test, encoding="utf-8")
+
+    async def init() -> None:
+        await run_git(["init", "-q", "-b", "main"], cwd=repo)
+        await run_git(["add", "-A"], cwd=repo)
+        identity = ["-c", "user.name=t", "-c", "user.email=t@example.com"]
+        await run_git([*identity, "commit", "-q", "-m", "init"], cwd=repo)
+
+    asyncio.run(init())
+    return repo
+
+
+async def _bump_event(state: RunState) -> ChangeEvent:
+    events = await StaticWatcher(load_manifest(MANIFEST)).watch(state)
+    [event] = [e for e in events if e.change_id == BUMP]
+    return event
+
+
+def _scan(repo: Path) -> ImpactReport:
+    state = RunState(repo=repo, workspace=repo)
+
+    async def scenario() -> ImpactReport:
+        return await StaticAnalyst(load_spec(SPEC)).analyze(await _bump_event(state), state)
+
+    return asyncio.run(scenario())
+
+
+def _run(repo: Path) -> tuple[RunState, Decision]:
+    """Scan, plan, fix and verify the bump, then route it with `autonomy: pr`."""
+    state = RunState(repo=repo, workspace=repo)
+
+    async def scenario() -> RunState:
+        event = await _bump_event(state)
+        impact = await StaticAnalyst(load_spec(SPEC)).analyze(event, state)
+        plan = await StaticPlanner().plan(event, impact, state)
+        patch = await StaticFixer().fix([plan], state)
+        fixed = state.model_copy(
+            update={"events": [event], "impacts": [impact], "plans": [plan], "patch": patch}
+        )
+        verifier = StaticVerifier(
+            load_spec_document(SPEC),
+            python=Path(sys.executable),
+            env={"PYTHONPATH": str(STAND_IN)},
+        )
+        report = await verifier.verify(patch, fixed)
+        return fixed.model_copy(update={"verification": report})
+
+    done = asyncio.run(scenario())
+    [decision] = route_all(done, "pr")
+    return done, decision
+
+
+def _contract(state: RunState) -> tuple[str, str, list[str]]:
+    assert state.verification is not None
+    check = state.verification.check("contract")
+    assert check is not None
+    return check.status, check.summary, check.details
+
+
+@pytest.mark.parametrize(
+    ("billing", "site"),
+    [
+        (API_VERSION, ("stripe.api_version", 6, 22)),
+        (PER_CALL, ("stripe_version", 7, 79)),
+        (CLIENT, ("stripe_version", 3, 1)),  # where the constant is assigned
+        (OPTIONS, ("stripe_version", 8, 72)),
+    ],
+)
+def test_the_pinned_version_is_the_bumps_site(
+    tmp_path: Path, billing: str, site: tuple[str, int, int]
+) -> None:
+    impact = _scan(_repo(tmp_path, billing))
+
+    [found] = impact.call_sites
+    assert (found.client, found.line, found.column) == site
+    assert (found.file, found.found_by, found.confidence) == ("billing.py", "static", 1.0)
+
+
+@pytest.mark.parametrize("billing", [API_VERSION, CLIENT])
+def test_another_version_is_no_site(tmp_path: Path, billing: str) -> None:
+    impact = _scan(_repo(tmp_path, billing.replace(OLD, "2025-09-30.clover")))
+
+    assert (impact.call_sites, impact.notes) == ([], [])
+
+
+@pytest.mark.parametrize("billing", [API_VERSION, PER_CALL])
+def test_a_bump_the_tests_send_gets_a_pr(tmp_path: Path, billing: str) -> None:
+    repo = _repo(tmp_path, billing)
+
+    state, decision = _run(repo)
+
+    assert (repo / "billing.py").read_text(encoding="utf-8") == billing.replace(OLD, NEW)
+    assert state.patch is not None
+    assert [o.status for o in state.patch.outcomes] == ["applied"]
+    assert _contract(state) == ("passed", f"1 requests matched the {NEW} spec", [])
+    assert decision.action == "pr"
+
+
+@pytest.mark.parametrize("billing", [CLIENT, OPTIONS])
+def test_a_repo_with_a_stripe_client_gets_a_draft(tmp_path: Path, billing: str) -> None:
+    """Calls on the client are not scanned, so the PR can't claim the code is migrated."""
+    repo = _repo(tmp_path, billing)
+
+    state, decision = _run(repo)
+
+    assert (repo / "billing.py").read_text(encoding="utf-8") == billing.replace(OLD, NEW)
+    assert _contract(state)[0] == "passed"
+    assert decision.action == "draft_pr"
+    line = 4 if billing == CLIENT else 3
+    client = f"stripe.StripeClient (billing.py:{line})"
+    assert decision.reasons[-1].endswith(f"calls made on these clients are not scanned: {client}")
+    [impact] = state.impacts
+    assert impact.notes == [
+        f"calls made on {client} are not scanned: check them against this release's changes"
+    ]
+
+
+def test_a_bump_no_test_sends_is_checked_from_source_and_a_draft(tmp_path: Path) -> None:
+    state, decision = _run(_repo(tmp_path, test=MOCKED_TEST))
+
+    status, summary, _ = _contract(state)
+    assert status == "passed"
+    assert summary.endswith(
+        "version bump checked from source: no test request sent the new version"
+    )
+    assert state.verification is not None
+    assert state.verification.bumps_from_source == [BUMP]
+    assert decision.action == "draft_pr"
+    assert "no test request sent the new version" in decision.reasons[-1]
+
+
+def test_a_request_that_still_sends_the_old_version_fails(tmp_path: Path) -> None:
+    """The version also comes from a place the codemod doesn't read."""
+    billing = API_VERSION + (
+        "\n\nold = '.'.join(['2026-08-26', 'dahlia'])\nstripe.api_version = old\n"
+    )
+
+    state, decision = _run(_repo(tmp_path, billing))
+
+    status, _, details = _contract(state)
+    assert status == "failed"
+    assert any(f"still sends Stripe-Version {OLD}" in d for d in details)
+    assert decision.action == "issue"
+
+
+def test_a_pin_left_behind_fails_the_contract_check(tmp_path: Path) -> None:
+    """The Verifier reads the source itself; it doesn't take the Fixer's word."""
+    repo = _repo(tmp_path, test=MOCKED_TEST)
+    state, _ = _run(repo)
+    (repo / "billing.py").write_text(API_VERSION, encoding="utf-8")
+    assert state.patch is not None
+
+    verifier = StaticVerifier(
+        load_spec_document(SPEC), python=Path(sys.executable), env={"PYTHONPATH": str(STAND_IN)}
+    )
+    report = asyncio.run(verifier.verify(state.patch, state))
+
+    contract = report.check("contract")
+    assert contract is not None
+    assert contract.status == "failed"
+    assert contract.details == [f"billing.py:6 still sets stripe.api_version to {OLD}"]
+
+
+def test_the_model_is_not_asked_for_calls_when_the_version_is_found(tmp_path: Path) -> None:
+    """It would claim each `stripe.*` call, and every one would be an unresolved site."""
+
+    def refuse(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        raise AssertionError("the model was called")
+
+    state = RunState(repo=(repo := _repo(tmp_path)), workspace=repo)
+    analyst = LLMAnalyst(load_spec(SPEC), model=FunctionModel(refuse), budget=RunBudget(1))
+
+    async def scenario() -> ImpactReport:
+        return await analyst.analyze(await _bump_event(state), state)
+
+    assert [s.client for s in asyncio.run(scenario()).call_sites] == ["stripe.api_version"]

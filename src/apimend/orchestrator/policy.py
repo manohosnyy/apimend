@@ -218,6 +218,10 @@ def is_version_bump(event: ChangeEvent) -> bool:
 
 
 NO_PIN_REASON = "no pinned version in the code: nothing to bump"
+UNSENT_BUMP_REASON = (
+    "version bump: no test request sent the new version, so only the source was checked"
+)
+UNSCANNED_REASON = "version bump: calls made on these clients are not scanned: "
 
 
 def _version_bump_decisions(
@@ -227,7 +231,8 @@ def _version_bump_decisions(
     `skip`. Otherwise, while another change is not in the code (routed outside the PR,
     left with `unresolved` sites, or handled by an item in `pending` that is no merged
     PR), the bump is at most a draft PR whose reason names them: the PR's fixes are only
-    right on the new version, and the rest breaks on it."""
+    right on the new version, and the rest breaks on it. So it is when no test request sent
+    the new version, or when the repo builds SDK clients whose calls the scan can't see."""
     bumps = {e.change_id for e in state.events if is_version_bump(e)}
     if not bumps:
         return decisions
@@ -241,6 +246,8 @@ def _version_bump_decisions(
         and (d.action not in ("pr", "draft_pr") or d.change_id in unresolved)
     ]
     blockers += [f"{cid} ({url})" for cid, url in pending.items() if cid not in bumps]
+    unscanned = {i.change_id: i.unscanned_clients for i in state.impacts}
+    from_source = state.verification.bumps_from_source if state.verification else []
     routed: list[Decision] = []
     for decision in decisions:
         if decision.change_id in bumps:
@@ -249,15 +256,21 @@ def _version_bump_decisions(
                 decision = Decision(
                     change_id=decision.change_id, action="skip", reasons=[NO_PIN_REASON]
                 )
-            elif blockers and decision.action in ("pr", "draft_pr"):
-                reason = "version bump: merge only once the code is migrated: " + ", ".join(
-                    blockers
-                )
-                decision = Decision(
-                    change_id=decision.change_id,
-                    action="draft_pr",
-                    reasons=[*decision.reasons, reason],
-                )
+            elif decision.action in ("pr", "draft_pr"):
+                reasons: list[str] = []
+                if decision.change_id in from_source:
+                    reasons.append(UNSENT_BUMP_REASON)
+                if clients := unscanned.get(decision.change_id):
+                    reasons.append(UNSCANNED_REASON + ", ".join(clients))
+                if blockers:
+                    listed = ", ".join(blockers)
+                    reasons.append(f"version bump: merge only once the code is migrated: {listed}")
+                if reasons:
+                    decision = Decision(
+                        change_id=decision.change_id,
+                        action="draft_pr",
+                        reasons=[*decision.reasons, *reasons],
+                    )
         routed.append(decision)
     return routed
 

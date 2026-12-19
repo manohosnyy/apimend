@@ -228,7 +228,8 @@ hidden directories, `build`, `dist`, `node_modules` and `site-packages`). A pin 
 - a string sent under the provider's version header (`Stripe-Version`, `X-GitHub-Api-Version`,
   and the AcmePay sample's `Acme-Version`), in a dict (`headers={"Stripe-Version": ...}`) or a
   store (`session.headers["Stripe-Version"] = ...`);
-- for Stripe, also `stripe.api_version = ...` and a `stripe_version=...` argument;
+- for Stripe, also `stripe.api_version = ...`, a `stripe_version=...` argument and a
+  `"stripe_version"` key (`options={"stripe_version": ...}`);
 - written as a string in place, or as a module constant of the same file
   (`STRIPE_VERSION = "2026-02-25.clover"`). A constant imported from another module, an
   f-string or a function argument is not read.
@@ -253,9 +254,13 @@ the release's `to_version` (for `github/github-2026-03-10`, `X-GitHub-Api-Versio
 so once it merges `detect` picks the next release. A PR may hold only that bump, when the rest of
 the release needs nothing in your code. While other changes of the release are not fixed (sent to
 an issue, or an earlier apimend PR not merged), the PR is a draft that names them: merge it
-after them. A repo that calls Stripe only through stripe-python is not reached: set its
-`stripe.api_version` yourself after merging, or `detect` keeps picking the same release and each
-run ends with `Nothing to open: N already handled.`
+after them.
+
+This works for stripe-python too, wherever the code sets the version itself. The PR is a draft in
+two more cases: no test request sends the new version (the tests mock the SDK), or the repo builds
+a `StripeClient`. The scan doesn't see calls such as `client.v1.payment_intents.create(...)`, so
+check those against the release's changes before you merge. If the code sets no version,
+stripe-python sends its own, which changes when you upgrade the package.
 
 In the Action, copy
 [`examples/workflows/apimend-auto.yml`](../examples/workflows/apimend-auto.yml) instead of

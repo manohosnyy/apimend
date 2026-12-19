@@ -8,6 +8,7 @@ All notable changes to apimend are documented here. The format follows
 
 ### Added
 
+- The version bump of the bundled Stripe releases reaches repos that call Stripe only through stripe-python: `stripe.api_version`, `stripe_version=` on a call or on `StripeClient`, and `options={"stripe_version": ...}`, which `registry detect` now reads too. The PR is a draft when no test request sends the new version (a mocked SDK), or when the repo builds a `StripeClient`, whose calls the scan doesn't see yet.
 - `scan` finds openai-python calls made on a client object without a model: `client = OpenAI()` or `AsyncOpenAI()`, at module level, in a function, in a `with` block or on `self`. A client with another `base_url` or `provider`, an `AzureOpenAI` client, and a client passed in as a parameter are still left to the model.
 
 ### Changed

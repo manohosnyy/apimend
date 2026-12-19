@@ -7,7 +7,8 @@ HTTP method if it differs. `bump_version` rewrites the API version sent in a hea
 a literal in a dict entry or `headers[...] = ...` keyed by the header, or the
 module-level constant such an entry uses (followed through one `from m import NAME`).
 For `Stripe-Version` it also rewrites Stripe's SDK pins, `stripe.api_version = ...`
-(through `import stripe [as s]`) and a `stripe_version=...` argument: the forms
+(through `import stripe [as s]`), a `stripe_version=...` argument and a
+`"stripe_version"` dict entry or store: the forms
 `tools/pinned_versions.py` reads, so a pin `registry detect` finds is one a bump moves.
 After a bump, `update_version_test_expectations` rewrites test assertions that pin the
 old version (`assert sent.headers["Acme-Version"] == "2026-05-01"`).
@@ -33,6 +34,7 @@ from apimend.tools.code_search import (
     iter_python_files,
     iter_python_sources,
 )
+from apimend.tools.pinned_versions import STRIPE_HEADER, STRIPE_OPTION
 from apimend.tools.transforms import (
     SiteEdit,
     from_imports,
@@ -303,9 +305,6 @@ def _versioned(value: cst.BaseExpression, bump: _Bump, line: int) -> None:
         bump.names.add(value.value)
 
 
-_STRIPE_HEADER = "stripe-version"
-
-
 def _stripe_aliases(nodes: Iterable[cst.CSTNode]) -> set[str]:
     """Names `import stripe` / `import stripe as s` bind in the module."""
     aliases: set[str] = set()
@@ -359,13 +358,18 @@ def _bump_source(source: str, bump: _Bump) -> tuple[str, list[str]]:
     """Rewrite one file; return it and the `module.NAME` imports to follow."""
     wrapper = _parse(source)
     positions = wrapper.resolve(PositionProvider)
-    stripe = bump.header.lower() == _STRIPE_HEADER
+    stripe = bump.header.lower() == STRIPE_HEADER.lower()
     aliases = _stripe_aliases(positions) if stripe else set[str]()
+
+    def is_key(key: cst.BaseExpression | None) -> bool:
+        if _is_header(key, bump.header):
+            return True
+        return stripe and key is not None and _string_value(key) == STRIPE_OPTION
 
     def store(target: cst.BaseExpression, value: cst.BaseExpression) -> None:
         if isinstance(target, cst.Subscript) and len(target.slice) == 1:
             index = target.slice[0].slice
-            if isinstance(index, cst.Index) and _is_header(index.value, bump.header):
+            if isinstance(index, cst.Index) and is_key(index.value):
                 _versioned(value, bump, positions[value].start.line)
         elif (
             isinstance(target, cst.Attribute)
@@ -376,7 +380,7 @@ def _bump_source(source: str, bump: _Bump) -> tuple[str, list[str]]:
             _versioned(value, bump, positions[value].start.line)
 
     for node in positions:
-        if isinstance(node, cst.DictElement) and _is_header(node.key, bump.header):
+        if isinstance(node, cst.DictElement) and is_key(node.key):
             _versioned(node.value, bump, positions[node.value].start.line)
         elif isinstance(node, cst.Assign) and len(node.targets) == 1:
             store(node.targets[0].target, node.value)
@@ -386,7 +390,7 @@ def _bump_source(source: str, bump: _Bump) -> tuple[str, list[str]]:
             stripe
             and isinstance(node, cst.Arg)
             and node.keyword is not None
-            and node.keyword.value == "stripe_version"
+            and node.keyword.value == STRIPE_OPTION
         ):
             _versioned(node.value, bump, positions[node.value].start.line)
     imports = from_imports(wrapper.module)

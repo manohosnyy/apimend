@@ -44,6 +44,10 @@ class _Sdk(NamedTuple):
 SDK_CLIENTS: Mapping[str, _Sdk] = {
     "openai": _Sdk(frozenset({"OpenAI", "AsyncOpenAI"}), "openai.com"),
 }
+# Client classes whose calls no scan sees, per provider id: their paths differ from the
+# module's (`client.v1.payment_intents.create` is `stripe.PaymentIntent.create`). A repo that
+# builds one may call an operation a release changes without any site saying so.
+UNSCANNED_CLIENTS: Mapping[str, tuple[str, ...]] = {"stripe": ("stripe.StripeClient",)}
 _FUNCTIONS = (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)
 _INSTANCE = frozenset({"self", "cls"})
 _NEWLINE = re.compile(r"\r\n|\r|\n")

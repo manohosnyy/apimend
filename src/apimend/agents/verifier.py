@@ -53,6 +53,7 @@ from apimend.models import (
     ReplaceOperationSpec,
     RunState,
     SdkRef,
+    SiteOutcome,
     VerificationReport,
     WebhookRef,
 )
@@ -68,11 +69,13 @@ from apimend.tools.contract_check import (
     find_stale_operations,
     find_stale_values,
     record_test_run,
+    sends_header,
     site_reached,
     validate_requests,
 )
 from apimend.tools.field_changes import sdk_call_at, unchecked_reason
 from apimend.tools.openapi_spec import operation_excerpt, webhook_operation
+from apimend.tools.pinned_versions import SDK_PINS, find_sdk_pins
 from apimend.tools.repo_files import RepoFiles
 from apimend.tools.sandbox import worktree
 from apimend.tools.secret_guard import (
@@ -113,6 +116,17 @@ def required_operations(plans: Sequence[MigrationPlan], patch: Patch) -> set[Ope
             moved = [t for t in plan.transforms if isinstance(t, ReplaceOperationSpec)]
             required |= {t.to_operation for t in moved} or {operation}
     return required
+
+
+NOT_SENT = "no test request sent the new version"
+
+
+def _is_pin(plan: MigrationPlan, outcome: SiteOutcome) -> bool:
+    """Whether `outcome` is at one of `plan`'s SDK version pins (`pinned_versions.SDK_PINS`)."""
+    place = (outcome.file, outcome.line, outcome.column)
+    return outcome.change_id == plan.change_id and any(
+        s.client in SDK_PINS and (s.file, s.line, s.column) == place for s in plan.sites
+    )
 
 
 # A rewritten webhook handler: (file, line, column, event), where it is after the edit.
@@ -352,6 +366,7 @@ class StaticVerifier:
             ),
         ]
         unreached = self._unreached(recordings, patch, root, plans=state.plans)
+        pins_left, bumps_from_source = await self._pins(recordings, patch, state.plans, root)
         unreached, reasons, settled = self._sdk_from_source(unreached, patch, state, root)
         plans = [p for p in state.plans if p.change_id not in settled]
         required = required_operations(plans, patch)
@@ -365,6 +380,8 @@ class StaticVerifier:
             record_errors,
             reasons=reasons,
             from_source=sum(1 for r in reasons.values() if r is None),
+            pins_left=pins_left,
+            bump_from_source=bool(bumps_from_source),
         )
         webhooks = [await self._webhooks(hooks, root)] if hooks else []
         stale = renamed_symbols(state.plans)
@@ -374,9 +391,49 @@ class StaticVerifier:
             checks=[guard, tests, contract, *webhooks, *stale_checks, lint, types],
             contract_violations=violations,
             requests_checked=result.requests_checked,
+            bumps_from_source=bumps_from_source,
         )
         _log.info("verifier.done", passed=report.passed, requests=result.requests_checked)
         return report
+
+    async def _pins(
+        self,
+        recordings: Sequence[RecordedRequest],
+        patch: Patch,
+        plans: Sequence[MigrationPlan],
+        root: Path,
+    ) -> tuple[list[str], list[str]]:
+        """The SDK version pins a bump rewrote (`_is_pin`): those that still set the old
+        version, and the change ids of bumps no recorded request sent.
+
+        An assignment sends nothing, so a pin is not a call site to reach. The new version
+        sent by a request proves it; without one (tests that mock the SDK) only the source
+        does, read again here rather than taken from the Fixer."""
+        left: list[str] = []
+        from_source: list[str] = []
+        for plan in plans:
+            applied = {
+                (o.file, o.line)
+                for o in patch.outcomes
+                if o.status == "applied" and _is_pin(plan, o)
+            }
+            for bump in plan.transforms if applied else ():
+                if not isinstance(bump, BumpVersionSpec) or bump.header is None:
+                    continue
+                old = await asyncio.to_thread(
+                    find_sdk_pins, root, header=bump.header, version=bump.from_version
+                )
+                left += [
+                    f"{p.file}:{p.line} still sets {p.name} to {p.version}"
+                    for p in old
+                    if (p.file, p.line) in applied
+                ]
+                sent = sends_header(
+                    recordings, self._spec, header=bump.header, value=bump.to_version
+                )
+                if not sent:
+                    from_source.append(plan.change_id)
+        return left, from_source
 
     async def _style_checks(
         self, root: Path, files: Sequence[str]
@@ -411,11 +468,13 @@ class StaticVerifier:
         these sites, and frames outside the worktree (e.g. an editable install of
         the original checkout) never count. Webhook handler sites send no request:
         the `webhooks` check covers them. SDK call sites send none either: the
-        `stale_symbols` check covers them."""
+        `stale_symbols` check covers them. An SDK version pin is no call: `_pins` checks it."""
         hooks = {p.change_id for p in plans if isinstance(p.operation, WebhookRef | SdkRef)}
         unreached: list[str] = []
         for outcome in patch.outcomes:
             if outcome.status != "applied" or outcome.change_id in hooks:
+                continue
+            if any(_is_pin(plan, outcome) for plan in plans):
                 continue
             # An LLM edit may have moved the call: check it where it is now.
             line = outcome.after_line or outcome.line
@@ -602,6 +661,8 @@ class StaticVerifier:
         *,
         reasons: Mapping[str, str | None] | None = None,
         from_source: int = 0,
+        pins_left: Sequence[str] = (),
+        bump_from_source: bool = False,
     ) -> CheckResult:
         if tests.status == "error":
             return CheckResult(
@@ -616,6 +677,7 @@ class StaticVerifier:
             + (f", and {reason}" if (reason := why.get(site)) else "")
             for site in unreached
         ]
+        missing += pins_left
         details = [f"{v.method} {v.path}: {v.message}" for v in violations[:_MAX_DETAILS]] + missing
         if record_errors:
             details.append(f"{record_errors} requests could not be recorded")
@@ -630,6 +692,8 @@ class StaticVerifier:
         if from_source:
             noun = "SDK call" if from_source == 1 else "SDK calls"
             summary += f"; {from_source} {noun} checked from source"
+        if bump_from_source:
+            summary += f"; version bump checked from source: {NOT_SENT}"
         return CheckResult(name="contract", status="passed", summary=summary)
 
     @staticmethod

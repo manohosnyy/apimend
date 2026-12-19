@@ -221,7 +221,7 @@ NO_PIN_REASON = "no pinned version in the code: nothing to bump"
 UNSENT_BUMP_REASON = (
     "version bump: no test request sent the new version, so only the source was checked"
 )
-UNSCANNED_REASON = "version bump: calls made on these clients are not scanned: "
+UNSCANNED_REASON = "version bump: the scan can't follow the client these calls are made on: "
 
 
 def _version_bump_decisions(
@@ -232,7 +232,8 @@ def _version_bump_decisions(
     left with `unresolved` sites, or handled by an item in `pending` that is no merged
     PR), the bump is at most a draft PR whose reason names them: the PR's fixes are only
     right on the new version, and the rest breaks on it. So it is when no test request sent
-    the new version, or when the repo builds SDK clients whose calls the scan can't see."""
+    the new version, or when calls the release may break look made on an SDK client the
+    scan can't follow."""
     bumps = {e.change_id for e in state.events if is_version_bump(e)}
     if not bumps:
         return decisions
@@ -246,7 +247,7 @@ def _version_bump_decisions(
         and (d.action not in ("pr", "draft_pr") or d.change_id in unresolved)
     ]
     blockers += [f"{cid} ({url})" for cid, url in pending.items() if cid not in bumps]
-    unscanned = {i.change_id: i.unscanned_clients for i in state.impacts}
+    unscanned = {i.change_id: i.unscanned_calls for i in state.impacts}
     from_source = state.verification.bumps_from_source if state.verification else []
     routed: list[Decision] = []
     for decision in decisions:
@@ -260,8 +261,8 @@ def _version_bump_decisions(
                 reasons: list[str] = []
                 if decision.change_id in from_source:
                     reasons.append(UNSENT_BUMP_REASON)
-                if clients := unscanned.get(decision.change_id):
-                    reasons.append(UNSCANNED_REASON + ", ".join(clients))
+                if calls := unscanned.get(decision.change_id):
+                    reasons.append(UNSCANNED_REASON + ", ".join(calls))
                 if blockers:
                     listed = ", ".join(blockers)
                     reasons.append(f"version bump: merge only once the code is migrated: {listed}")

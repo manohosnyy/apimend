@@ -91,9 +91,12 @@ def _repo(tmp_path: Path, billing: str = API_VERSION, test: str | None = None) -
     return repo
 
 
+async def _events(state: RunState) -> list[ChangeEvent]:
+    return await StaticWatcher(load_manifest(MANIFEST)).watch(state)
+
+
 async def _bump_event(state: RunState) -> ChangeEvent:
-    events = await StaticWatcher(load_manifest(MANIFEST)).watch(state)
-    [event] = [e for e in events if e.change_id == BUMP]
+    [event] = [e for e in await _events(state) if e.change_id == BUMP]
     return event
 
 
@@ -112,7 +115,8 @@ def _run(repo: Path) -> tuple[RunState, Decision]:
 
     async def scenario() -> RunState:
         event = await _bump_event(state)
-        impact = await StaticAnalyst(load_spec(SPEC)).analyze(event, state)
+        watched = state.model_copy(update={"events": await _events(state)})
+        impact = await StaticAnalyst(load_spec(SPEC)).analyze(event, watched)
         plan = await StaticPlanner().plan(event, impact, state)
         patch = await StaticFixer().fix([plan], state)
         fixed = state.model_copy(
@@ -164,7 +168,7 @@ def test_another_version_is_no_site(tmp_path: Path, billing: str) -> None:
     assert (impact.call_sites, impact.notes) == ([], [])
 
 
-@pytest.mark.parametrize("billing", [API_VERSION, PER_CALL])
+@pytest.mark.parametrize("billing", [API_VERSION, PER_CALL, CLIENT, OPTIONS])
 def test_a_bump_the_tests_send_gets_a_pr(tmp_path: Path, billing: str) -> None:
     repo = _repo(tmp_path, billing)
 
@@ -177,23 +181,62 @@ def test_a_bump_the_tests_send_gets_a_pr(tmp_path: Path, billing: str) -> None:
     assert decision.action == "pr"
 
 
-@pytest.mark.parametrize("billing", [CLIENT, OPTIONS])
-def test_a_repo_with_a_stripe_client_gets_a_draft(tmp_path: Path, billing: str) -> None:
-    """Calls on the client are not scanned, so the PR can't claim the code is migrated."""
+CHECKOUT = "stripe.checkout.Session.create"
+
+
+@pytest.mark.parametrize(
+    ("body", "line"),
+    [
+        # `payment_method_types` is what the release removes from a checkout session.
+        ("sc.v1.checkout.sessions.create({'payment_method_types': ['card']})", 12),
+        ("sc.v1.checkout.sessions.create(params)", 12),  # may send it
+        ("sc.v1.checkout.sessions.create({'mode': 'payment'})", None),  # can't
+        ("sc.v1.customers.create({'email': 'a@example.com'})", None),  # not in the release
+    ],
+)
+def test_a_call_on_a_client_that_is_not_followed_makes_a_draft(
+    tmp_path: Path, body: str, line: int | None
+) -> None:
+    """The bump's PR can't claim a call is migrated when no site says it needs to be."""
+    billing = CLIENT + f"\n\ndef checkout(sc, params):\n    return {body}\n"
     repo = _repo(tmp_path, billing)
 
     state, decision = _run(repo)
 
     assert (repo / "billing.py").read_text(encoding="utf-8") == billing.replace(OLD, NEW)
-    assert _contract(state)[0] == "passed"
-    assert decision.action == "draft_pr"
-    line = 4 if billing == CLIENT else 3
-    client = f"stripe.StripeClient (billing.py:{line})"
-    assert decision.reasons[-1].endswith(f"calls made on these clients are not scanned: {client}")
     [impact] = state.impacts
+    if line is None:
+        assert (impact.unscanned_calls, impact.notes, decision.action) == ([], [], "pr")
+        return
+    call = f"{CHECKOUT} (billing.py:{line})"
+    assert impact.unscanned_calls == [call]
     assert impact.notes == [
-        f"calls made on {client} are not scanned: check them against this release's changes"
+        f"{call} may be called on a client the scan can't follow: check it against this "
+        "release's changes"
     ]
+    assert decision.action == "draft_pr"
+    assert decision.reasons[-1].endswith(f"these calls are made on: {call}")
+
+
+def test_another_change_finds_its_call_on_a_client(tmp_path: Path) -> None:
+    """The change itself has the call as a site, so the bump needs no note about it."""
+    billing = CLIENT + (
+        "\n\ndef checkout():\n"
+        "    return client.v1.checkout.sessions.create({'payment_method_types': ['card']})\n"
+    )
+    repo = _repo(tmp_path, billing)
+    state = RunState(repo=repo, workspace=repo)
+
+    async def scenario() -> list[ImpactReport]:
+        watched = state.model_copy(update={"events": await _events(state)})
+        analyst = StaticAnalyst(load_spec(SPEC))
+        return [await analyst.analyze(e, watched) for e in watched.events]
+
+    reports = [r for r in asyncio.run(scenario()) if r.call_sites]
+    sites = {r.change_id: [(s.client, s.line) for s in r.call_sites] for r in reports}
+    assert sites.pop(BUMP) == [("stripe_version", 3)]
+    assert list(sites.values()) == [[(CHECKOUT, 12)]]
+    assert [c for r in reports for c in r.unscanned_calls] == []
 
 
 def test_a_bump_no_test_sends_is_checked_from_source_and_a_draft(tmp_path: Path) -> None:

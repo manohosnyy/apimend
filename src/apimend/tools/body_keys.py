@@ -14,7 +14,9 @@ the source shows all of them, and None otherwise. `Fields.sure` are always sent;
   use of the name make the body unknown;
 - an SDK call: its keyword argument names (a trailing `_`, as in `from_`, dropped), since
   SDKs send their keyword arguments as body fields, plus the keys of a `**name` read by
-  the same rules as `json=name`; a `*`, or a `**` of anything else, makes it unknown.
+  the same rules as `json=name`; a `*`, or a `**` of anything else, makes it unknown;
+- a call on a `StripeClient`: the keys of its `params` argument (by keyword or position),
+  read by the same rules as `json=`. No `params` sends no field.
 
 A form key keeps its top-level name: `payment_method_types[0]` counts as
 `payment_method_types`. Unknown means the caller keeps the site: a missed breakage costs
@@ -33,10 +35,12 @@ from apimend.tools.url_values import FunctionNames, function_chains
 
 _Function = ast.FunctionDef | ast.AsyncFunctionDef | ast.Lambda
 
-CallStyle = Literal["verb", "generic", "sdk"]
+CallStyle = Literal["verb", "generic", "sdk", "params", "id_params"]
 # The positional arguments an HTTP call may have before its body would be one: `post(url)`,
 # `request(method, url)`.
 _POSITIONAL = {"verb": 1, "generic": 2}
+# Where a `StripeClient` method takes its `params`: first, or after the object's id.
+_PARAMS_AT = {"params": 0, "id_params": 1}
 _BODY_ARGS = frozenset({"json", "data"})
 _OPAQUE_BODY_ARGS = frozenset({"content", "files"})
 _NEWLINE = re.compile(r"\r\n|\r|\n")
@@ -130,6 +134,11 @@ def body_keys(source: str, calls: Sequence[tuple[int, int, CallStyle]]) -> list[
             results.append(None)
         elif style == "sdk":
             results.append(_keyword_names(call, lambda name, line=line: local_dict(line, name)))
+        elif style in _PARAMS_AT:
+            at_position = _PARAMS_AT[style]
+            results.append(
+                _params_keys(call, at_position, lambda name, line=line: local_dict(line, name))
+            )
         else:
             results.append(_http_keys(call, style, lambda name, line=line: local_dict(line, name)))
 
@@ -139,7 +148,7 @@ def body_keys(source: str, calls: Sequence[tuple[int, int, CallStyle]]) -> list[
 def _the_call(candidates: list[ast.Call], style: CallStyle) -> ast.Call | None:
     """The scanned call among the calls starting at its position: `f(...).g()` starts
     where `f(...)` does. An HTTP call is `name.method(...)`, an SDK call a dotted name."""
-    matches = [c for c in candidates if _dotted(c.func, sdk=style == "sdk")]
+    matches = [c for c in candidates if _dotted(c.func, sdk=style not in _POSITIONAL)]
     return matches[0] if len(matches) == 1 else None
 
 
@@ -166,6 +175,20 @@ def _keyword_names(call: ast.Call, local_dict: Callable[[str], LocalDict | None]
         sure |= found.sure
         maybe |= found.maybe
     return Fields(frozenset(sure), frozenset(maybe - sure))
+
+
+def _params_keys(
+    call: ast.Call, position: int, local_dict: Callable[[str], LocalDict | None]
+) -> Keys:
+    """The fields of a `StripeClient` call: the keys of its `params`."""
+    if any(isinstance(a, ast.Starred) for a in call.args) or any(
+        k.arg is None for k in call.keywords
+    ):
+        return None
+    given = [k.value for k in call.keywords if k.arg == "params"] or call.args[position:][:1]
+    if not given or (isinstance(given[0], ast.Constant) and given[0].value is None):
+        return Fields(frozenset())
+    return _dict_keys(given[0], local_dict)
 
 
 def _http_keys(

@@ -18,8 +18,8 @@ from ast_grep_py import SgNode, SgRoot
 from pydantic import BaseModel, ConfigDict
 
 from apimend.log import get_logger
+from apimend.tools import sdk_clients
 from apimend.tools.body_keys import CallStyle, Fields, body_keys
-from apimend.tools.sdk_clients import find_client_calls
 from apimend.tools.url_values import url_values
 
 _log = get_logger("apimend.tools.code_search")
@@ -177,6 +177,7 @@ def find_sdk_calls_in_source(source: str, file: str, symbols: Sequence[str]) -> 
     if not aliases:
         return []
     calls: list[SdkCall] = []
+    styles: dict[tuple[int, int], CallStyle] = {}
     for call in root.find_all(kind="call"):
         function = call.field("function")
         chain = _dotted(function) if function is not None else None
@@ -189,15 +190,52 @@ def find_sdk_calls_in_source(source: str, file: str, symbols: Sequence[str]) -> 
         calls.append(
             SdkCall(file=file, line=start.line + 1, column=start.column + 1, symbol=symbol)
         )
-    calls.extend(
-        SdkCall(file=file, line=c.line, column=c.column, symbol=c.symbol)
-        for c in find_client_calls(source, aliases, wanted)
-    )
+    for c in sdk_clients.find_client_calls(source, aliases, wanted):
+        calls.append(SdkCall(file=file, line=c.line, column=c.column, symbol=c.symbol))
+        styles[(c.line, c.column)] = c.style or "sdk"
     if not calls:
         return calls
     calls.sort(key=lambda c: (c.line, c.column))
-    found = body_keys(source, [(c.line, c.column, "sdk") for c in calls])
+    found = body_keys(
+        source, [(c.line, c.column, styles.get((c.line, c.column), "sdk")) for c in calls]
+    )
     return [c.model_copy(update=_keys(k)) for c, k in zip(calls, found, strict=True)]
+
+
+def find_unfollowed_calls(root: Path, symbols: Sequence[str]) -> list[SdkCall]:
+    """What looks like a call to one of `symbols` on an SDK client that can't be followed
+    (`sdk_clients.find_unfollowed_calls`), sorted. Leads, never call sites; none in a repo
+    that never names the client class, nor in test files, which patch a client's services."""
+    packages = {symbol.split(".", 1)[0] for symbol in symbols}
+    classes = {c.rpartition(".")[2] for p in packages for c in sdk_clients.client_classes(p)}
+    sources = list(iter_python_sources(root)) if classes else []
+    if not any(name in source for _, source in sources for name in classes):
+        return []
+    return [
+        call
+        for rel, source in sources
+        if not is_test_file(rel)
+        for call in find_unfollowed_calls_in_source(source, rel, symbols)
+    ]
+
+
+def find_unfollowed_calls_in_source(
+    source: str, file: str, symbols: Sequence[str]
+) -> list[SdkCall]:
+    """`find_unfollowed_calls` in one module, with the fields each call sends where its
+    source shows them."""
+    leads = sdk_clients.find_unfollowed_calls(source, import_aliases(source), symbols)
+    leads.sort(key=lambda c: (c.line, c.column, c.symbol))
+    readable: list[tuple[int, int, CallStyle]] = [
+        (c.line, c.column, c.style) for c in leads if c.style is not None
+    ]
+    fields = iter(body_keys(source, readable) if readable else [])
+    return [
+        SdkCall(file=file, line=c.line, column=c.column, symbol=c.symbol).model_copy(
+            update=_keys(next(fields) if c.style is not None else None)
+        )
+        for c in leads
+    ]
 
 
 def _keys(fields: Fields | None) -> dict[str, tuple[str, ...] | None]:

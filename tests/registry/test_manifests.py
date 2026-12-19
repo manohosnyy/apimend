@@ -108,14 +108,57 @@ def test_stripe_changes_name_their_python_sdk_call(path: Path) -> None:
         target = change.target
         assert target.type == "operation"
         if target.operation == "*":
-            # The release's version bump targets every call and names no SDK call; a
-            # repo that reaches Stripe only through stripe-python gives it no site
-            # (known limit, design doc decisions log).
+            # The release's version bump targets every call and names no SDK call: its
+            # sites are where the code sets the version (`tools/pinned_versions.py`).
             assert change.kind == "api-version-released", change.id
             continue
         symbols = target.sdk_symbols.get("python", [])
         assert symbols, change.id
         assert all(s.startswith("stripe.") for s in symbols), change.id
+
+
+def test_stripe_symbols_have_a_known_stripe_client_path() -> None:
+    """`client_paths` derives a path by rule; each one here was checked against stripe-python
+    17.2.0 to call the same HTTP method and URL. A new symbol needs the same check: look at the
+    service in `stripe/_<name>_service.py`, then add it."""
+    from apimend.tools.sdk_clients import client_paths
+
+    known = {
+        "stripe.Account.reject": "v1.accounts.reject",
+        "stripe.Customer.delete_discount": "v1.customers.delete_discount",
+        "stripe.Invoice.create_preview": "v1.invoices.create_preview",
+        "stripe.PaymentAttemptRecord.retrieve": "v1.payment_attempt_records.retrieve",
+        "stripe.PaymentIntent.confirm": "v1.payment_intents.confirm",
+        "stripe.PaymentIntent.create": "v1.payment_intents.create",
+        "stripe.PaymentIntent.modify": "v1.payment_intents.update",
+        "stripe.PaymentMethod.modify": "v1.payment_methods.update",
+        "stripe.PaymentRecord.retrieve": "v1.payment_records.retrieve",
+        "stripe.PromotionCode.create": "v1.promotion_codes.create",
+        "stripe.PromotionCode.list": "v1.promotion_codes.list",
+        "stripe.PromotionCode.modify": "v1.promotion_codes.update",
+        "stripe.PromotionCode.retrieve": "v1.promotion_codes.retrieve",
+        "stripe.SetupIntent.create": "v1.setup_intents.create",
+        "stripe.SetupIntent.modify": "v1.setup_intents.update",
+        "stripe.Subscription.delete_discount": "v1.subscriptions.delete_discount",
+        "stripe.Subscription.modify": "v1.subscriptions.update",
+        "stripe.Subscription.resume": "v1.subscriptions.resume",
+        "stripe.SubscriptionSchedule.create": "v1.subscription_schedules.create",
+        "stripe.SubscriptionSchedule.modify": "v1.subscription_schedules.update",
+        "stripe.checkout.Session.create": "v1.checkout.sessions.create",
+        "stripe.financial_connections.Session.create": "v1.financial_connections.sessions.create",
+        "stripe.issuing.Token.list": "v1.issuing.tokens.list",
+        "stripe.issuing.Token.modify": "v1.issuing.tokens.update",
+        "stripe.issuing.Token.retrieve": "v1.issuing.tokens.retrieve",
+        "stripe.radar.PaymentEvaluation.create": "v1.radar.payment_evaluations.create",
+    }
+    named = {
+        symbol
+        for path in (PROVIDERS / "stripe").glob("*.yaml")
+        for change in load_manifest(path).changes
+        if change.target.type == "operation"
+        for symbol in change.target.sdk_symbols.get("python", [])
+    }
+    assert {symbol: client_paths(symbol)[0] for symbol in named} == known
 
 
 def test_stripe_checkout_sdk_call_is_a_site() -> None:

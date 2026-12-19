@@ -8,7 +8,8 @@ All notable changes to apimend are documented here. The format follows
 
 ### Added
 
-- `scan` finds calls on the objects stripe-python returns, without a model: `intent = stripe.PaymentIntent.retrieve(id)`, then `intent.confirm(...)`, or the two chained. If the code doesn't show where the object came from, the version-bump PR lists the call and is a draft, but only when the call names the changed field. `save()` is not scanned yet.
+- `scan` finds calls on the objects stripe-python returns, without a model: `intent = stripe.PaymentIntent.retrieve(id)`, then `intent.confirm(...)`, or the two chained. If the code doesn't show where the object came from, the version-bump PR lists the call and is a draft, but only when the call names the changed field.
+- `scan` also reads `save()` on those objects: in `c = stripe.Customer.retrieve(id)`, `c.email = x`, `c.save()`, the attributes set before the call are the fields it sends. A `save()` on an object from elsewhere is listed, and makes the version-bump PR a draft, only when the changed field is set on that object.
 
 ### Fixed
 

@@ -23,6 +23,8 @@ these, for a caller that must not miss any.
 stripe-python's objects make calls too: `intent.confirm()` is `stripe.PaymentIntent.confirm`.
 `find_returned_object_calls` adds those where every binding of the name, looked up the same
 way, is a stripe-python call that returns that class, or the call is chained to one.
+`customer.save()` is `stripe.Customer.modify`, sending the attributes set on the object
+(`saved_fields`).
 
 Calls are reported under the module-level symbols manifests name. openai-python's client has
 the module's own paths; stripe-python's doesn't (`stripe.PaymentIntent.modify` is
@@ -40,6 +42,7 @@ from typing import NamedTuple
 from urllib.parse import urlsplit
 
 from apimend.tools.body_keys import CallStyle
+from apimend.tools.saved_fields import SavedFields, SavedObjects
 from apimend.tools.url_values import bindings, children_in_scope
 
 
@@ -116,6 +119,7 @@ class _Sdk(NamedTuple):
     returns_own: frozenset[str] = frozenset()  # methods that return their own class's object
 
 
+_SAVE = "save"  # an object's method that sends what `modify` would
 # Methods called on the class, not on an object of it.
 _STRIPE_NO_OBJECT = _STRIPE_NO_ID | {"modify", "retrieve"}
 
@@ -138,6 +142,7 @@ class ClientCall(NamedTuple):
     column: int  # 1-based, in characters
     symbol: str
     style: CallStyle | None = "sdk"  # how `body_keys` reads its fields; None: it can't
+    saved: SavedFields | None = None  # the fields of a `save()`, which no argument shows
 
 
 def client_paths(symbol: str) -> tuple[str, ...]:
@@ -232,8 +237,11 @@ def find_unfollowed_object_calls(
     """Calls named like one of `symbols` on an object nothing shows the class of. The name
     proves little (`payment.confirm()` is often a database record's), so a caller needs more,
     such as the field the call sends. Leads, never call sites."""
-    acting = [s for s in symbols if s.rpartition(".")[2] not in _STRIPE_NO_OBJECT]
-    methods = _object_methods(acting)
+    methods = {
+        name: owners
+        for name, owners in _object_methods(symbols).items()
+        if name.removesuffix("_async") not in _STRIPE_NO_OBJECT
+    }
     if not any(f".{name}" in source for name in methods):
         return []
     try:
@@ -244,7 +252,7 @@ def find_unfollowed_object_calls(
 
 
 # Per method name, `_async` included, the symbol it is on each class: `confirm` ->
-# {"stripe.PaymentIntent": "stripe.PaymentIntent.confirm"}.
+# {"stripe.PaymentIntent": "stripe.PaymentIntent.confirm"}; `save` is the class's `modify`.
 _Methods = Mapping[str, Mapping[str, str]]
 
 
@@ -256,9 +264,17 @@ def _object_methods(symbols: Collection[str]) -> _Methods:
         sdk = SDK_CLIENTS.get(package)
         if sdk is None or not sdk.returns_own or not resource:
             continue
-        for name in (method, f"{method}_async"):
+        for name in (method, f"{method}_async", *([_SAVE] if method == "modify" else [])):
             methods.setdefault(name, {})[owner] = symbol
     return methods
+
+
+class _MethodCall(NamedTuple):
+    call: ClientCall  # its symbol left empty
+    method: str
+    chain: list[str]  # the dotted name it is called on; empty for any other expression
+    owner: str | None  # the SDK class of that object
+    arguments: bool  # any but `idempotency_key`
 
 
 class _Module:
@@ -268,6 +284,7 @@ class _Module:
         self._names: dict[int, _Bound] = {}
         self._attributes: dict[int, _Bound] = {}
         self._objects: dict[tuple[int, str], str | None] = {}
+        self._saved: dict[int, SavedObjects] = {}
         self._shared = {
             name
             for node in ast.walk(module)
@@ -346,36 +363,54 @@ class _Module:
 
     def object_calls(self, methods: _Methods) -> Iterator[ClientCall]:
         """Calls to `methods` on an object of their class, with `ast`'s byte columns."""
-        for call, owner, style in self._method_calls(methods):
-            symbol = methods[call.attr].get(owner) if owner is not None else None
+        for found in self._method_calls(methods):
+            symbol = methods[found.method].get(found.owner) if found.owner is not None else None
             if symbol is not None:
-                yield ClientCall(call.lineno, call.col_offset, symbol, style)
+                yield found.call._replace(symbol=symbol)
 
     def unfollowed_object_calls(self, methods: _Methods) -> Iterator[ClientCall]:
         """Calls named like `methods` on an object of no known class, likewise."""
-        for call, owner, style in self._method_calls(methods):
-            chain = _chain(call)
-            if owner is None and (chain is None or chain[0] not in self._aliases):
-                for symbol in methods[call.attr].values():
-                    yield ClientCall(call.lineno, call.col_offset, symbol, style)
+        for found in self._method_calls(methods):
+            if found.owner is not None or (found.chain and found.chain[0] in self._aliases):
+                continue
+            # `save(update_fields=...)` and `self.save()` are a database record's.
+            if found.method == _SAVE and (found.arguments or found.chain in (["self"], ["cls"])):
+                continue
+            for symbol in methods[found.method].values():
+                yield found.call._replace(symbol=symbol)
 
-    def _method_calls(
-        self, methods: _Methods
-    ) -> Iterator[tuple[ast.Attribute, str | None, CallStyle]]:
-        """Each call whose method is named in `methods`: its function, the SDK class of the
-        object it is made on where the source shows it, and how to find its arguments."""
+    def _method_calls(self, methods: _Methods) -> Iterator[_MethodCall]:
+        """Each call whose method is named in `methods`, with the SDK class of the object it
+        is made on where the source shows it."""
         producers = _producers({owner for owners in methods.values() for owner in owners})
         for node, scope in self._nodes():
             if not isinstance(node, ast.Call) or not isinstance(node.func, ast.Attribute):
                 continue
-            if node.func.attr not in methods:
+            method, value = node.func.attr, node.func.value
+            if method not in methods:
                 continue
-            value = node.func.value
+            chain = _chain(value)
             if isinstance(value, ast.Name):
-                yield node.func, self._object(value.id, scope, producers), "sdk"
+                owner = self._object(value.id, scope, producers)
             else:
-                style = "sdk" if _chain(value) is not None else "chained"
-                yield node.func, self._returned(value, scope, producers), style
+                owner = self._returned(value, scope, producers)
+            style: CallStyle | None = "sdk" if chain is not None else "chained"
+            saved: SavedFields | None = None
+            if method == _SAVE:
+                if chain is None:
+                    continue  # `retrieve(...).save()`: no change to send
+                saved, style = self._saved_fields(node, chain, scope), None
+            call = ClientCall(node.lineno, node.col_offset, "", style, saved)
+            arguments = bool(node.args) or any(k.arg != "idempotency_key" for k in node.keywords)
+            yield _MethodCall(call, method, chain or [], owner, arguments)
+
+    def _saved_fields(self, call: ast.Call, chain: list[str], scope: _Scope) -> SavedFields:
+        if id(scope.node) not in self._saved:
+            self._saved[id(scope.node)] = SavedObjects(scope.node)
+        found = self._saved[id(scope.node)].fields(call, chain)
+        # An object of an outer scope may be changed there too.
+        here = self._bound(scope.node).counts[chain[0]] > 0
+        return found._replace(complete=found.complete and here)
 
     def _object(self, name: str, scope: _Scope, producers: Mapping[str, str]) -> str | None:
         """The SDK class `name` is an object of where `scope` reads it: every binding of it is
@@ -566,7 +601,8 @@ def _returns_itself(value: ast.expr, name: str) -> bool:
     chain = _chain(value.func) if isinstance(value, ast.Call) else None
     if chain is None or len(chain) != 2 or chain[0] != name:
         return False
-    return chain[1].removesuffix("_async") in _STRIPE_RETURNS_OWN
+    method = chain[1].removesuffix("_async")
+    return method in _STRIPE_RETURNS_OWN or method in (_SAVE, "refresh")
 
 
 def _is_host(value: ast.expr, host: str) -> bool:

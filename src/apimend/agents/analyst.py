@@ -52,6 +52,7 @@ from apimend.tools.code_search import (
     SdkCall,
     find_http_calls,
     find_sdk_calls,
+    find_unfollowed_calls,
     locate_call,
 )
 from apimend.tools.field_changes import may_be_affected
@@ -59,7 +60,6 @@ from apimend.tools.http_resolver import ResolvedCall, resolve_call
 from apimend.tools.openapi_spec import SpecIndex
 from apimend.tools.pinned_versions import SDK_PINS, find_sdk_pins
 from apimend.tools.repo_files import Mention, RepoFiles
-from apimend.tools.sdk_clients import UNSCANNED_CLIENTS
 from apimend.tools.webhook_resolver import WebhookHandler, find_webhook_handlers
 
 _log = get_logger("apimend.agents.analyst")
@@ -109,27 +109,30 @@ class StaticAnalyst:
             for c in await self._sdk_calls(state.source_dir, event.sdk_symbols)
             if star or may_be_affected(event, c)
         )
-        pins, clients = await self._version_pins(event, state.source_dir) if star else ([], [])
+        pins, unscanned = await self._version_pins(event, state) if star else ([], [])
         sites.extend(pins)
         sites.sort(key=lambda s: (s.file, s.line, s.column))
         if not sites:
-            clients = []  # nothing to bump: the change is skipped
+            unscanned = []  # nothing to bump: the change is skipped
         return ImpactReport(
             change_id=event.change_id,
             call_sites=sites,
             notes=[
-                f"calls made on {client} are not scanned: check them against this release's changes"
-                for client in clients
+                f"{call} may be called on a client the scan can't follow: check it against this "
+                "release's changes"
+                for call in unscanned
             ],
-            unscanned_clients=clients,
+            unscanned_calls=unscanned,
         )
 
     async def _version_pins(
-        self, event: ChangeEvent, root: Path
+        self, event: ChangeEvent, state: RunState
     ) -> tuple[list[CallSite], list[str]]:
         """For a release's version bump, where the repo sets the old version through the
-        provider's SDK: a site each, since `"*"` names no SDK call. And the SDK clients it
-        builds whose calls the scan can't see."""
+        provider's SDK: a site each, since `"*"` names no SDK call. And the calls another
+        change of the release may break that look made on an SDK client the scan can't
+        follow, so no site says so."""
+        root = state.source_dir
         bumps = [t for t in event.transforms if isinstance(t, BumpVersionSpec) and t.header]
         if not bumps:
             return [], []
@@ -148,8 +151,19 @@ class StaticAnalyst:
                 find_sdk_pins, root, header=bump.header or "", version=bump.from_version
             )
         ]
-        built = await self._sdk_calls(root, list(UNSCANNED_CLIENTS.get(event.provider, ())))
-        return sites, [f"{c.symbol} ({c.file}:{c.line})" for c in built]
+        others = [
+            e
+            for e in state.events
+            if (e.provider, e.release) == (event.provider, event.release) and e.sdk_symbols
+        ]
+        symbols = sorted({s for e in others for s in e.sdk_symbols})
+        leads = await asyncio.to_thread(find_unfollowed_calls, root, symbols)
+        unscanned = [
+            f"{c.symbol} ({c.file}:{c.line})"
+            for c in leads
+            if any(c.symbol in e.sdk_symbols and may_be_affected(e, c) for e in others)
+        ]
+        return sites, list(dict.fromkeys(unscanned))
 
     async def _analyze_sdk(self, event: ChangeEvent, root: Path) -> ImpactReport:
         """An SDK change reaches exactly the calls of its symbols: no HTTP site is one."""

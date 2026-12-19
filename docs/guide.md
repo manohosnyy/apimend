@@ -257,10 +257,11 @@ an issue, or an earlier apimend PR not merged), the PR is a draft that names the
 after them.
 
 This works for stripe-python too, wherever the code sets the version itself. The PR is a draft in
-two more cases: no test request sends the new version (the tests mock the SDK), or the repo builds
-a `StripeClient`. The scan doesn't see calls such as `client.v1.payment_intents.create(...)`, so
-check those against the release's changes before you merge. If the code sets no version,
-stripe-python sends its own, which changes when you upgrade the package.
+two more cases: no test request sends the new version (the tests mock the SDK), or a call the
+release may break looks made on a `StripeClient` the scan can't follow, such as one passed in as a
+parameter or imported from another module. The PR lists those calls: check them before you merge.
+Calls on a client created in the same module or class are scanned like any other. If the code sets
+no version, stripe-python sends its own, which changes when you upgrade the package.
 
 In the Action, copy
 [`examples/workflows/apimend-auto.yml`](../examples/workflows/apimend-auto.yml) instead of

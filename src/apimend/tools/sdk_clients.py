@@ -6,9 +6,9 @@ client classes calls it through an object instead. This module adds those calls,
 where the object is certainly a client of the provider's own API:
 
 - a constructor is one in `SDK_CLIENTS`, reached through the module's imports, with no
-  `**` argument, no `provider` (openai-python's switch to Amazon Bedrock) and no
-  `base_url` but a literal on the provider's own host: the same SDK often talks to another
-  provider's compatible endpoint;
+  `**` argument, no `provider` (openai-python's switch to Amazon Bedrock), no
+  `base_addresses` (stripe-python's, e.g. for stripe-mock) and no `base_url` but a literal on
+  the provider's own host: the same SDK often talks to another provider's compatible endpoint;
 - a name is a client when every binding of it in its scope is such a constructor call
   (`=`, `with ... as`, `:=`), looked up as Python does, so a parameter or a local of the
   same name hides a module's client;
@@ -17,7 +17,12 @@ where the object is certainly a client of the provider's own API:
 
 A name any function declares `global` or `nonlocal`, a parameter (its annotation doesn't
 show the host), a client returned by a call or imported from another module stay out: they
-are left to the LLM Analyst.
+are left to the LLM Analyst. `find_unfollowed_calls` names the calls that look like one of
+these, for a caller that must not miss any.
+
+Calls are reported under the module-level symbols manifests name. openai-python's client has
+the module's own paths; stripe-python's doesn't (`stripe.PaymentIntent.modify` is
+`client.v1.payment_intents.update`), and `client_paths` derives them.
 """
 
 from __future__ import annotations
@@ -25,29 +30,74 @@ from __future__ import annotations
 import ast
 import re
 from collections import Counter
-from collections.abc import Collection, Iterator, Mapping
+from collections.abc import Callable, Collection, Iterator, Mapping
 from dataclasses import dataclass
 from typing import NamedTuple
 from urllib.parse import urlsplit
 
+from apimend.tools.body_keys import CallStyle
 from apimend.tools.url_values import bindings, children_in_scope
+
+
+def _own_path(tail: str) -> tuple[str, ...]:
+    return (tail,)
+
+
+def _snake(name: str) -> str:
+    return re.sub(r"(?<=[a-z0-9])(?=[A-Z])", "_", name).lower()
+
+
+def _plural(noun: str) -> str:
+    if re.search(r"[^aeiou]y$", noun):
+        return f"{noun[:-1]}ies"
+    return f"{noun}es" if re.search(r"(?:s|x|ch|sh)$", noun) else f"{noun}s"
+
+
+def _stripe_paths(tail: str) -> tuple[str, ...]:
+    """`checkout.Session.create` -> `v1.checkout.sessions.create`, and the same without `v1`
+    (deprecated, still works) and with stripe-python's `_async` suffix.
+
+    Checked against stripe-python 17.2.0: of its 438 module-level methods, 358 have the
+    derived path and it calls the same operation. The rest are mostly methods of a
+    sub-resource (`Customer.create_source`); their derived path doesn't exist, so it matches
+    nothing. `tests/registry` pins the path of each symbol a bundled manifest names."""
+    *namespace, resource, method = ["", *tail.split(".")]
+    service = ".".join([*namespace[1:], _plural(_snake(resource))])
+    path = f"{service}.{'update' if method == 'modify' else method}"
+    return f"v1.{path}", f"v1.{path}_async", path, f"{path}_async"
+
+
+# stripe-python's client methods that take `params` first. The others take the object's id
+# before it: `payment_intents.update("pi_1", params)`.
+_STRIPE_NO_ID = frozenset(
+    {
+        "create",
+        "create_from_calculation",
+        "create_preview",
+        "create_reversal",
+        "delete_where",
+        "find",
+        "list",
+        "preview",
+        "report_payment",
+    }
+)
 
 
 class _Sdk(NamedTuple):
     constructors: frozenset[str]
     host: str  # the provider's domain: it or any subdomain is the provider's API
+    paths: Callable[[str], tuple[str, ...]]  # a symbol without its package -> client paths
 
 
-# Per package, the client classes whose attribute paths are the package's own
-# (`OpenAI().responses.create` is `openai.responses.create`). `AzureOpenAI` is left out: it
-# calls Azure, not OpenAI.
+# Per package, its client classes. `AzureOpenAI` is left out: it calls Azure, not OpenAI.
 SDK_CLIENTS: Mapping[str, _Sdk] = {
-    "openai": _Sdk(frozenset({"OpenAI", "AsyncOpenAI"}), "openai.com"),
+    "openai": _Sdk(frozenset({"OpenAI", "AsyncOpenAI"}), "openai.com", _own_path),
+    "stripe": _Sdk(frozenset({"StripeClient"}), "stripe.com", _stripe_paths),
 }
-# Client classes whose calls no scan sees, per provider id: their paths differ from the
-# module's (`client.v1.payment_intents.create` is `stripe.PaymentIntent.create`). A repo that
-# builds one may call an operation a release changes without any site saying so.
-UNSCANNED_CLIENTS: Mapping[str, tuple[str, ...]] = {"stripe": ("stripe.StripeClient",)}
+# A StripeClient call takes no other keyword: an ORM's `user.subscriptions.create(plan=...)`
+# isn't one.
+_CLIENT_KEYWORDS = frozenset({None, "params", "options"})
 _FUNCTIONS = (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)
 _INSTANCE = frozenset({"self", "cls"})
 _NEWLINE = re.compile(r"\r\n|\r|\n")
@@ -57,6 +107,27 @@ class ClientCall(NamedTuple):
     line: int  # 1-based
     column: int  # 1-based, in characters
     symbol: str
+    style: CallStyle | None = "sdk"  # how `body_keys` reads its fields; None: it can't
+
+
+def client_paths(symbol: str) -> tuple[str, ...]:
+    """The attribute paths of `symbol` on its SDK's client objects; none without clients."""
+    package, _, tail = symbol.partition(".")
+    sdk = SDK_CLIENTS.get(package)
+    return sdk.paths(tail) if sdk is not None and tail else ()
+
+
+def client_classes(package: str) -> list[str]:
+    """The dotted names of `package`'s client classes (`stripe.StripeClient`)."""
+    sdk = SDK_CLIENTS.get(package)
+    return sorted(f"{package}.{name}" for name in sdk.constructors) if sdk is not None else []
+
+
+def _style(package: str, path: str) -> CallStyle:
+    if package != "stripe":
+        return "sdk"
+    method = path.rpartition(".")[2].removesuffix("_async")
+    return "params" if method in _STRIPE_NO_ID else "id_params"
 
 
 @dataclass(frozen=True)
@@ -92,6 +163,24 @@ def find_client_calls(
         return []
 
 
+def find_unfollowed_calls(
+    source: str, aliases: Mapping[str, str], symbols: Collection[str]
+) -> list[ClientCall]:
+    """What looks like a call to one of `symbols` on a client `find_client_calls` can't
+    follow: the client came from elsewhere (`get_client().v1.payment_intents.create(...)`),
+    or a service or method was kept for later (`intents = client.v1.payment_intents`). Only
+    the path says so, so these are leads for a person, never call sites; meant for code that
+    is known to use the client class, and for paths as distinctive as stripe-python's."""
+    # A kept namespace (`client.v1.checkout`) names only the path's first part after `v1`.
+    if not any(path.split(".")[0] in source for s in symbols for path in client_paths(s)):
+        return []
+    try:
+        calls = list(_Module(ast.parse(source), aliases).unfollowed(frozenset(symbols)))
+        return _in_characters(source, calls)
+    except (SyntaxError, ValueError, RecursionError, MemoryError):
+        return []
+
+
 class _Module:
     def __init__(self, module: ast.Module, aliases: Mapping[str, str]) -> None:
         self._module = module
@@ -105,27 +194,74 @@ class _Module:
             for name in node.names
         }
 
-    def calls(self, symbols: Collection[str]) -> Iterator[ClientCall]:
-        """Calls to `symbols`, with `ast`'s byte columns (0-based)."""
-        tails = {s.split(".", 1)[1] for s in symbols if "." in s}
+    def _nodes(self) -> Iterator[tuple[ast.AST, _Scope]]:
         stack: list[tuple[ast.AST, _Scope]] = [(self._module, _Scope(self._module, None))]
         while stack:
             node, scope = stack.pop()
+            yield node, scope
             for child in ast.iter_child_nodes(node):
                 inner = isinstance(child, (*_FUNCTIONS, ast.ClassDef))
                 stack.append((child, _Scope(child, scope) if inner else scope))
+
+    def calls(self, symbols: Collection[str]) -> Iterator[ClientCall]:
+        """Calls to `symbols`, with `ast`'s byte columns (0-based)."""
+        paths = {(s.split(".", 1)[0], path): s for s in symbols for path in client_paths(s)}
+        tails = {path for _, path in paths}
+        for node, scope in self._nodes():
             if not isinstance(node, ast.Call):
                 continue
             chain = _chain(node.func)
-            if chain is None:
+            if chain is None or ".".join(chain[2 if chain[0] == "self" else 1 :]) not in tails:
                 continue
-            on_self = chain[0] == "self"
-            tail = ".".join(chain[2 if on_self else 1 :])
-            if tail not in tails:
+            found = self._on_client(chain, scope)
+            if found is not None and (symbol := paths.get(found)) is not None:
+                yield ClientCall(node.lineno, node.col_offset, symbol, _style(*found))
+
+    def _on_client(self, chain: list[str], scope: _Scope) -> tuple[str, str] | None:
+        """The package of the client a chain starts with, and the path after it."""
+        if chain[0] == "self":
+            package = self._attribute(chain[1], scope) if len(chain) > 1 else None
+            return (package, ".".join(chain[2:])) if package is not None else None
+        package = self._name(chain[0], scope)
+        return (package, ".".join(chain[1:])) if package is not None else None
+
+    def unfollowed(self, symbols: Collection[str]) -> Iterator[ClientCall]:
+        """`find_unfollowed_calls`, with `ast`'s byte columns (0-based)."""
+        paths = {path: s for s in sorted(symbols) for path in client_paths(s)}
+        depths = sorted({path.count(".") + 1 for path in paths}, reverse=True)
+        calls: dict[int, ast.Call] = {}
+        inner: set[int] = set()  # attributes another attribute is read from
+        for node in ast.walk(self._module):
+            if isinstance(node, ast.Call):
+                calls[id(node.func)] = node
+            elif isinstance(node, ast.Attribute):
+                inner.add(id(node.value))
+        for node, scope in self._nodes():
+            if not isinstance(node, ast.Attribute) or id(node) in inner:
                 continue
-            package = self._attribute(chain[1], scope) if on_self else self._name(chain[0], scope)
-            if package is not None and f"{package}.{tail}" in symbols:
-                yield ClientCall(node.lineno, node.col_offset, f"{package}.{tail}")
+            attributes = _attributes(node)
+            if attributes is None or not isinstance(node.ctx, ast.Load):
+                continue
+            chain = _chain(node)
+            followed = self._on_client(chain, scope) if chain is not None else None
+            call = calls.get(id(node))
+            if call is None:
+                kept = _after_v1(attributes) or (followed[1] if followed else "")
+                found = {s for path, s in paths.items() if f"{path}.".startswith(f"{kept}.")}
+                for symbol in sorted(found) if kept else ():
+                    yield ClientCall(node.lineno, node.col_offset, symbol, None)
+                continue
+            if followed is not None and followed[1] in paths:
+                continue  # a call site
+            tails = (".".join(attributes[-depth:]) for depth in depths if depth <= len(attributes))
+            path = next((tail for tail in tails if tail in paths), None)
+            if path is None:
+                continue
+            if not path.startswith("v1.") and {k.arg for k in call.keywords} - _CLIENT_KEYWORDS:
+                continue
+            symbol = paths[path]
+            style = _style(symbol.split(".", 1)[0], path) if chain is not None else None
+            yield ClientCall(call.lineno, call.col_offset, symbol, style)
 
     def _name(self, name: str, scope: _Scope) -> str | None:
         """The package `name` is a client of where `scope` reads it."""
@@ -225,7 +361,7 @@ class _Module:
                 return None
             if keyword.arg == "base_url" and not _is_host(keyword.value, sdk.host):
                 return None
-            if keyword.arg == "provider" and not _is_none(keyword.value):
+            if keyword.arg in ("provider", "base_addresses") and not _is_none(keyword.value):
                 return None
         return package
 
@@ -273,6 +409,23 @@ def _chain(func: ast.expr) -> list[str] | None:
     if not isinstance(func, ast.Name):
         return None
     return [func.id, *reversed(parts)]
+
+
+def _attributes(node: ast.Attribute) -> list[str] | None:
+    """The attribute names read from any expression, in order: `f().a.b` -> ["a", "b"]."""
+    parts: list[str] = []
+    value: ast.expr = node
+    while isinstance(value, ast.Attribute):
+        if len(parts) >= _MAX_PARTS:
+            return None
+        parts.append(value.attr)
+        value = value.value
+    return parts[::-1]
+
+
+def _after_v1(attributes: list[str]) -> str:
+    """The path below a client's `v1`, "" when there is none."""
+    return ".".join(attributes[attributes.index("v1") + 1 :]) if "v1" in attributes else ""
 
 
 def _in_characters(source: str, calls: list[ClientCall]) -> list[ClientCall]:

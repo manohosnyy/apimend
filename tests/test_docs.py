@@ -11,7 +11,7 @@ from typing import Any, cast
 import yaml
 
 from apimend import cli
-from apimend.registry.loader import registry_ids
+from apimend.registry.loader import load_manifest, registry_ids
 from apimend.tools.sandbox import ENV_ALLOWLIST
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -46,6 +46,45 @@ def test_relative_links_resolve() -> None:
     for doc in DOCS:
         for target in _relative_links(doc):
             assert (doc.parent / target).exists(), f"{doc.name}: {target}"
+
+
+def _anchors(path: Path) -> set[str]:
+    headings = re.findall(r"^#+ (.*)$", path.read_text(encoding="utf-8"), re.M)
+    return {re.sub(r"[^\w\- ]", "", h.lower()).replace(" ", "-") for h in headings}
+
+
+def test_readme_links_work_on_pypi() -> None:
+    """PyPI shows the README as it is, where a relative link or image is broken. Links into
+    this repository name `main`, and their file and heading exist."""
+    assert _relative_links(README) == []
+    own = re.compile(
+        r"https://(?:github\.com/manohosnyy/apimend/blob"
+        r"|raw\.githubusercontent\.com/manohosnyy/apimend)/main/(.+)"
+    )
+    found = [m[1] for t in _LINK.findall(README.read_text(encoding="utf-8")) if (m := own.match(t))]
+    assert "docs/assets/demo.gif" in found
+    for target in found:
+        name, _, anchor = target.partition("#")
+        assert (ROOT / name).exists(), target
+        assert not anchor or anchor in _anchors(ROOT / name), target
+
+
+def test_readme_quickstart_output_lists_every_change_of_the_release() -> None:
+    text = README.read_text(encoding="utf-8")
+    [release] = re.findall(r"apimend scan \S+ --manifest (\S+)", text)
+    shown = re.findall(r"^(github/\S+)  .*fixability=(\w+)$", text, re.M)
+
+    manifest = load_manifest(registry_ids()[release])
+
+    assert shown == [(c.id, c.fixability) for c in manifest.changes]
+
+
+def test_readme_names_the_bundled_stripe_steps() -> None:
+    manifests = [load_manifest(p) for i, p in registry_ids().items() if i.startswith("stripe/")]
+    steps = {(m.release.from_version, m.release.to_version) for m in manifests}
+
+    version = r"`(\d{4}-\d{2}-\d{2}\.[a-z]+)`"
+    assert set(re.findall(f"{version} → {version}", _prose(README))) == steps
 
 
 def test_guide_model_env_refusals_match_the_cli() -> None:
@@ -316,7 +355,7 @@ def test_internal_planning_files_are_not_published() -> None:
 def test_readme_hero_is_the_recorded_demo() -> None:
     text = README.read_text(encoding="utf-8")
     hero = text[: text.index("\n## ")]
-    assert "](docs/assets/demo.gif)" in hero
+    assert "/apimend/main/docs/assets/demo.gif)" in hero
     assert (ROOT / "docs/assets/demo.gif").stat().st_size > 0
     tape = (ROOT / "docs/assets/demo.tape").read_text(encoding="utf-8")
     assert "Output docs/assets/demo.gif" in tape

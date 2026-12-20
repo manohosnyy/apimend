@@ -6,6 +6,12 @@ All notable changes to apimend are documented here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- The README's Quickstart starts with `apimend registry detect` and shows what `scan` prints today. It no longer says the bundled Stripe releases form one path to the newest version: they are separate steps, and it says how to move between them.
+- The README's links and demo image are absolute URLs, so they work on PyPI too.
+- `docs/models.md` states the limits of the free-tier setup, checked on 2026-12-20, and how to check that a model is up. The guide says to draft manifests with oasdiff 1.41.0, since `brew` installs a newer version.
+
 ## [0.5.3] - 2026-12-20
 
 ### Changed

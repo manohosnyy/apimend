@@ -95,6 +95,9 @@ affects calling code, and how to fix it. The format is in
 5. **Open the pull request** using the new-provider issue template's details (provider, API
    versions, spec sources).
 
+After a new stripe-python release, `uv run python scripts/update_sdk_pins.py` refreshes
+`src/apimend/registry/sdk-pins.yaml`, the API version each release sends by default.
+
 Change ids are `<provider>/<release>/<slug>` and never change once published: repositories
 remember what they handled by id. Fix a published change by editing it under the same id
 (apimend notices the digest change); never rename it.

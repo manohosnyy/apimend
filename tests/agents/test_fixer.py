@@ -27,6 +27,7 @@ from apimend.models import (
     AddOptionalHeaderSpec,
     AddRequiredFieldSpec,
     AnyOperation,
+    BumpVersionSpec,
     CallSite,
     ChangeAuthHeaderSpec,
     ChangeDefaultSpec,
@@ -1022,6 +1023,108 @@ def test_repair_drops_an_earlier_claim_whose_call_is_gone(refunds_repo: Path) ->
 
     [outcome] = asyncio.run(scenario()).outcomes
     assert (outcome.status, outcome.detail) == ("unresolved", "call no longer found after the edit")
+
+
+VERSION_PLAN = MigrationPlan(
+    change_id="stripe/2026-03-25.dahlia/api-version-bump",
+    strategy="codemod",
+    operation=AnyOperation(),
+    location="request.header",
+    transforms=[
+        BumpVersionSpec(
+            header="Stripe-Version",
+            from_version="2026-02-25.clover",
+            to_version="2026-03-25.dahlia",
+        )
+    ],
+    sites=[
+        CallSite(
+            file="refunds.py", line=2, column=1, client="stripe.api_key", operation=AnyOperation()
+        )
+    ],
+    llm_glue=True,
+    reason="auto",
+)
+
+
+@pytest.mark.parametrize("glued", [False, True])
+def test_a_line_added_for_the_version_moves_the_other_sites(
+    refunds_repo: Path, glued: bool
+) -> None:
+    """The model edits by the lines it was given, so the version goes in after it. A repair
+    round then starts from a file that holds the added line. `glued`: the model takes a
+    site a codemod left open."""
+    source = (refunds_repo / "refunds.py").read_text(encoding="utf-8")
+    keyed = "import stripe\nstripe.api_key = KEY\n" + source
+    (refunds_repo / "refunds.py").write_text(keyed, encoding="utf-8")
+    asyncio.run(_commit_all(refunds_repo))
+    site = REFUND_SITE.model_copy(update={"line": 9})
+    other = _llm_plan(site)
+    if glued:
+        other = other.model_copy(update={"strategy": "codemod", "llm_glue": True})
+    plans = [VERSION_PLAN, other]
+    fields = '{"charge": charge_id, "reason": "x"}'
+    silent: list[dict[str, object]] = []
+    rounds = iter(
+        [
+            ([("refunds.py", '{"charge": charge_id}', fields)], [_applied(9)]),
+            ([("refunds.py", "timeout=10", "timeout=20")], silent),
+        ]
+    )
+    fixer = _fixer(_rounds(rounds))
+    state = RunState(repo=refunds_repo, workspace=refunds_repo)
+
+    async def scenario() -> tuple[Patch, Patch]:
+        first = await fixer.fix(plans, state)
+        feedback = RepairFeedback(round=1, failed_checks=["tests"])
+        again = state.model_copy(update={"patch": first})
+        return first, await fixer.repair(plans, feedback, again)
+
+    first, second = asyncio.run(scenario())
+
+    for patch in (first, second):
+        call, version = patch.outcomes
+        assert (call.status, call.by, call.line, call.after_line) == ("applied", "llm", 9, 10)
+        assert (version.status, version.line) == ("applied", 2)
+        assert patch.llm_edits
+        assert patch.diff.count('+stripe.api_version = "2026-03-25.dahlia"') == 1
+    assert "timeout=20" in second.diff
+    lines = (refunds_repo / "refunds.py").read_text(encoding="utf-8").splitlines()
+    assert "requests.post(" in lines[9]
+
+
+def test_a_codemod_site_below_the_added_line_gets_its_new_position(tmp_path: Path) -> None:
+    source = (
+        "import requests\nimport stripe\n\nstripe.api_key = KEY\n"
+        'requests.post("https://api.acmepay.example/v1/charges", json={"source": "x"})\n'
+    )
+    rename = _plan_for(
+        CallSite(
+            file="app.py",
+            line=5,
+            column=1,
+            client="requests",
+            operation=OperationRef(method="POST", path="/v1/charges"),
+        ),
+        RenameFieldSpec(from_pointer="/source", to_pointer="/payment_method"),
+        location="request.body",
+    )
+    version = VERSION_PLAN.model_copy(
+        update={"sites": [VERSION_PLAN.sites[0].model_copy(update={"file": "app.py", "line": 4})]}
+    )
+    (tmp_path / "app.py").write_text(source, encoding="utf-8")
+    asyncio.run(run_git(["init", "-q"], cwd=tmp_path))
+    asyncio.run(_commit_all(tmp_path))
+
+    patch = asyncio.run(
+        StaticFixer().fix([version, rename], RunState(repo=tmp_path, workspace=tmp_path))
+    )
+
+    positions = {o.change_id: (o.status, o.line, o.after_line) for o in patch.outcomes}
+    assert positions == {
+        rename.change_id: ("applied", 5, 6),
+        version.change_id: ("applied", 4, None),
+    }
 
 
 def _rounds(

@@ -97,7 +97,7 @@ ignore = []
 known-first-party = ["apimend"]
 
 [tool.pyright]
-include = ["src", "tests", "evals"]
+include = ["src", "tests", "evals", "scripts"]
 exclude = [
     "examples",
     "src/apimend/demo",

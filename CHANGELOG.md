@@ -10,11 +10,13 @@ All notable changes to apimend are documented here. The format follows
 
 - `scan` finds calls on the objects stripe-python returns, without a model: `intent = stripe.PaymentIntent.retrieve(id)`, then `intent.confirm(...)`, or the two chained. If the code doesn't show where the object came from, the version-bump PR lists the call and is a draft, but only when the call names the changed field.
 - `scan` also reads `save()` on those objects: in `c = stripe.Customer.retrieve(id)`, `c.email = x`, `c.save()`, the attributes set before the call are the fields it sends. A `save()` on an object from elsewhere is listed, and makes the version-bump PR a draft, only when the changed field is set on that object.
+- `registry detect` works for a repo that sets no Stripe version. It reads the stripe-python release from `uv.lock`, `poetry.lock` or a `stripe==X` line in `requirements*.txt`, and looks up the API version that release sends in a bundled table (stripe-python 6.0.0 to 17.2.0). The migration PR then sets the version in the code: `stripe.api_version = "..."` after each `stripe.api_key = ...`, and `stripe_version="..."` on each `StripeClient(...)`. After that, upgrading stripe-python no longer changes the API version. With nowhere to add it, the release gets an issue that says what to set by hand.
 
 ### Fixed
 
 - With a model, an SDK call that doesn't send the changed field is no longer listed as "needs a human". The scan had ruled it out, but the model could report it again; HTTP calls were already protected.
 - The contract and webhook check summaries in a PR name the API version the manifest migrates to ("3 requests matched the 2026-03-10 spec"), not the version written in the provider's OpenAPI file, which for GitHub is 1.1.4.
+- A file name in a PR's **Routing** line can no longer form a link or mention someone.
 
 ## [0.5.1] - 2026-12-19
 

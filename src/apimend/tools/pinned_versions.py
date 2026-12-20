@@ -21,6 +21,13 @@ located at its assignment. Anything else (an f-string, a constant imported from 
 module, a parameter) is not read: no pin is better than a guessed one. Text that doesn't
 look like a version (`VERSION_PATTERN`) is not one either.
 
+A repo that sets no version at all sends the one its SDK does. `find_sdk_default` takes
+that from the locked release (`sdk_versions`), only when no version is set anywhere: one
+set in a way this module can't read (`stripe.api_version = settings.VERSION`) also
+counts as set. `find_version_places` gives where the code could set one: next to each
+`stripe.api_key = ...`, without which no module-level call works, and on each
+`StripeClient(...)`.
+
 `detect` then chooses at most one release per provider: the bundled release whose
 `from_version` is the pin exactly. Several versions pinned: the oldest is the pin. No
 exact match: nothing is chosen, never a later release across a gap, and the reason says
@@ -34,17 +41,23 @@ import re
 from collections import defaultdict
 from collections.abc import Collection, Iterator, Mapping, Sequence
 from pathlib import Path
+from typing import cast
 
 from pydantic import BaseModel, ConfigDict
 
 from apimend.tools.code_search import iter_python_sources
+from apimend.tools.sdk_versions import LockedVersion, SdkPins, locked_versions, sdk_for
 from apimend.tools.url_values import FunctionNames, Scope, module_constants
 
 STRIPE = "stripe"
 STRIPE_HEADER = "Stripe-Version"
 STRIPE_OPTION = "stripe_version"
+STRIPE_CLIENT = "StripeClient"
 # `SdkPin.name`, and the `client` of the call sites a version bump gets from them.
 SDK_PINS = frozenset({"stripe.api_version", STRIPE_OPTION})
+# `VersionPlace.name`, and the `client` of the sites a bump gets from them when the code
+# sets no version.
+SDK_PLACES = frozenset({"stripe.api_key", "stripe.StripeClient"})
 # What a pinned version may look like: `2026-05-01`, `2025-08-27.basil`. Anything else
 # found under a version header is ignored, so no odd text reaches the output.
 VERSION_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
@@ -77,6 +90,29 @@ class SdkPin(BaseModel):
     column: int  # 1-based, in characters
 
 
+class VersionPlace(BaseModel):
+    """Where code that sets no API version could set it: the `stripe.api_key = ...`
+    statement it goes after, or the `StripeClient(...)` call it goes into."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    name: str  # one of `SDK_PLACES`
+    file: str  # POSIX path relative to the scanned root
+    line: int  # 1-based
+    column: int  # 1-based, in characters
+
+
+class SdkDefault(BaseModel):
+    """The API version a repo sends because its locked SDK release does."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    package: str
+    locked: LockedVersion
+    api_version: str | None
+    reason: str | None  # set exactly when `api_version` is None
+
+
 class BundledRelease(BaseModel):
     """What `detect` needs to know of one bundled manifest."""
 
@@ -99,6 +135,7 @@ class Detection(BaseModel):
     pin: str | None  # the oldest version pinned; None when they can't be ordered
     next_release: str | None  # a registry id
     reason: str | None  # set exactly when `next_release` is None
+    sdk: SdkDefault | None = None  # set when the code sets no version: `pins` is empty
 
 
 def _class_binds(cls: ast.ClassDef, name: str) -> bool:
@@ -136,6 +173,19 @@ def _constant_places(module: ast.Module, names: Collection[str]) -> dict[str, tu
     return places
 
 
+def _client_names(module: ast.Module) -> set[str]:
+    """Names `from stripe import StripeClient [as C]` binds."""
+    return {
+        alias.asname or alias.name
+        for node in ast.walk(module)
+        if isinstance(node, ast.ImportFrom)
+        and not node.level
+        and (node.module or "").split(".", 1)[0] == STRIPE
+        for alias in node.names
+        if alias.name == STRIPE_CLIENT
+    }
+
+
 def _stripe_names(module: ast.Module) -> set[str]:
     """Names bound to the `stripe` module by `import stripe` / `import stripe as s`."""
     return {
@@ -159,6 +209,9 @@ class _Finder:
         self.found: set[PinnedVersion] = set()
         # (name, version, line, 0-based column in UTF-8 bytes) of each stripe-python pin
         self.sdk: set[tuple[str, str, int, int]] = set()
+        # (provider, line) of each version set to something that can't be read
+        self.unread: set[tuple[str, int]] = set()
+        self._client_names = _client_names(module) if self._stripe else set[str]()
 
     def _resolve(self, expr: ast.expr, scopes: Sequence[ast.AST]) -> tuple[str, int, int] | None:
         if isinstance(expr, ast.Constant) and isinstance(expr.value, str):
@@ -183,15 +236,15 @@ class _Finder:
     ) -> None:
         """Keep the pin `expr` is, if it is one. `sdk`: its name when an SDK setting."""
         resolved = self._resolve(expr, scopes)
-        if resolved is None:
+        if resolved is None or not VERSION_PATTERN.match(resolved[0]):
+            self.unread.add((provider, expr.lineno))
             return
         version, line, column = resolved
-        if VERSION_PATTERN.match(version):
-            self.found.add(
-                PinnedVersion(provider=provider, version=version, file=self._file, line=line)
-            )
-            if sdk is not None:
-                self.sdk.add((sdk, version, line, column))
+        self.found.add(
+            PinnedVersion(provider=provider, version=version, file=self._file, line=line)
+        )
+        if sdk is not None:
+            self.sdk.add((sdk, version, line, column))
 
     def _keyed(self, key: ast.expr | None, value: ast.expr, scopes: Sequence[ast.AST]) -> None:
         """`{<key>: <value>}` or `x[<key>] = <value>`."""
@@ -228,6 +281,64 @@ class _Finder:
             for keyword in node.keywords:
                 if keyword.arg == STRIPE_OPTION:
                     self._add(STRIPE, keyword.value, scopes, STRIPE_OPTION)
+                elif keyword.arg is None and self.is_client(node):
+                    self.unread.add((STRIPE, node.lineno))  # `**` may hold the version
+            if self._sets_attribute(node):
+                self.unread.add((STRIPE, node.lineno))
+
+    def is_client(self, node: ast.Call) -> bool:
+        """`StripeClient(...)` or `stripe.StripeClient(...)`."""
+        func = node.func
+        if isinstance(func, ast.Name):
+            return func.id in self._client_names
+        return (
+            isinstance(func, ast.Attribute)
+            and func.attr == STRIPE_CLIENT
+            and isinstance(func.value, ast.Name)
+            and func.value.id in self._stripe_names
+        )
+
+    def _sets_attribute(self, node: ast.Call) -> bool:
+        """`setattr(stripe, "api_version", ...)`, `monkeypatch.setattr` the same way."""
+        func, args = node.func, node.args
+        name = func.attr if isinstance(func, ast.Attribute) else getattr(func, "id", None)
+        return (
+            name == "setattr"
+            and len(args) >= 2
+            and isinstance(args[0], ast.Name)
+            and args[0].id in self._stripe_names
+            and isinstance(args[1], ast.Constant)
+            and args[1].value == "api_version"
+        )
+
+    def places(self, node: ast.AST) -> Iterator[tuple[str, int, int]]:
+        """(name, line, 0-based column in UTF-8 bytes) of each `VersionPlace` at `node`."""
+        if isinstance(node, ast.Call):
+            if self.is_client(node) and all(k.arg != STRIPE_OPTION for k in node.keywords):
+                yield "stripe.StripeClient", node.lineno, node.col_offset
+            return
+        for block in ("body", "orelse", "finalbody"):
+            statements: object = getattr(node, block, None)
+            if not isinstance(statements, list):
+                continue  # a lambda's or a conditional expression's body
+            stores = [s for s in cast("list[object]", statements) if isinstance(s, ast.Assign)]
+            versioned = {n for s in stores for n in self._stripe_targets(s, "api_version")}
+            for store in stores:
+                keyed = self._stripe_targets(store, "api_key")
+                cleared = isinstance(store.value, ast.Constant) and store.value.value is None
+                if not cleared and keyed - versioned:
+                    yield "stripe.api_key", store.lineno, store.col_offset
+
+    def _stripe_targets(self, store: ast.Assign, attribute: str) -> set[str]:
+        """The names `s` of `s.<attribute> = ...` that are the `stripe` module."""
+        return {
+            t.value.id
+            for t in store.targets
+            if isinstance(t, ast.Attribute)
+            and t.attr == attribute
+            and isinstance(t.value, ast.Name)
+            and t.value.id in self._stripe_names
+        }
 
 
 def _walk(module: ast.Module) -> Iterator[tuple[ast.AST, tuple[ast.AST, ...]]]:
@@ -241,11 +352,17 @@ def _walk(module: ast.Module) -> Iterator[tuple[ast.AST, tuple[ast.AST, ...]]]:
         stack.extend((child, inner) for child in ast.iter_child_nodes(node))
 
 
-def _find(source: str, file: str, headers: Mapping[str, str]) -> _Finder | None:
+def _parse(source: str) -> ast.Module | None:
     try:
-        module = ast.parse(source)
+        return ast.parse(source)
     # Hostile sources exhaust the parser rather than fail to parse; null bytes raise.
     except (SyntaxError, ValueError, RecursionError, MemoryError):
+        return None
+
+
+def _find(source: str, file: str, headers: Mapping[str, str]) -> _Finder | None:
+    module = _parse(source)
+    if module is None:
         return None
     finder = _Finder(module, file, {name.lower(): p for name, p in headers.items()})
     for node, scopes in _walk(module):
@@ -261,6 +378,55 @@ def pins_in_source(source: str, file: str, headers: Mapping[str, str]) -> list[P
     return sorted(finder.found, key=lambda p: (p.provider, p.file, p.line, p.version))
 
 
+def _lines(source: str) -> list[str]:
+    """The lines Python counts, unlike `splitlines()`."""
+    return re.split(r"\r\n|\r|\n", source)
+
+
+def _column(line: str, column: int) -> int:
+    """A 0-based column in UTF-8 bytes as a 1-based one in characters."""
+    return len(line.encode()[:column].decode(errors="replace")) + 1
+
+
+def version_places_in_source(source: str, file: str) -> list[VersionPlace]:
+    """Where one file could set Stripe's API version and does not."""
+    if STRIPE not in source or (module := _parse(source)) is None:
+        return []
+    finder = _Finder(module, file, {STRIPE_HEADER.lower(): STRIPE})
+    found = {place for node in ast.walk(module) for place in finder.places(node)}
+    lines = _lines(source)
+    return [
+        VersionPlace(name=name, file=file, line=line, column=_column(lines[line - 1], column))
+        for name, line, column in sorted(found, key=lambda p: (p[1], p[2], p[0]))
+        if line <= len(lines)
+    ]
+
+
+def find_version_places(root: Path) -> list[VersionPlace]:
+    """Every place under `root` that could set Stripe's API version and does not."""
+    return [
+        place
+        for rel, source in iter_python_sources(root)
+        for place in version_places_in_source(source, rel)
+    ]
+
+
+def imports_stripe(root: Path) -> bool:
+    """Whether any file under `root` imports stripe-python."""
+    return any(
+        isinstance(node, (ast.Import, ast.ImportFrom)) and _imports_stripe(node)
+        for _, source in iter_python_sources(root)
+        if STRIPE in source and (module := _parse(source)) is not None
+        for node in ast.walk(module)
+    )
+
+
+def _imports_stripe(node: ast.Import | ast.ImportFrom) -> bool:
+    if isinstance(node, ast.ImportFrom):
+        return not node.level and (node.module or "").split(".", 1)[0] == STRIPE
+    return any(alias.name.split(".", 1)[0] == STRIPE for alias in node.names)
+
+
 def sdk_pins_in_source(source: str, file: str) -> list[SdkPin]:
     """The stripe-python version settings in one file."""
     if STRIPE not in source:
@@ -268,14 +434,14 @@ def sdk_pins_in_source(source: str, file: str) -> list[SdkPin]:
     finder = _find(source, file, {STRIPE_HEADER: STRIPE})
     if finder is None:
         return []
-    lines = re.split(r"\r\n|\r|\n", source)  # the line ends Python counts, unlike splitlines()
+    lines = _lines(source)
     return [
         SdkPin(
             name=name,
             version=version,
             file=file,
             line=line,
-            column=len(lines[line - 1].encode()[:column].decode(errors="replace")) + 1,
+            column=_column(lines[line - 1], column),
         )
         for name, version, line, column in sorted(finder.sdk, key=lambda p: (p[2], p[3], p[0]))
         if line <= len(lines)
@@ -295,12 +461,69 @@ def find_sdk_pins(root: Path, *, header: str, version: str) -> list[SdkPin]:
     ]
 
 
+def _scan(
+    root: Path, headers: Mapping[str, str]
+) -> tuple[list[PinnedVersion], dict[str, tuple[str, int]]]:
+    """Every pin under `root`, sorted, and for each provider the first place (file, line)
+    that sets a version this module can't read."""
+    found: list[PinnedVersion] = []
+    unread: dict[str, tuple[str, int]] = {}
+    for rel, source in iter_python_sources(root):
+        finder = _find(source, rel, headers)
+        if finder is None:
+            continue
+        found.extend(finder.found)
+        for provider, line in sorted(finder.unread):
+            unread.setdefault(provider, (rel, line))
+    return sorted(found, key=lambda p: (p.provider, p.file, p.line, p.version)), unread
+
+
 def find_pinned_versions(root: Path, headers: Mapping[str, str]) -> list[PinnedVersion]:
     """Every pin under `root`, sorted by provider, file, line and version."""
-    found: list[PinnedVersion] = []
-    for rel, source in iter_python_sources(root):
-        found.extend(pins_in_source(source, rel, headers))
-    return sorted(found, key=lambda p: (p.provider, p.file, p.line, p.version))
+    return _scan(root, headers)[0]
+
+
+def _sdk_default(root: Path, sdk: SdkPins, unread: tuple[str, int] | None) -> SdkDefault | None:
+    """What the locked release of `sdk` sends, for a repo with no pin this module read.
+    Lock files that don't agree on one API version give none. A locked SDK no file imports
+    sends nothing: None."""
+    locked = locked_versions(root, sdk.package)
+    if not locked or not imports_stripe(root):
+        return None
+
+    def default(api_version: str | None, reason: str | None) -> SdkDefault:
+        return SdkDefault(
+            package=sdk.package, locked=locked[0], api_version=api_version, reason=reason
+        )
+
+    if unread is not None:
+        file, line = unread
+        return default(
+            None, f"the code sets the version at {file}:{line} in a way apimend can't read"
+        )
+    sent = {v.version: sdk.api_version(v.version) for v in locked}
+    for _, reason in sent.values():
+        if reason is not None:
+            return default(None, reason)
+    versions = sorted({version for version, _ in sent.values() if version is not None})
+    if len(versions) > 1:
+        places = ", ".join(f"{v.version} at {v.file}:{v.line}" for v in locked)
+        return default(
+            None, f"the locked {sdk.package} releases send different API versions ({places})"
+        )
+    return default(versions[0], None)
+
+
+def find_sdk_default(
+    root: Path, *, provider: str, header: str, sdks: Sequence[SdkPins]
+) -> SdkDefault | None:
+    """What `root` sends to `provider` because of its locked SDK; None when the code sets a
+    version itself, no release is locked, or no file imports it."""
+    sdk = sdk_for(sdks, provider)
+    if sdk is None:
+        return None
+    pins, unread = _scan(root, {header: provider})
+    return None if pins else _sdk_default(root, sdk, unread.get(provider))
 
 
 def _by_date(versions: Collection[str]) -> list[tuple[str, str]] | None:
@@ -347,15 +570,19 @@ def next_release(
     )
 
 
-def detect(root: Path, releases: Sequence[BundledRelease]) -> list[Detection]:
-    """One `Detection` per provider pinned in `root`, sorted by provider. Providers with no
-    pin are left out: no version is assumed."""
+def detect(
+    root: Path, releases: Sequence[BundledRelease], sdks: Sequence[SdkPins] = ()
+) -> list[Detection]:
+    """One `Detection` per provider pinned in `root`, sorted by provider. A provider with no
+    pin gets the version its locked SDK release sends (`sdks`); with neither it is left
+    out: no version is assumed."""
     by_provider: dict[str, list[BundledRelease]] = defaultdict(list)
     for release in releases:
         by_provider[release.provider].append(release)
     headers = {r.header: r.provider for r in releases}
     pins: dict[str, list[PinnedVersion]] = defaultdict(list)
-    for pin in find_pinned_versions(root, headers):
+    found_pins, unread = _scan(root, headers)
+    for pin in found_pins:
         pins[pin.provider].append(pin)
 
     detections: list[Detection] = []
@@ -372,4 +599,22 @@ def detect(root: Path, releases: Sequence[BundledRelease]) -> list[Detection]:
         detections.append(
             Detection(provider=provider, pins=found, pin=pin, next_release=chosen, reason=reason)
         )
-    return detections
+    for provider in sorted(by_provider.keys() - pins.keys()):
+        sdk = sdk_for(sdks, provider)
+        default = _sdk_default(root, sdk, unread.get(provider)) if sdk is not None else None
+        if default is None:
+            continue
+        chosen, reason = None, default.reason
+        if default.api_version is not None:
+            chosen, reason = next_release(provider, default.api_version, by_provider[provider])
+        detections.append(
+            Detection(
+                provider=provider,
+                pins=(),
+                pin=default.api_version,
+                next_release=chosen,
+                reason=reason,
+                sdk=default,
+            )
+        )
+    return sorted(detections, key=lambda d: d.provider)

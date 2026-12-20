@@ -3,12 +3,15 @@ repo): the three places that set the API version, and one call that sends it."""
 
 from __future__ import annotations
 
+import os
 from typing import Any
 
 import httpx
 
 api_key = ""
-api_version = "2026-12-16.endive"
+# What the release itself sends; a test names another one to stand in for another release.
+_CURRENT = os.environ.get("STAND_IN_API_VERSION", "2026-12-16.endive")
+api_version = _CURRENT
 
 
 def _refund(key: str, version: str, params: dict[str, Any]) -> Any:
@@ -33,5 +36,5 @@ class _Refunds:
 
 class StripeClient:
     def __init__(self, api_key: str, *, stripe_version: str | None = None) -> None:
-        self.refunds = _Refunds(api_key, stripe_version or api_version)
+        self.refunds = _Refunds(api_key, stripe_version or _CURRENT)  # as the real one
         self.v1 = self

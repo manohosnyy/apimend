@@ -227,7 +227,7 @@ UNSCANNED_REASON = (
 
 
 def _version_bump_decisions(
-    state: RunState, decisions: list[Decision], pending: Mapping[str, str]
+    state: RunState, decisions: list[Decision], pending: Mapping[str, str], autonomy: Autonomy
 ) -> list[Decision]:
     """Route a release's version bump after its other changes. Every site `not_present`:
     `skip`. Otherwise, while another change is not in the code (routed outside the PR,
@@ -235,7 +235,9 @@ def _version_bump_decisions(
     PR), the bump is at most a draft PR whose reason names them: the PR's fixes are only
     right on the new version, and the rest breaks on it. So it is when no test request sent
     the new version, or when calls the release may break look made on an SDK client
-    or object the scan can't follow."""
+    or object the scan can't follow. When no edit can move the version
+    (`unmovable_version`), the bump and every change that had a PR get an issue instead:
+    their fixes are for a version the repo doesn't send."""
     bumps = {e.change_id for e in state.events if is_version_bump(e)}
     if not bumps:
         return decisions
@@ -249,6 +251,15 @@ def _version_bump_decisions(
         and (d.action not in ("pr", "draft_pr") or d.change_id in unresolved)
     ]
     blockers += [f"{cid} ({url})" for cid, url in pending.items() if cid not in bumps]
+    stuck = next((i.unmovable_version for i in state.impacts if i.unmovable_version), None)
+    if stuck is not None:
+        held = most_conservative(("issue", autonomy))
+        return [
+            Decision(change_id=d.change_id, action=held, reasons=[stuck])
+            if d.change_id in bumps or d.action in ("pr", "draft_pr")
+            else d
+            for d in decisions
+        ]
     unscanned = {i.change_id: i.unscanned_calls for i in state.impacts}
     from_source = state.verification.bumps_from_source if state.verification else []
     routed: list[Decision] = []
@@ -300,4 +311,4 @@ def route_all(
         )
         for event in state.events
     ]
-    return _version_bump_decisions(state, decisions, pending or {})
+    return _version_bump_decisions(state, decisions, pending or {}, autonomy)

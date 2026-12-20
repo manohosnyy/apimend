@@ -2,10 +2,11 @@
 # Like apimend.yml, but you don't pick a manifest: `detect` reads the API versions your
 # code pins (a Stripe-Version or X-GitHub-Api-Version header value, `stripe.api_version`,
 # `stripe_version=`) and picks, per provider, the bundled release that starts at that
-# version exactly. One release per provider per run: after its PR merges and the pin moves,
-# the next run picks the next one. The PR moves the pin to the release's to_version itself;
-# a repo that calls Stripe only through stripe-python must move `stripe.api_version` by
-# hand, or each run picks the same release and says "already handled".
+# version exactly. If the code sets no Stripe version, it uses the one your locked
+# stripe-python release sends (uv.lock, poetry.lock or `stripe==X` in requirements*.txt).
+# One release per provider per run: after its PR merges and the pin moves, the next run
+# picks the next one. The PR moves the pin to the release's to_version itself, or adds it
+# next to the Stripe key when the code sets none.
 # Run `apimend registry detect .` locally to see the pick.
 # Repository setting needed for draft PRs: Settings → Actions → General →
 # "Allow GitHub Actions to create and approve pull requests".
@@ -44,7 +45,7 @@ jobs:
       # Third-party actions are pinned to commit SHAs; let Dependabot or Renovate update
       # the pins. Pin apimend to a release tag, or better its commit SHA.
       - id: detect
-        uses: manohosnyy/apimend@v0.5.1
+        uses: manohosnyy/apimend@v0.5.2
         with:
           command: detect
 
@@ -74,7 +75,7 @@ jobs:
           enable-cache: false
       - name: Install the repo's own environment (its tests run during verification)
         run: uv sync --locked
-      - uses: manohosnyy/apimend@v0.5.1
+      - uses: manohosnyy/apimend@v0.5.2
         with:
           command: prepare
           manifest: ${{ matrix.manifest }}
@@ -111,7 +112,7 @@ jobs:
     steps:
       # The same manifest and plan-name as the prepare leg. Publish refuses a plan that
       # names a different manifest.
-      - uses: manohosnyy/apimend@v0.5.1
+      - uses: manohosnyy/apimend@v0.5.2
         with:
           command: publish
           manifest: ${{ matrix.manifest }}

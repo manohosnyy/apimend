@@ -1,6 +1,6 @@
 [project]
 name = "apimend"
-version = "0.5.1"
+version = "0.5.2"
 description = "Dependabot for APIs: turns API changes into verified pull requests."
 readme = "README.md"
 requires-python = ">=3.11"

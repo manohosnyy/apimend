@@ -6,6 +6,12 @@ All notable changes to apimend are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.5.3] - 2026-12-20
+
+### Changed
+
+- The example workflows and the README pin `manohosnyy/apimend@v0.5.3`.
+
 ### Fixed
 
 - When the model's check of a change fails (the service is down, or the budget is used up), the PR that moves the API version is a draft and its **Routing** line names the unchecked changes. With `autonomy: pr` it could open ready to merge, with the failure only under **Notes**. Runs with no model are unchanged.
@@ -139,7 +145,8 @@ First public release.
 
 - Breaking: the Action moved from `action/` to the repository root (`uses: manohosnyy/apimend@...`). Existing SHA pins to `.../action@<sha>` keep working, but `uses: manohosnyy/apimend/action@main` no longer resolves.
 
-[Unreleased]: https://github.com/manohosnyy/apimend/compare/v0.5.2...HEAD
+[Unreleased]: https://github.com/manohosnyy/apimend/compare/v0.5.3...HEAD
+[0.5.3]: https://github.com/manohosnyy/apimend/compare/v0.5.2...v0.5.3
 [0.5.2]: https://github.com/manohosnyy/apimend/compare/v0.5.1...v0.5.2
 [0.5.1]: https://github.com/manohosnyy/apimend/compare/v0.5.0...v0.5.1
 [0.5.0]: https://github.com/manohosnyy/apimend/compare/v0.4.0...v0.5.0

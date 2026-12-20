@@ -295,6 +295,7 @@ def test_model_failure_keeps_static_sites_with_note(repo: Path) -> None:
     [note] = report.notes
     assert note.startswith("LLM analysis stopped")
     assert "boom" not in note
+    assert report.llm_failed
 
 
 def test_budget_exhausted_keeps_static_sites_with_note(repo: Path) -> None:
@@ -302,6 +303,7 @@ def test_budget_exhausted_keeps_static_sites_with_note(repo: Path) -> None:
 
     assert [s.found_by for s in report.call_sites] == ["static"]
     assert report.notes[0].startswith("LLM analysis stopped: LLM budget")
+    assert report.llm_failed
 
 
 def test_analyst_with_test_model_runs_offline(repo: Path) -> None:
@@ -310,6 +312,7 @@ def test_analyst_with_test_model_runs_offline(repo: Path) -> None:
     report = asyncio.run(analyst.analyze(_event(repo), RunState(repo=repo)))
 
     assert all(s.found_by == "static" for s in report.call_sites)
+    assert not report.llm_failed
 
 
 def test_prompt_lists_are_capped(repo: Path) -> None:

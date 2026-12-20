@@ -9,6 +9,7 @@ import sys
 from pathlib import Path
 
 import pytest
+from pydantic_ai.exceptions import ModelHTTPError
 from pydantic_ai.messages import ModelMessage, ModelResponse
 from pydantic_ai.models.function import AgentInfo, FunctionModel
 
@@ -19,7 +20,7 @@ from apimend.agents.planner import StaticPlanner
 from apimend.agents.verifier import StaticVerifier
 from apimend.agents.watcher import StaticWatcher
 from apimend.models import ChangeEvent, Decision, ImpactReport, RunState
-from apimend.orchestrator.policy import route_all
+from apimend.orchestrator.policy import UNCHECKED_REASON, route_all
 from apimend.registry.loader import load_manifest
 from apimend.tools.openapi_spec import load_spec, load_spec_document
 from apimend.tools.sandbox import run_git
@@ -405,6 +406,31 @@ def test_the_model_is_not_asked_for_calls_when_the_version_is_found(tmp_path: Pa
         return await analyst.analyze(await _bump_event(state), state)
 
     assert [s.client for s in asyncio.run(scenario()).call_sites] == ["stripe.api_version"]
+
+
+def test_a_model_service_that_is_down_makes_the_bump_a_draft(tmp_path: Path) -> None:
+    """As in the first live run: every other change was read by the static scan only."""
+
+    def down(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        raise ModelHTTPError(status_code=400, model_name="m", body="DEGRADED")
+
+    state, decision = _run(repo := _repo(tmp_path))
+    assert decision.action == "pr"
+    analyst = LLMAnalyst(load_spec(SPEC), model=FunctionModel(down), budget=RunBudget(1))
+
+    async def scenario() -> RunState:
+        fresh = RunState(repo=repo, workspace=repo)
+        events = await _events(fresh)
+        impacts = [await analyst.analyze(e, fresh) for e in events if e.change_id != BUMP]
+        return state.model_copy(update={"events": events, "impacts": [*state.impacts, *impacts]})
+
+    state = asyncio.run(scenario())
+    failed = [i.change_id for i in state.impacts if i.llm_failed]
+    [bump] = [d for d in route_all(state, "pr") if d.change_id == BUMP]
+
+    assert failed
+    assert BUMP not in failed
+    assert (bump.action, bump.reasons[-1]) == ("draft_pr", UNCHECKED_REASON + ", ".join(failed))
 
 
 # --- no version in the code: the locked stripe-python's --------------------------------

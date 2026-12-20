@@ -224,6 +224,10 @@ UNSENT_BUMP_REASON = (
 UNSCANNED_REASON = (
     "version bump: the scan can't follow the client or object these calls are made on: "
 )
+UNCHECKED_REASON = (
+    "version bump: the model's check of these changes failed, so a call they break may be "
+    "missing; check your code for them before you merge: "
+)
 
 
 def _version_bump_decisions(
@@ -234,8 +238,9 @@ def _version_bump_decisions(
     left with `unresolved` sites, or handled by an item in `pending` that is no merged
     PR), the bump is at most a draft PR whose reason names them: the PR's fixes are only
     right on the new version, and the rest breaks on it. So it is when no test request sent
-    the new version, or when calls the release may break look made on an SDK client
-    or object the scan can't follow. When no edit can move the version
+    the new version, when calls the release may break look made on an SDK client
+    or object the scan can't follow, or when the model's check of another change failed
+    (`llm_failed`). When no edit can move the version
     (`unmovable_version`), the bump and every change that had a PR get an issue instead:
     their fixes are for a version the repo doesn't send."""
     bumps = {e.change_id for e in state.events if is_version_bump(e)}
@@ -261,6 +266,7 @@ def _version_bump_decisions(
             for d in decisions
         ]
     unscanned = {i.change_id: i.unscanned_calls for i in state.impacts}
+    unchecked = [i.change_id for i in state.impacts if i.llm_failed and i.change_id not in bumps]
     from_source = state.verification.bumps_from_source if state.verification else []
     routed: list[Decision] = []
     for decision in decisions:
@@ -276,6 +282,8 @@ def _version_bump_decisions(
                     reasons.append(UNSENT_BUMP_REASON)
                 if calls := unscanned.get(decision.change_id):
                     reasons.append(UNSCANNED_REASON + ", ".join(calls))
+                if unchecked:
+                    reasons.append(UNCHECKED_REASON + ", ".join(unchecked))
                 if blockers:
                     listed = ", ".join(blockers)
                     reasons.append(f"version bump: merge only once the code is migrated: {listed}")

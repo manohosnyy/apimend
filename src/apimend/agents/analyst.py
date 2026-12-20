@@ -500,7 +500,10 @@ class LLMAnalyst:
         except (AgentError, BudgetExceededError) as exc:
             _log.warning("analyst.llm_failed", change_id=event.change_id, error=type(exc).__name__)
             return static.model_copy(
-                update={"notes": [*static.notes, f"LLM analysis stopped: {exc}"]}
+                update={
+                    "notes": [*static.notes, f"LLM analysis stopped: {exc}"],
+                    "llm_failed": True,
+                }
             )
         sites = await asyncio.to_thread(
             merge_sites,

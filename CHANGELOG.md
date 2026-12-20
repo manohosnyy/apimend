@@ -6,6 +6,10 @@ All notable changes to apimend are documented here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- When the model's check of a change fails (the service is down, or the budget is used up), the PR that moves the API version is a draft and its **Routing** line names the unchecked changes. With `autonomy: pr` it could open ready to merge, with the failure only under **Notes**. Runs with no model are unchanged.
+
 ## [0.5.2] - 2026-12-20
 
 ### Added

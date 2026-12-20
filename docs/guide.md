@@ -280,6 +280,10 @@ changes, or on an `intent.save()` after the code sets that field on `intent`. Th
 calls: check them before you merge. Calls on a client created in the same module or class, or on an
 object a Stripe call returned in the same function or module, are scanned like any other.
 
+For any provider, the PR is also a draft when you use a model and its check of another change of
+the release failed, because the service was down or the budget ran out. The PR names those changes:
+check your code for them before you merge, since `detect` moves past the release once the pin does.
+
 **When the code sets no version**, the PR adds one: `stripe.api_version = "..."` after each
 `stripe.api_key = ...`, and `stripe_version="..."` on each `StripeClient(...)`. From then on,
 upgrading stripe-python no longer changes the API version your code uses: apimend or you move it.

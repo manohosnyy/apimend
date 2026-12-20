@@ -27,6 +27,7 @@ from apimend.models import (
 )
 from apimend.orchestrator.policy import (
     NO_PIN_REASON,
+    UNCHECKED_REASON,
     is_version_bump,
     most_conservative,
     route,
@@ -510,6 +511,40 @@ def test_version_bump_waits_for_changes_handled_outside_a_merged_pr() -> None:
     [bump] = decisions
     assert bump.action == "draft_pr"
     assert bump.reasons[-1].endswith(f"{CHANGE} ({url})")
+
+
+def test_version_bump_is_a_draft_when_the_model_check_of_a_change_failed() -> None:
+    """No site was found for the change, but only static analysis looked."""
+    state = _bump_state("applied", "applied")
+    unchecked = ImpactReport(change_id=CHANGE, llm_failed=True)
+    state = state.model_copy(update={"impacts": [state.impacts[0], unchecked]})
+
+    [bump, other] = route_all(state, "pr")
+
+    assert (bump.action, other.action) == ("draft_pr", "skip")
+    assert bump.reasons[-1] == f"{UNCHECKED_REASON}{CHANGE}"
+    assert _actions(route_all(state, "report")) == {BUMP: "report", CHANGE: "skip"}
+
+
+def test_version_bump_names_both_unfixed_and_unchecked_changes() -> None:
+    state = _bump_state("applied", "unresolved")
+    failed = state.impacts[1].model_copy(update={"llm_failed": True})
+    state = state.model_copy(update={"impacts": [state.impacts[0], failed]})
+
+    [bump, _] = route_all(state, "pr")
+
+    assert bump.action == "draft_pr"
+    assert [r.endswith(CHANGE) for r in bump.reasons[-2:]] == [True, True]
+
+
+def test_a_failed_model_check_of_the_bump_itself_does_not_hold_it() -> None:
+    """Its edit is a search for the old version, and the Verifier checks the requests."""
+    state = _bump_state("applied")
+    own = state.impacts[0].model_copy(update={"llm_failed": True})
+
+    [bump] = route_all(state.model_copy(update={"impacts": [own]}), "pr")
+
+    assert bump.action == "pr"
 
 
 def test_version_bump_never_rises_above_its_own_route() -> None:

@@ -19,14 +19,15 @@ What the table does not say:
   supported until it passes.
 - Results are for these suites, which use small demo repos. Larger repos can need a stronger
   model, more repair rounds or a bigger budget.
-- Free tiers change their models and limits. The dates say when each result was measured.
+- Free tiers change their models and limits. The dates say when each result was measured, not
+  that the model is up today (see [the limits below](#limits-of-the-free-tiers)).
   `openai-chat:mistralai/mistral-large-4-1t-a52b` passed the fix suite until 2026-12-15, but
   NVIDIA has since retired it (requests return 410 Gone).
 
-## A tested setup
+## A setup tested on free tiers
 
-All of these run on free tiers: Groq (`GROQ_API_KEY`) and NVIDIA's OpenAI-compatible endpoint
-(`OPENAI_API_KEY` set to the NVIDIA key, `OPENAI_BASE_URL=https://integrate.api.nvidia.com/v1`).
+Each model here met its role's target on a free tier: Groq (`GROQ_API_KEY`) and NVIDIA's
+OpenAI-compatible endpoint (`OPENAI_API_KEY` set to the NVIDIA key, `OPENAI_BASE_URL=https://integrate.api.nvidia.com/v1`).
 
 ```yaml
 models:
@@ -38,6 +39,30 @@ models:
 With the CLI, install both extras: `pipx install 'apimend[openai,groq]'`. In the GitHub Action,
 pass all three variables through `model-env`. Free-tier prompts may be used by the provider:
 use them on code you are allowed to share. For private code, use a paid key with a spend cap.
+
+### Limits of the free tiers
+
+Checked on 2026-12-20:
+
+- **NVIDIA: the Fixer model was down.** Every request to `nemotron-3-ultra-550b-a55b`, however
+  small, returned HTTP 400 (`DEGRADED function cannot be invoked`). The only other
+  model that passed the fix suite has been retired.
+- **Groq: 100 requests a day** for `gpt-oss-120b` on our free key. Two scans and two runs of one
+  small example with that model for every role used them up.
+
+When a model is down, apimend still runs its deterministic analysis and fixes, but `assisted`
+changes are not fixed: they become an issue for a human. To check that a model answers before you
+rely on it, with its key and URL set:
+
+```bash
+curl -sS "$OPENAI_BASE_URL/chat/completions" \
+  -H "Authorization: Bearer $OPENAI_API_KEY" -H "Content-Type: application/json" \
+  -d '{"model": "nvidia/nemotron-3-ultra-550b-a55b", "max_tokens": 20,
+       "messages": [{"role": "user", "content": "Say ok"}]}'
+```
+
+Any other `provider:model` can be used meanwhile, but none is measured for fixes. Its work is
+still held to the same checks, and is never more than a draft PR.
 
 ## Adding a model
 

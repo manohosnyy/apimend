@@ -71,12 +71,15 @@ second one for a change it already handled. In the Action, use the two-job workf
 ### Drafting manifests
 
 ```bash
-brew install oasdiff              # 1.41.0; CI installs the pinned release tarball
+# First install oasdiff 1.41.0: https://github.com/oasdiff/oasdiff/releases/tag/v1.41.0
 uv run apimend registry draft stripe \
   --from 2026-08-26.dahlia@v2500 --to 2026-09-30.endive@v2603 \
   --only /v1/payment_intents --model <provider:model>   # without a model: oasdiff facts only
 uv run apimend registry check registry-drafts/stripe/stripe-2026-09-30.endive.yaml
 ```
+
+Use that oasdiff version: `brew install oasdiff` now installs a newer one, which can give a change
+another `severity` (the draft then prints a note).
 
 A version is the provider's API version (Stripe `info.version`, GitHub's API date, OpenAI's spec
 snapshot date), optionally `@<tag or commit>`. The draft pins both specs by commit permalink and
@@ -103,7 +106,8 @@ pipx install 'apimend[openai]'   # or anthropic, google, groq
 
 Models are `provider:model` strings (`openai:<model>`, `anthropic:<model>`,
 `groq:openai/gpt-oss-120b`, …). Any OpenAI-compatible endpoint works through `openai-chat:<model>`
-with `OPENAI_BASE_URL` set. Which models have passed each role's evals, and a tested free setup:
+with `OPENAI_BASE_URL` set. Which models have passed each role's evals, and a setup tested on free
+tiers with its limits:
 [models.md](models.md).
 
 - **Analyst.** With a model, `scan` also finds the sites static rules miss (wrapper clients,
@@ -129,8 +133,12 @@ with `OPENAI_BASE_URL` set. Which models have passed each role's evals, and a te
     --spec tests/fixtures/acmepay/openapi-2026-11-01.json \
     --to-spec tests/fixtures/acmepay/openapi-2027-03-01.json \
     --python examples/sample-repo/.venv/bin/python \
-    --model groq:openai/gpt-oss-120b   # or --config <file> with models.fixer / models.critic
+    --model <provider:model>      # or --config <file> with models.fixer / models.critic
   ```
+
+  Choose a model that has passed the fix suite ([models.md](models.md)). This example has three
+  changes, each with several model calls: a free tier's daily limit can end it early, and the
+  result is then "Not verified" with no branch.
 
 - **Where models come from.** `scan` and `fix --local` take models only from `--model` or
   `--config`: the scanned repo's own `.apimend.yml` never picks a model or a budget. `run`,
@@ -255,7 +263,7 @@ From the pin it chooses at most one release per provider:
 - several versions pinned: each is listed with its `file:line`, and the oldest counts;
 - no exact match: nothing, with the reason. apimend never skips ahead across a gap: a
   repository on `2025-09-30.clover` gets nothing, because the next bundled Stripe release
-  starts at `2026-02-25.clover`;
+  starts at `2026-02-25.clover`. Once you set that version yourself, `detect` goes on from there;
 - already on the newest bundled version: nothing;
 - nothing pinned for a provider: nothing for it, no default version is assumed. OpenAI's API
   has no version to pin, so it is never detected.

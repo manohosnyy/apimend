@@ -3,7 +3,7 @@
 Dependabot for APIs: an open-source, model-agnostic engine that turns API changes into verified
 pull requests.
 
-![apimend demo: an API change fixed and verified in seconds, with no model and no API key](docs/assets/demo.gif)
+![apimend demo: an API change fixed and verified in seconds, with no model and no API key](https://raw.githubusercontent.com/manohosnyy/apimend/main/docs/assets/demo.gif)
 
 > Early release (0.x). Python repositories that call Stripe, GitHub or OpenAI through
 > `requests`, `httpx` or the official SDKs.
@@ -45,31 +45,43 @@ No API keys, no workflow, no changes to your code:
 
 ```bash
 pipx install apimend          # or: uv tool install apimend
-apimend registry list         # the bundled manifests
 cd your-repo
-apimend scan . --manifest github/github-2026-03-10
+apimend registry detect .     # the API versions you use, and the release that comes next
+apimend scan . --manifest github/github-2026-03-10   # use the id that detect printed
 ```
 
 ```text
+github: pinned to 2022-11-28 at issue_bot/issues.py:18
+  next release: github/github-2026-03-10
+
 github/2026-03-10/request-property-removed-repos-owner-repo-issues-assignee  POST /repos/{owner}/{repo}/issues  fixability=assisted
   issue_bot/issues.py:24:16  requests  POST /repos/{owner}/{repo}/issues
 github/2026-03-10/request-property-removed-repos-owner-repo-issues-issue  PATCH /repos/{owner}/{repo}/issues/{issue_number}  fixability=assisted
   issue_bot/issues.py:36:16  requests  PATCH /repos/{owner}/{repo}/issues/{issue_number}
-2 affected call sites across 2 changes.
+github/2026-03-10/api-version-bump  *  fixability=auto
+  issue_bot/issues.py:24:16  requests  POST /repos/{owner}/{repo}/issues
+  issue_bot/issues.py:36:16  requests  PATCH /repos/{owner}/{repo}/issues/{issue_number}
+4 affected call sites across 3 changes.
 ```
 
-Each change is listed by its id, with the operation it affects and its `fixability`: `auto`
-changes are fixed by a deterministic rewrite, `assisted` ones need a model, `report_only` ones
-need a human. Under each change are the call sites it affects, as `file:line:column` and call
-style. `scan` makes no edits. Without a model it also prints
+Every change of the release is listed by its id, with the operation it affects and its
+`fixability`: `auto` changes are fixed by a deterministic rewrite, `assisted` ones need a model,
+`report_only` ones need a human. Under each change are the call sites it affects, as
+`file:line:column` and call style, or `(no affected call sites)` when your code doesn't use it.
+`api-version-bump` moves the API version your code sends, so a call can appear there and under
+another change. `scan` makes no edits. Without a model it also prints
 `note: LLM analysis off: no model chosen`: the deterministic analysis above needs none.
+
+If `detect` finds no next release, it says why. `apimend registry list` shows every bundled
+manifest, and `scan` takes any of those ids. OpenAI's API has no version to detect, so pick its
+manifest from that list.
 
 ## Get draft PRs (about 10 minutes)
 
 The GitHub Action runs apimend on a schedule and opens a draft PR for each API release your
 code needs to adopt.
 
-1. Copy [`examples/workflows/apimend.yml`](examples/workflows/apimend.yml) to
+1. Copy [`examples/workflows/apimend.yml`](https://github.com/manohosnyy/apimend/blob/main/examples/workflows/apimend.yml) to
    `.github/workflows/` in your repository, and edit it. From your repository's root:
 
    ```bash
@@ -81,7 +93,7 @@ code needs to adopt.
    - The example sets `manifest:` in both jobs to the bundled Stripe release
      `stripe/stripe-2026-09-30.endive`. Change both to the release you need: a bundled id (from
      `apimend registry list`) or a manifest file in your repository.
-   - Or let apimend pick: copy `examples/workflows/apimend-auto.yml` instead, which runs the next bundled release for each API version your code pins ([guide](docs/guide.md#let-apimend-pick-the-manifest)).
+   - Or let apimend pick: copy `examples/workflows/apimend-auto.yml` instead, which runs the next bundled release for each API version your code pins, or, for Stripe, the version your locked stripe-python release sends ([guide](https://github.com/manohosnyy/apimend/blob/main/docs/guide.md#let-apimend-pick-the-manifest)).
    - Bundled Stripe, GitHub and OpenAI manifests pin their OpenAPI specs. For a manifest that
      doesn't (your own, or the AcmePay sample), add the `spec` and `to-spec` inputs.
    - The `prepare` job installs your repository with `uv sync --locked`, so its tests run in
@@ -91,19 +103,19 @@ code needs to adopt.
    `prepare` step's `model-env` input, never the step's `env:` (see the commented lines in the
    example), and name the model in `.apimend.yml` (below). Use a dedicated key with a spend
    cap. For an OpenAI-compatible endpoint, also pass `OPENAI_BASE_URL` and use an
-   `openai-chat:<model>` name ([docs/guide.md](docs/guide.md#models)).
+   `openai-chat:<model>` name ([docs/guide.md](https://github.com/manohosnyy/apimend/blob/main/docs/guide.md#models)).
 3. Turn on *Settings → Actions → General → Allow GitHub Actions to create and approve pull
    requests*.
 4. Run the workflow from the Actions tab (or wait for the daily schedule).
 
 A PR carries the changed call sites, the verification results and the cost. To ask for a change,
-copy [`examples/workflows/apimend-respond.yml`](examples/workflows/apimend-respond.yml) too (with
+copy [`examples/workflows/apimend-respond.yml`](https://github.com/manohosnyy/apimend/blob/main/examples/workflows/apimend-respond.yml) too (with
 the same edits, and the same `model-env` on its `respond` step) and comment
 `/apimend fix <instruction>` on the PR: apimend pushes one verified revision and replies.
 
 The examples pin `manohosnyy/apimend@v0.5.3`; for the strictest setup, pin that release's
 commit SHA instead. Every command, input and option is in
-[docs/guide.md](docs/guide.md).
+[docs/guide.md](https://github.com/manohosnyy/apimend/blob/main/docs/guide.md).
 
 ## What needs a model
 
@@ -118,9 +130,14 @@ Of the bundled manifests, only the AcmePay sample `acmepay/acmepay-2026-11-01` (
 `apimend demo` uses) is fixed without a model. In the others, only the Stripe and GitHub version
 bumps are `auto`; the rest are `assisted` and need a model, or `report_only` and become an issue
 for a human. Every OpenAI change is `report_only`: OpenAI shut down the Evals API and reusable
-prompts, and no code edit can replace them. Stripe has three bundled releases that chain
-(basil → clover → dahlia → endive), so a repository pinned to a 2025 version has a path to the
-newest.
+prompts, and no code edit can replace them.
+
+The three bundled Stripe releases are separate steps: `2025-08-27.basil` → `2025-09-30.clover`,
+`2026-02-25.clover` → `2026-03-25.dahlia`, and `2026-08-26.dahlia` → `2026-09-30.endive`. `detect`
+picks one only for a repository on exactly its starting version, and says so when none fits. To go
+on from `2025-09-30.clover`, for example, set the version to `2026-02-25.clover` yourself, then run it again:
+Stripe makes [no breaking changes](https://docs.stripe.com/api/versioning) between the versions of
+one named release.
 
 Everything else needs a model:
 
@@ -131,8 +148,9 @@ Everything else needs a model:
 - revising a PR from review comments.
 
 Without a model, those become an issue for a human instead of a PR. `scan` needs no model
-either. Which models have passed each role's evals, and a tested setup on free tiers:
-[docs/models.md](docs/models.md).
+either. Which models have passed each role's evals, a setup tested on free tiers, and what
+limits it today:
+[docs/models.md](https://github.com/manohosnyy/apimend/blob/main/docs/models.md).
 
 ## How verification works
 
@@ -169,7 +187,7 @@ PR, an issue, a digest entry or nothing. Model-written work is never more than a
 - **Memory stores metadata only**: change ids, PR numbers and outcomes, never code or secrets.
 
 What each job can reach, the accepted risks and how to report a vulnerability:
-[SECURITY.md](SECURITY.md).
+[SECURITY.md](https://github.com/manohosnyy/apimend/blob/main/SECURITY.md).
 
 ## How it compares
 
@@ -189,8 +207,8 @@ What each job can reach, the accepted risks and how to report a vulnerability:
 - **Models:** `provider:model` strings. The Action includes the `openai`, `anthropic`,
   `google` and `groq` providers, plus any OpenAI-compatible endpoint (`openai-chat:<model>`
   with `OPENAI_BASE_URL`); with the CLI, install the extra for your provider. Deterministic
-  changes need no model. Which models have passed each role's evals, with a tested free
-  setup: [docs/models.md](docs/models.md).
+  changes need no model. Which models have passed each role's evals, with a setup tested on
+  free tiers: [docs/models.md](https://github.com/manohosnyy/apimend/blob/main/docs/models.md).
 - **Delivery:** the CLI and the GitHub Action. No hosted service.
 
 ## Configuration
@@ -204,16 +222,16 @@ models:
   default: openai:<model>
 ```
 
-All keys: [docs/guide.md](docs/guide.md#configuration-apimendyml).
+All keys: [docs/guide.md](https://github.com/manohosnyy/apimend/blob/main/docs/guide.md#configuration-apimendyml).
 
 ## Contributing
 
 Manifests for new API releases are the most useful contribution. See
-[CONTRIBUTING.md](CONTRIBUTING.md) for setup, the rules the code follows, and how to write a
+[CONTRIBUTING.md](https://github.com/manohosnyy/apimend/blob/main/CONTRIBUTING.md) for setup, the rules the code follows, and how to write a
 manifest.
 
-Design: [docs/design-doc.md](docs/design-doc.md) · Manifest format:
-[docs/manifest-spec.md](docs/manifest-spec.md) · Security: [SECURITY.md](SECURITY.md) ·
-Changes: [CHANGELOG.md](CHANGELOG.md)
+Design: [docs/design-doc.md](https://github.com/manohosnyy/apimend/blob/main/docs/design-doc.md) · Manifest format:
+[docs/manifest-spec.md](https://github.com/manohosnyy/apimend/blob/main/docs/manifest-spec.md) · Security: [SECURITY.md](https://github.com/manohosnyy/apimend/blob/main/SECURITY.md) ·
+Changes: [CHANGELOG.md](https://github.com/manohosnyy/apimend/blob/main/CHANGELOG.md)
 
-Licensed under the [Apache License 2.0](LICENSE).
+Licensed under the [Apache License 2.0](https://github.com/manohosnyy/apimend/blob/main/LICENSE).

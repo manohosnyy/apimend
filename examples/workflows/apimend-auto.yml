@@ -45,7 +45,7 @@ jobs:
       # Third-party actions are pinned to commit SHAs; let Dependabot or Renovate update
       # the pins. Pin apimend to a release tag, or better its commit SHA.
       - id: detect
-        uses: manohosnyy/apimend@v0.5.3
+        uses: manohosnyy/apimend@v0.5.4
         with:
           command: detect
 
@@ -75,7 +75,7 @@ jobs:
           enable-cache: false
       - name: Install the repo's own environment (its tests run during verification)
         run: uv sync --locked
-      - uses: manohosnyy/apimend@v0.5.3
+      - uses: manohosnyy/apimend@v0.5.4
         with:
           command: prepare
           manifest: ${{ matrix.manifest }}
@@ -112,7 +112,7 @@ jobs:
     steps:
       # The same manifest and plan-name as the prepare leg. Publish refuses a plan that
       # names a different manifest.
-      - uses: manohosnyy/apimend@v0.5.3
+      - uses: manohosnyy/apimend@v0.5.4
         with:
           command: publish
           manifest: ${{ matrix.manifest }}

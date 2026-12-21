@@ -66,7 +66,7 @@ jobs:
           enable-cache: false
       - name: Install the repo's own environment (its tests run during verification)
         run: uv sync --locked
-      - uses: manohosnyy/apimend@v0.5.3
+      - uses: manohosnyy/apimend@v0.5.4
         with:
           command: respond
           # A bundled manifest id (see `apimend registry list`). The others:
@@ -98,7 +98,7 @@ jobs:
     steps:
       # Give publish the same manifest as respond (and the same working-directory if you
       # set one).
-      - uses: manohosnyy/apimend@v0.5.3
+      - uses: manohosnyy/apimend@v0.5.4
         with:
           command: publish
           manifest: stripe/stripe-2026-09-30.endive

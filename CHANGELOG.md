@@ -6,8 +6,11 @@ All notable changes to apimend are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.5.4] - 2026-12-21
+
 ### Changed
 
+- The example workflows and the README pin `manohosnyy/apimend@v0.5.4`.
 - The README's Quickstart starts with `apimend registry detect` and shows what `scan` prints today. It no longer says the bundled Stripe releases form one path to the newest version: they are separate steps, and it says how to move between them.
 - The README's links and demo image are absolute URLs, so they work on PyPI too.
 - `docs/models.md` states the limits of the free-tier setup, checked on 2026-12-20, and how to check that a model is up. The guide says to draft manifests with oasdiff 1.41.0, since `brew` installs a newer version.
@@ -151,7 +154,8 @@ First public release.
 
 - Breaking: the Action moved from `action/` to the repository root (`uses: manohosnyy/apimend@...`). Existing SHA pins to `.../action@<sha>` keep working, but `uses: manohosnyy/apimend/action@main` no longer resolves.
 
-[Unreleased]: https://github.com/manohosnyy/apimend/compare/v0.5.3...HEAD
+[Unreleased]: https://github.com/manohosnyy/apimend/compare/v0.5.4...HEAD
+[0.5.4]: https://github.com/manohosnyy/apimend/compare/v0.5.3...v0.5.4
 [0.5.3]: https://github.com/manohosnyy/apimend/compare/v0.5.2...v0.5.3
 [0.5.2]: https://github.com/manohosnyy/apimend/compare/v0.5.1...v0.5.2
 [0.5.1]: https://github.com/manohosnyy/apimend/compare/v0.5.0...v0.5.1

@@ -330,6 +330,28 @@ def _transform_notes(event: ChangeEvent, test_files: Sequence[str] = ()) -> list
     return notes
 
 
+def _old_versions(state: RunState, event: ChangeEvent) -> list[str]:
+    """The versions the code had that the version bump of `event`'s release moves, oldest
+    first; the release's `from_version` when none is known."""
+    reports = {r.change_id: r for r in state.impacts}
+    for other in state.events:
+        report = reports.get(other.change_id)
+        if report is None or (other.provider, other.release) != (event.provider, event.release):
+            continue
+        for spec in other.transforms:
+            if isinstance(spec, BumpVersionSpec):
+                moved = [v for v in report.code_versions if v in spec.from_versions]
+                if moved:
+                    return moved
+    return [event.from_version]
+
+
+def _joined(items: Sequence[str]) -> str:
+    """`a`, `a and b`, `a, b and c`."""
+    *rest, last = items
+    return f"{', '.join(rest)} and {last}" if rest else last
+
+
 def _change_section(state: RunState, event: ChangeEvent, decision: Decision) -> list[str]:
     impact = next((r for r in state.impacts if r.change_id == event.change_id), None)
     outcomes: dict[tuple[str, int, int], SiteOutcome] = {}
@@ -492,11 +514,8 @@ class StaticLiaison:
         draft: bool,
     ) -> Delivery:
         first = events[decisions[0].change_id]
-        provider, old, new = (
-            _text(first.provider),
-            _text(first.from_version),
-            _text(first.to_version),
-        )
+        provider, new = _text(first.provider), _text(first.to_version)
+        old = _joined([_text(v) for v in _old_versions(state, first)])
         ids = [d.change_id for d in decisions]
         n = len(ids)
         noun = "change" if n == 1 else "changes"

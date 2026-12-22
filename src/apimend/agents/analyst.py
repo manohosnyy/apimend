@@ -63,8 +63,9 @@ from apimend.tools.openapi_spec import SpecIndex
 from apimend.tools.pinned_versions import (
     SDK_PINS,
     SDK_PLACES,
-    find_sdk_default,
+    SdkDefault,
     find_sdk_pins,
+    find_sent_versions,
     find_version_places,
 )
 from apimend.tools.repo_files import Mention, RepoFiles
@@ -82,20 +83,25 @@ class _SdkVersion:
     unmovable: str | None  # why no edit can: no such place, or no telling what is sent
 
 
-def _sdk_version(event: ChangeEvent, root: Path) -> _SdkVersion | None:
-    """For a release's version bump, the places to write the new version in a repo that
-    sets none: those where the code gives the SDK its key (`find_version_places`). When
-    its files lock several releases and only some send the version the bump moves, there is
-    none: which one runs isn't known. None when the code sets a version, the locked SDK
-    sends another one, or nothing uses it."""
+def _sent_versions(event: ChangeEvent, root: Path) -> tuple[list[str], _SdkVersion | None]:
+    """For a release's version bump, the versions the repo sends, and `_sdk_version` when
+    it sends one only because its locked SDK does."""
     bump = next((t for t in event.transforms if isinstance(t, BumpVersionSpec) and t.header), None)
     if bump is None or bump.header is None:
-        return None
-    default = find_sdk_default(
+        return [], None
+    versions, default = find_sent_versions(
         root, provider=event.provider, header=bump.header, sdks=load_sdk_pins()
     )
-    if default is None:
-        return None
+    return versions, _sdk_version(event, bump, default, root) if default is not None else None
+
+
+def _sdk_version(
+    event: ChangeEvent, bump: BumpVersionSpec, default: SdkDefault, root: Path
+) -> _SdkVersion | None:
+    """The places to write the new version in a repo that sets none: those where the code
+    gives the SDK its key (`find_version_places`). When its files lock several releases and
+    only some send a version the bump moves, there is none: which one runs isn't known. None
+    when the locked SDK sends a version the bump doesn't move."""
     where = f"{default.locked.file}:{default.locked.line}"
     by_hand = f'set `stripe.api_version = "{bump.to_version}"` by hand with the other changes'
     if default.reason is not None and not bump.from_versions.isdisjoint(default.versions):
@@ -179,7 +185,9 @@ class StaticAnalyst:
         )
         pins, unscanned = await self._version_pins(event, state) if star else ([], [])
         sites.extend(pins)
-        default = await asyncio.to_thread(_sdk_version, event, state.source_dir) if star else None
+        code_versions, default = (
+            await asyncio.to_thread(_sent_versions, event, state.source_dir) if star else ([], None)
+        )
         if default is not None:
             sites.extend(default.sites)
         sites.sort(key=lambda s: (s.file, s.line, s.column))
@@ -198,6 +206,7 @@ class StaticAnalyst:
                 ),
             ],
             unscanned_calls=unscanned,
+            code_versions=code_versions,
         )
 
     async def _version_pins(

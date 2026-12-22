@@ -13,8 +13,8 @@ from apimend.tools.pinned_versions import (
     PinnedVersion,
     detect,
     find_pinned_versions,
-    find_sdk_default,
     find_sdk_pins,
+    find_sent_versions,
     find_version_places,
     imports_stripe,
     next_release,
@@ -479,18 +479,36 @@ def test_detect_needs_a_lock_or_a_table(tmp_path: Path) -> None:
 def test_a_version_that_cannot_be_read_still_counts_as_set(tmp_path: Path, line: str) -> None:
     repo = _sdk_repo(tmp_path, f"{KEYED}{line}\n", prod="14.4.1")
 
-    default = find_sdk_default(repo, provider="stripe", header="Stripe-Version", sdks=[SDK])
+    sent, default = find_sent_versions(repo, provider="stripe", header="Stripe-Version", sdks=[SDK])
 
+    assert sent == []
     assert default is not None
     assert default.api_version is None
     assert default.reason == "the code sets the version at pay.py:3 in a way apimend can't read"
 
 
-def test_a_version_in_the_code_leaves_no_sdk_default(tmp_path: Path) -> None:
-    repo = _sdk_repo(tmp_path, KEYED + "stripe.api_version = '2025-09-30.clover'\n", prod="14.4.1")
+def test_the_versions_in_the_code_count_before_the_sdks(tmp_path: Path) -> None:
+    code = (
+        "stripe.api_version = '2025-09-30.clover'\n"
+        "H = {'Stripe-Version': '2025-08-27.basil'}\n"
+        "f(stripe_version='2025-09-30.clover')\n"
+    )
+    repo = _sdk_repo(tmp_path, KEYED + code, prod="14.4.1")
 
-    assert find_sdk_default(repo, provider="stripe", header="Stripe-Version", sdks=[SDK]) is None
-    assert find_sdk_default(repo, provider="github", header="X", sdks=[SDK]) is None
+    assert find_sent_versions(repo, provider="stripe", header="Stripe-Version", sdks=[SDK]) == (
+        ["2025-08-27.basil", "2025-09-30.clover"],
+        None,
+    )
+    assert find_sent_versions(repo, provider="github", header="X", sdks=[SDK]) == ([], None)
+
+
+def test_with_no_version_in_the_code_the_sdks_is_sent(tmp_path: Path) -> None:
+    repo = _sdk_repo(tmp_path, KEYED, prod="14.4.1")
+
+    sent, default = find_sent_versions(repo, provider="stripe", header="Stripe-Version", sdks=[SDK])
+
+    assert default is not None
+    assert sent == [default.api_version] == ["2026-02-25.clover"]
 
 
 def test_version_places_are_the_key_and_the_clients(tmp_path: Path) -> None:

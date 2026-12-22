@@ -639,6 +639,7 @@ def test_an_sdk_that_sends_an_older_version_of_it_gets_the_new_one_set(tmp_path:
 
     assert (repo / "billing.py").read_text(encoding="utf-8") == API_VERSION.replace(OLD, DAHLIA)
     [impact] = state.impacts
+    assert impact.code_versions == [CLOVER]
     assert f"requests send {CLOVER}, the one stripe 14.0.0" in impact.notes[0]
     assert decision.action == "pr"
 
@@ -650,6 +651,7 @@ def test_files_on_two_of_the_versions_both_move(tmp_path: Path) -> None:
 
     state, _ = _run(repo, TO_DAHLIA)
 
+    assert state.impacts[0].code_versions == [CLOVER, "2026-02-25.clover"]
     assert (repo / "billing.py").read_text(encoding="utf-8") == API_VERSION.replace(OLD, DAHLIA)
     assert (repo / "other.py").read_text(encoding="utf-8") == other.format(DAHLIA)
     assert state.patch is not None
@@ -664,6 +666,19 @@ def test_a_version_the_release_does_not_list_stays(tmp_path: Path, version: str)
     impact = _scan(_repo(tmp_path, API_VERSION.replace(OLD, version)), TO_DAHLIA)
 
     assert (impact.call_sites, impact.notes) == ([], [])
+    assert impact.code_versions == [version]
+
+
+def test_only_the_bumps_report_names_the_codes_versions(tmp_path: Path) -> None:
+    repo = _repo(tmp_path, API_VERSION.replace(OLD, CLOVER))
+    state = RunState(repo=repo, workspace=repo)
+
+    async def scenario() -> list[ImpactReport]:
+        analyst = StaticAnalyst(load_spec(SPEC))
+        return [await analyst.analyze(e, state) for e in await _events(state, TO_DAHLIA)]
+
+    named = [r.change_id for r in asyncio.run(scenario()) if r.code_versions]
+    assert named == [f"stripe/{DAHLIA}/api-version-bump"]
 
 
 def test_a_request_that_still_sends_an_older_version_fails_by_its_name(tmp_path: Path) -> None:

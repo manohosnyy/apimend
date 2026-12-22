@@ -44,3 +44,6 @@ class ImpactReport(BaseModel):
     # because its SDK release does. No other change of the release may ship then: it would be
     # written for a version the repo doesn't send.
     unmovable_version: str | None = None
+    # A version bump only: every version the repo's requests send, oldest first: those the
+    # code sets, else the one its locked SDK release does. Empty when that isn't known.
+    code_versions: list[str] = Field(default_factory=list[str])

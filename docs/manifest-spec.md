@@ -3,6 +3,7 @@
 *A machine-readable description of one API release's changes, written so an agent can find affected consumer code and fix it. Consumed by the Watcher and Planner; stored in `registry/providers/<provider>/`.*
 
 **Changelog**
+- v0.4 (`default_version`): `provider.versioning.default_version` and `hosts` say which version a provider uses for a request that names none (§5), checked by the schema and registry CI (§9). Manifest version `0.3.2` (both fields are optional; older `0.3.x` files stay valid).
 - v0.4 (`also_from`): `release.also_from` lists the older versions a repo can also start from (§5), a `"*"` `bump_version` moves them too (§6), and registry CI checks them (§9). Manifest version `0.3.2` (the field is optional; older `0.3.x` files stay valid).
 - v0.4 (version bump): §6 `bump_version` rules (the forms the codemod rewrites, Stripe's SDK pins, test expectations, a release-wide bump with no pin is `not_present`); §9 `"*"` targets also for `api-version-released`, as a header bump of the release's own versions.
 - v0.4 (S9 PR 3): §4.3 `sdk` target; §6 `rename_symbol` (import rule, depth rule); §9 sdk-kind rules (an sdk target only for `sdk` kinds and every `sdk` kind uses one; `rename_symbol.from` must be one of the target's symbols).
@@ -110,6 +111,11 @@ provider:
   versioning:
     scheme: header            # path | header | query | none
     header: Acme-Version
+    # Optional, only with `scheme: header`, and only together: the version the provider
+    # documents for a request that sends no `header`, and the hosts it serves the API on.
+    # Leave both out when the default depends on the account, as Stripe's does.
+    # default_version: "2026-05-01"
+    # hosts: [api.acmepay.example]
 release:
   id: acmepay-2026-11-01
   from_version: "2026-05-01"
@@ -346,6 +352,7 @@ Config (see design doc §8): `adoption: off | digest | pr`.
   - every `webhook` target exists under the spec's `webhooks` object, or has `evidence` (and `fixability` at most `assisted`) if the spec has none (decided by the object, not the OpenAPI version string); a `payload_shape_change`'s `pointer` + `from` is a field of the event's payload in `from_version` and `pointer` + `to` one in `to_version`;
   - sdk targets (S9 PR 3): an `sdk` target is allowed only for kinds whose registry group is `sdk` (`{id}: an sdk target is only for sdk kinds`), and every `sdk`-group kind must use one (`{id}: sdk kinds need an sdk target`); an sdk target takes only `rename_symbol` and `manual` transforms, and a `rename_symbol`'s `from` is one of the target's symbols;
   - each `also_from` version starts with a `YYYY-MM-DD` date and is older than `from_version`, with no duplicates (every command refuses a manifest that breaks this, not only registry CI); and no bundled release of the provider has a `to_version` later than the entry and up to `from_version`, or a repo on that entry would skip its breaking changes;
+  - `versioning.default_version` and `versioning.hosts` come together and only with `scheme: header`, each host is a lower-case host name with no scheme, port or path (every command refuses a manifest that breaks this), and every manifest of a provider has the same ones;
   - `report_only` changes contain only `manual` transforms;
   - `fixability` doesn't exceed the kind's `max_fixability` (§10);
   - `adoption` appears only on `category: feature`; `adoption.replaces` must reference an existing change id; a kind whose `max_fixability` is null (adoption only) appears only with `category: feature` and `adoption`;

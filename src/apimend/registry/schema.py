@@ -50,12 +50,13 @@ from apimend.models import (
     WebhookLocation,
     WebhookRef,
 )
-from apimend.tools.pinned_versions import version_date
+from apimend.tools.pinned_versions import VERSION_PATTERN, version_date
 
 _JSON_POINTER = r"^(/[^/]+)+$"
 _FIELD_POINTER = r"^/?[^/\s]+(/[^/\s]+)*$"
 _CHANGE_ID = r"^[a-z0-9][a-z0-9-]*/[A-Za-z0-9._-]+/[a-z0-9][a-z0-9-]*$"
 _OPERATION = r"^(GET|PUT|POST|DELETE|OPTIONS|HEAD|PATCH|TRACE) /\S*$"
+_HOST = r"^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$"
 _OPERATION_OR_ANY = r"^((GET|PUT|POST|DELETE|OPTIONS|HEAD|PATCH|TRACE) /\S*|\*)$"
 
 
@@ -66,11 +67,26 @@ class _Strict(BaseModel):
 class Versioning(_Strict):
     scheme: Literal["path", "header", "query", "none"]
     header: str | None = None
+    # The version the provider documents for a request that sends no `header`, and the hosts
+    # it serves that API on. Only for a default that is the same for every account.
+    default_version: str | None = Field(default=None, pattern=VERSION_PATTERN.pattern)
+    hosts: list[Annotated[str, Field(pattern=_HOST, max_length=253)]] = Field(
+        default_factory=list[str]
+    )
+
+    @field_validator("default_version", mode="before")
+    @classmethod
+    def _an_unquoted_yaml_date_is_a_version(cls, value: object) -> object:
+        return value.isoformat() if isinstance(value, date) else value
 
     @model_validator(mode="after")
     def _header_scheme_names_its_header(self) -> Self:
         if self.scheme == "header" and not self.header:
             raise ValueError("versioning scheme `header` requires a `header` name")
+        if (self.default_version is None) != (not self.hosts):
+            raise ValueError("default_version and hosts go together")
+        if self.default_version is not None and self.scheme != "header":
+            raise ValueError("default_version needs the versioning scheme `header`")
         return self
 
 

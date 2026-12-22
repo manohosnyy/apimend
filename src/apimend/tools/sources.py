@@ -211,6 +211,9 @@ class ProviderSource:
     versioning_header: str | None
     changelog_urls: tuple[str, ...]  # may contain {codename}
     changelog_hosts: frozenset[str]
+    # `versioning.default_version` and `hosts` of its manifests (manifest spec §5)
+    default_version: str | None = None
+    api_hosts: tuple[str, ...] = ()
 
     @property
     def spec_home(self) -> str:
@@ -240,6 +243,8 @@ PROVIDERS: Mapping[str, ProviderSource] = MappingProxyType(
             versioning_header="X-GitHub-Api-Version",
             changelog_urls=("https://docs.github.com/en/rest/about-the-rest-api/breaking-changes",),
             changelog_hosts=frozenset({"docs.github.com"}),
+            default_version="2022-11-28",
+            api_hosts=("api.github.com",),
         ),
         "openai": ProviderSource(
             id="openai",

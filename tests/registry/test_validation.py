@@ -717,3 +717,53 @@ def test_another_providers_release_is_not_skipped(manifest: Manifest) -> None:
     )
 
     assert release_problems(_also_from(manifest, "2026-03-01"), [other]) == []
+
+
+# --- default_version -------------------------------------------------------------------
+
+
+def _default(manifest: Manifest, version: str | None, *hosts: str) -> Manifest:
+    versioning = manifest.provider.versioning.model_copy(
+        update={"default_version": version, "hosts": list(hosts)}
+    )
+    provider = manifest.provider.model_copy(update={"versioning": versioning})
+    return manifest.model_copy(update={"provider": provider})
+
+
+@pytest.mark.parametrize(
+    ("version", "hosts", "agree"),
+    [
+        ("2026-05-01", ("b.example", "a.example"), True),  # the order says nothing
+        ("2026-06-01", ("a.example", "b.example"), False),
+        ("2026-05-01", ("a.example",), False),
+        (None, (), False),
+    ],
+)
+def test_the_manifests_of_a_provider_agree_on_its_default_version(
+    manifest: Manifest, version: str | None, hosts: tuple[str, ...], agree: bool
+) -> None:
+    """`detect` reads it once per provider, so either could win."""
+    checked = _default(manifest, "2026-05-01", "a.example", "b.example")
+    other = _release(_default(manifest, version, *hosts), id="acmepay-other")
+
+    assert release_problems(checked, [checked, other]) == (
+        []
+        if agree
+        else ["acmepay-2026-11-01: default_version or hosts differ from acmepay-other's"]
+    )
+
+
+def test_the_default_version_is_compared_for_an_undated_release_too(manifest: Manifest) -> None:
+    checked = _release(manifest, from_version="v5")
+    other = _release(_default(manifest, "v5", "a.example"), id="acmepay-other")
+
+    assert release_problems(checked, [checked, other]) == [
+        "acmepay-2026-11-01: default_version or hosts differ from acmepay-other's"
+    ]
+
+
+def test_another_providers_default_version_is_its_own(manifest: Manifest) -> None:
+    other = _default(manifest, "2026-05-01", "a.example")
+    other = other.model_copy(update={"provider": other.provider.model_copy(update={"id": "other"})})
+
+    assert release_problems(manifest, [manifest, other]) == []

@@ -309,6 +309,16 @@ def _change(
     )
 
 
+def versioning_of(source: ProviderSource) -> Versioning:
+    """The `provider.versioning` of a manifest drafted from `source`."""
+    return Versioning(
+        scheme=source.versioning_scheme,
+        header=source.versioning_header,
+        default_version=source.default_version,
+        hosts=list(source.api_hosts),
+    )
+
+
 def draft_skeleton(
     inputs: DraftInputs, entries: Sequence[OasdiffChange], kinds: KindRegistry
 ) -> tuple[Manifest, list[str]]:
@@ -366,7 +376,7 @@ def draft_skeleton(
             id=source.id,
             name=source.name,
             spec=source.spec_home,
-            versioning=Versioning(scheme=source.versioning_scheme, header=source.versioning_header),
+            versioning=versioning_of(source),
         ),
         release=Release(
             id=f"{source.id}-{to_version}",

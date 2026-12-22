@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import re
 import unicodedata
-from collections import Counter
 from collections.abc import Collection, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -417,37 +416,24 @@ def validate_manifest(
 
 
 def release_problems(manifest: Manifest, bundled: Sequence[Manifest]) -> list[str]:
-    """What is wrong with the release's `also_from`: each entry must be an older version, and
-    no release in `bundled` of the same provider may end between it and `from_version`, or a
-    repo on it would skip that release's breaking changes."""
+    """The `also_from` entries that would skip a release: one in `bundled`, of the same
+    provider, that ends between the entry and `from_version`. A repo on that entry would
+    miss its breaking changes. (`Release` itself refuses entries that aren't older.)"""
     release = manifest.release
-    if not release.also_from:
-        return []
     start = version_date(release.from_version)
     if start is None:
-        return [f"{release.id}: also_from needs a from_version that starts with a YYYY-MM-DD date"]
+        return []
     ends = [
         (version_date(other.release.to_version), other.release.id)
         for other in bundled
         if other.provider.id == manifest.provider.id
     ]
-    problems: list[str] = []
-    for entry, count in Counter(release.also_from).items():
-        date = version_date(entry)
-        if count > 1:
-            problems.append(f"also_from lists {entry} more than once")
-        if entry == release.from_version:
-            problems.append(f"also_from repeats from_version {entry}")
-        elif date is None:
-            problems.append(f"also_from {entry} doesn't start with a YYYY-MM-DD date")
-        elif date >= start:
-            problems.append(
-                f"also_from {entry} is not older than from_version {release.from_version}"
-            )
-        else:
-            skipped = sorted({i for end, i in ends if end is not None and date < end <= start})
-            problems += [f"also_from {entry} would skip {other}" for other in skipped]
-    return [f"{release.id}: {problem}" for problem in problems]
+    return [
+        f"{release.id}: also_from {entry} would skip {other}"
+        for entry in release.also_from
+        if (date := version_date(entry)) is not None
+        for other in sorted({i for end, i in ends if end is not None and date < end <= start})
+    ]
 
 
 def layout_problems(path: Path, manifest: Manifest) -> list[str]:

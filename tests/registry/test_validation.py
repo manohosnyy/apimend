@@ -692,32 +692,6 @@ def test_also_from_older_versions_is_fine(manifest: Manifest) -> None:
 
 
 @pytest.mark.parametrize(
-    ("versions", "problem"),
-    [
-        (["v3"], "also_from v3 doesn't start with a YYYY-MM-DD date"),
-        (["2026-06-01"], "also_from 2026-06-01 is not older than from_version 2026-05-01"),
-        (["2026-05-01.x"], "also_from 2026-05-01.x is not older than from_version 2026-05-01"),
-        (["2026-05-01"], "also_from repeats from_version 2026-05-01"),
-        (["2026-04-01", "2026-04-01"], "also_from lists 2026-04-01 more than once"),
-    ],
-)
-def test_also_from_entries_that_make_no_sense(
-    manifest: Manifest, versions: list[str], problem: str
-) -> None:
-    assert release_problems(_also_from(manifest, *versions), [manifest]) == [
-        f"acmepay-2026-11-01: {problem}"
-    ]
-
-
-def test_also_from_needs_a_dated_from_version(manifest: Manifest) -> None:
-    undated = _release(_also_from(manifest, "2026-04-01"), from_version="v5")
-
-    assert release_problems(undated, []) == [
-        "acmepay-2026-11-01: also_from needs a from_version that starts with a YYYY-MM-DD date"
-    ]
-
-
-@pytest.mark.parametrize(
     ("to_version", "skipped"),
     [
         ("2026-03-01", False),  # the entry is that release's own to_version

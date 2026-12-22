@@ -215,6 +215,23 @@ def test_check_registry_compares_also_from_with_the_bundled_releases(tmp_path: P
     ]
 
 
+def test_check_registry_reports_every_problem_when_bundled_manifests_are_broken(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    bundled = {name: tmp_path / f"{name}.yaml" for name in ("one", "two", "unrelated")}
+    for path in bundled.values():
+        path.write_text("manifest: 0.3.2\n")
+    monkeypatch.setattr("apimend.registry.ci.registry_ids", lambda: bundled)
+    fine = registry_manifests()[0].parent / "acmepay-2027-03-01.yaml"
+
+    problems = _check([bundled["one"], bundled["two"], fine], spec_dir=FIXTURES)
+
+    assert [p.split(":")[0] for p in problems] == [
+        f"invalid manifest {bundled['one']}",
+        f"invalid manifest {bundled['two']}",
+    ]
+
+
 def test_check_registry_reports_load_errors(tmp_path: Path) -> None:
     bad = tmp_path / "acmepay" / "bad.yaml"
     bad.parent.mkdir()

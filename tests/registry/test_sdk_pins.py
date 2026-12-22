@@ -4,15 +4,17 @@ from __future__ import annotations
 
 import asyncio
 import importlib.util
+from collections import Counter
 from pathlib import Path
 from types import ModuleType
 
 import pytest
 
+from apimend import cli
 from apimend.errors import ManifestError
 from apimend.registry.loader import load_manifest, registry_ids
 from apimend.registry.sdk_pins import load_sdk_pins, parse_sdk_pins
-from apimend.tools.pinned_versions import VERSION_PATTERN
+from apimend.tools.pinned_versions import VERSION_PATTERN, next_release
 
 ROOT = Path(__file__).resolve().parents[2]
 DATA = ROOT / "src/apimend/registry/sdk-pins.yaml"
@@ -62,6 +64,39 @@ def test_every_bundled_stripe_release_starts_where_some_sdk_does() -> None:
     }
     assert starts
     assert starts <= sent
+
+
+def test_also_from_is_every_other_version_of_the_starting_named_release() -> None:
+    [stripe] = load_sdk_pins()
+    releases = [
+        manifest.release
+        for path in registry_ids().values()
+        if (manifest := load_manifest(path)).provider.id == "stripe"
+    ]
+
+    for release in releases:
+        name = release.from_version.partition(".")[2]
+        same = [p.api_version for p in stripe.pins if p.api_version.endswith(f".{name}")]
+        assert [*release.also_from, release.from_version] == same
+    assert [len(r.also_from) for r in releases] == [5, 5, 5]
+
+
+def test_eighteen_of_the_sdk_versions_have_a_next_release() -> None:
+    [stripe] = load_sdk_pins()
+    releases = [
+        r
+        for r in cli._bundled_header_releases()  # pyright: ignore[reportPrivateUsage]
+        if r.provider == "stripe"
+    ]
+
+    chosen = [next_release("stripe", p.api_version, releases)[0] for p in stripe.pins]
+
+    assert Counter(chosen) == {
+        "stripe/stripe-2025-09-30.clover": 6,
+        "stripe/stripe-2026-03-25.dahlia": 6,
+        "stripe/stripe-2026-09-30.endive": 6,
+        None: 14,
+    }
 
 
 def test_the_script_writes_the_file_it_would_read() -> None:

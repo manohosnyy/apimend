@@ -933,6 +933,14 @@
           "title": "From Version",
           "type": "string"
         },
+        "also_from": {
+          "items": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "title": "Also From",
+          "type": "array"
+        },
         "to_version": {
           "minLength": 1,
           "title": "To Version",

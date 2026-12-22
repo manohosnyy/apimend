@@ -135,7 +135,9 @@ class ReplaceOperationSpec(BaseModel):
 
 
 class BumpVersionSpec(BaseModel):
-    """`bump_version`: the API version sent in `header` (or the `path` prefix) changes."""
+    """`bump_version`: the API version sent in `header` (or the `path` prefix) changes.
+    `also_from`: older versions a release-wide bump moves too (the release's `also_from`).
+    It is left out of dumps, so what a model reads about a bump doesn't depend on it."""
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
@@ -144,6 +146,12 @@ class BumpVersionSpec(BaseModel):
     path: str | None = None
     from_version: str
     to_version: str
+    also_from: tuple[str, ...] = Field(default=(), exclude=True)
+
+    @property
+    def from_versions(self) -> frozenset[str]:
+        """Every version the bump moves."""
+        return frozenset({self.from_version, *self.also_from})
 
 
 class PayloadShapeChangeSpec(BaseModel):

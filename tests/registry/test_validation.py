@@ -33,7 +33,12 @@ from apimend.registry.schema import (
     RenameField,
     RenameFieldTransform,
 )
-from apimend.registry.validation import SpecPair, layout_problems, validate_manifest
+from apimend.registry.validation import (
+    SpecPair,
+    layout_problems,
+    release_problems,
+    validate_manifest,
+)
 from apimend.tools.openapi_spec import load_spec_document
 
 PROVIDERS = Path(__file__).resolve().parents[2] / "src" / "apimend" / "registry" / "providers"
@@ -667,3 +672,48 @@ def test_free_text_lint_passes_plain_prose(manifest: Manifest) -> None:
 )
 def test_free_text_lint_passes_api_prose(manifest: Manifest, text: str) -> None:
     assert _problems(_with_change(manifest, migration=_guidance(text)), None) == []
+
+
+# --- also_from -------------------------------------------------------------------------
+
+
+def _release(manifest: Manifest, **update: Any) -> Manifest:
+    return manifest.model_copy(update={"release": manifest.release.model_copy(update=update)})
+
+
+def _also_from(manifest: Manifest, *versions: str) -> Manifest:
+    """A release from 2026-05-01 to 2026-11-01 that also starts at `versions`."""
+    return _release(manifest, also_from=list(versions))
+
+
+def test_also_from_older_versions_is_fine(manifest: Manifest) -> None:
+    assert release_problems(_also_from(manifest, "2026-03-01", "2026-04-01.x"), [manifest]) == []
+    assert release_problems(manifest, [manifest]) == []
+
+
+@pytest.mark.parametrize(
+    ("to_version", "skipped"),
+    [
+        ("2026-03-01", False),  # the entry is that release's own to_version
+        ("2026-03-02", True),
+        ("2026-05-01", True),  # it ends where this release starts
+        ("2026-05-02", False),
+    ],
+)
+def test_also_from_never_skips_a_bundled_release(
+    manifest: Manifest, to_version: str, skipped: bool
+) -> None:
+    between = _release(manifest, id="acmepay-between", from_version="x", to_version=to_version)
+
+    assert release_problems(_also_from(manifest, "2026-03-01"), [manifest, between]) == (
+        ["acmepay-2026-11-01: also_from 2026-03-01 would skip acmepay-between"] if skipped else []
+    )
+
+
+def test_another_providers_release_is_not_skipped(manifest: Manifest) -> None:
+    other = _release(manifest, id="other", to_version="2026-04-01")
+    other = other.model_copy(
+        update={"provider": manifest.provider.model_copy(update={"id": "other"})}
+    )
+
+    assert release_problems(_also_from(manifest, "2026-03-01"), [other]) == []

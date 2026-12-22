@@ -133,11 +133,11 @@ for a human. Every OpenAI change is `report_only`: OpenAI shut down the Evals AP
 prompts, and no code edit can replace them.
 
 The three bundled Stripe releases are separate steps: `2025-08-27.basil` → `2025-09-30.clover`,
-`2026-02-25.clover` → `2026-03-25.dahlia`, and `2026-08-26.dahlia` → `2026-09-30.endive`. `detect`
-picks one only for a repository on exactly its starting version, and says so when none fits. To go
-on from `2025-09-30.clover`, for example, set the version to `2026-02-25.clover` yourself, then run it again:
-Stripe makes [no breaking changes](https://docs.stripe.com/api/versioning) between the versions of
-one named release.
+`2026-02-25.clover` → `2026-03-25.dahlia`, and `2026-08-26.dahlia` → `2026-09-30.endive`. Each one
+also takes a repository on an earlier version of the named release it starts from, since Stripe makes
+[no breaking changes](https://docs.stripe.com/api/versioning) between those: from
+`2025-09-30.clover`, for example, the second step moves you straight to `2026-03-25.dahlia`. `detect`
+picks the step for the version you are on, and says so when none fits.
 
 Everything else needs a model:
 

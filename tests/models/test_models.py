@@ -263,6 +263,17 @@ def test_transform_spec_round_trips_by_discriminator() -> None:
     assert {t.transform for t in transforms} >= DETERMINISTIC_TRANSFORMS
 
 
+def test_a_bumps_older_versions_stay_out_of_what_a_model_reads() -> None:
+    plain = BumpVersionSpec(
+        header="Stripe-Version", from_version="2026-02-25.clover", to_version="2026-03-25.dahlia"
+    )
+    listed = plain.model_copy(update={"also_from": ("2025-09-30.clover",)})
+
+    assert listed.model_dump_json() == plain.model_dump_json()
+    assert listed.from_versions == {"2026-02-25.clover", "2025-09-30.clover"}
+    assert plain.from_versions == {"2026-02-25.clover"}
+
+
 def test_webhook_ref_str_and_hash() -> None:
     ref = WebhookRef(event="charge.succeeded")
 

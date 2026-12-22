@@ -21,6 +21,7 @@ from apimend.models import (
     SdkRef,
 )
 from apimend.registry.loader import load_manifest
+from apimend.registry.schema import Manifest
 from apimend.tools.openapi_spec import load_spec
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -122,6 +123,7 @@ def test_static_analyst_reports_sdk_calls(tmp_path: Path) -> None:
 
 NEXT = ROOT / "src/apimend/registry/providers/acmepay/acmepay-2027-03-01.yaml"
 BUMP = ROOT / "tests/fixtures/manifests/acmepay-version-bump.yaml"
+STRIPE = ROOT / "src/apimend/registry/providers/stripe/stripe-2026-03-25.dahlia.yaml"
 
 
 def test_watcher_maps_every_transform_kind(tmp_path: Path) -> None:
@@ -149,6 +151,22 @@ def test_watcher_maps_every_transform_kind(tmp_path: Path) -> None:
         header="Acme-Version", from_version="2026-05-01", to_version="2026-11-01"
     )
     assert {e.fixability for e in events.values()} == {"assisted", "auto"}
+
+
+def test_only_a_release_wide_bump_starts_from_the_releases_older_versions(tmp_path: Path) -> None:
+    state = RunState(repo=tmp_path)
+    one_call = load_manifest(BUMP)
+    release = one_call.release.model_copy(update={"also_from": ["2026-03-01"]})
+
+    def bump(manifest: Manifest) -> BumpVersionSpec:
+        events = asyncio.run(StaticWatcher(manifest).watch(state))
+        [spec] = [t for e in events for t in e.transforms if isinstance(t, BumpVersionSpec)]
+        return spec
+
+    stripe = load_manifest(STRIPE)
+    assert bump(stripe).also_from == tuple(stripe.release.also_from)
+    assert len(bump(stripe).also_from) == 5
+    assert bump(one_call.model_copy(update={"release": release})).also_from == ()
 
 
 def test_static_watcher_maps_a_webhook_change(tmp_path: Path) -> None:

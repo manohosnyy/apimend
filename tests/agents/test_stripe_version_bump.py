@@ -16,6 +16,7 @@ from pydantic_ai.models.function import AgentInfo, FunctionModel
 from apimend.agents.analyst import LLMAnalyst, StaticAnalyst
 from apimend.agents.base import RunBudget
 from apimend.agents.fixer import StaticFixer
+from apimend.agents.liaison import StaticLiaison
 from apimend.agents.planner import StaticPlanner
 from apimend.agents.verifier import StaticVerifier
 from apimend.agents.watcher import StaticWatcher
@@ -80,9 +81,13 @@ def _repo(
     billing: str = API_VERSION,
     test: str | None = None,
     locked: str | None = None,
+    other: tuple[str, str] | None = None,
 ) -> Path:
+    """`other`: one more file, as (name, text)."""
     repo = tmp_path / "repo"
     shutil.copytree(FIXTURES / "repos/stripe_sdk", repo)
+    if other is not None:
+        (repo / other[0]).write_text(other[1], encoding="utf-8")
     (repo / "billing.py").write_text(billing, encoding="utf-8")
     if locked is not None:
         (repo / "requirements.txt").write_text(f"stripe=={locked}\n", encoding="utf-8")
@@ -99,20 +104,22 @@ def _repo(
     return repo
 
 
-async def _events(state: RunState) -> list[ChangeEvent]:
-    return await StaticWatcher(load_manifest(MANIFEST)).watch(state)
+async def _events(state: RunState, manifest: Path = MANIFEST) -> list[ChangeEvent]:
+    return await StaticWatcher(load_manifest(manifest)).watch(state)
 
 
-async def _bump_event(state: RunState) -> ChangeEvent:
-    [event] = [e for e in await _events(state) if e.change_id == BUMP]
+async def _bump_event(state: RunState, manifest: Path = MANIFEST) -> ChangeEvent:
+    events = await _events(state, manifest)
+    [event] = [e for e in events if e.change_id.endswith("/api-version-bump")]
     return event
 
 
-def _scan(repo: Path) -> ImpactReport:
+def _scan(repo: Path, manifest: Path = MANIFEST) -> ImpactReport:
     state = RunState(repo=repo, workspace=repo)
 
     async def scenario() -> ImpactReport:
-        return await StaticAnalyst(load_spec(SPEC)).analyze(await _bump_event(state), state)
+        event = await _bump_event(state, manifest)
+        return await StaticAnalyst(load_spec(SPEC)).analyze(event, state)
 
     return asyncio.run(scenario())
 
@@ -121,13 +128,13 @@ def _scan(repo: Path) -> ImpactReport:
 ENV = {"PYTHONPATH": str(STAND_IN), "STAND_IN_API_VERSION": OLD}
 
 
-def _run(repo: Path) -> tuple[RunState, Decision]:
+def _run(repo: Path, manifest: Path = MANIFEST) -> tuple[RunState, Decision]:
     """Scan, plan, fix and verify the bump, then route it with `autonomy: pr`."""
     state = RunState(repo=repo, workspace=repo)
 
     async def scenario() -> RunState:
-        event = await _bump_event(state)
-        watched = state.model_copy(update={"events": await _events(state)})
+        event = await _bump_event(state, manifest)
+        watched = state.model_copy(update={"events": await _events(state, manifest)})
         impact = await StaticAnalyst(load_spec(SPEC)).analyze(event, watched)
         plan = await StaticPlanner().plan(event, impact, state)
         patch = await StaticFixer().fix([plan], state)
@@ -595,3 +602,203 @@ def test_the_model_is_not_asked_for_calls_when_the_sdk_sets_the_version(tmp_path
         return await analyst.analyze(await _bump_event(state), state)
 
     assert [s.client for s in asyncio.run(scenario()).call_sites] == ["stripe.api_key"]
+
+
+# --- an older version of the named release the bump starts from ------------------------
+
+TO_DAHLIA = MANIFEST.with_name("stripe-2026-03-25.dahlia.yaml")
+CLOVER, DAHLIA = "2025-11-17.clover", "2026-03-25.dahlia"
+RAW = f"""\
+import httpx
+
+
+def refund(payment_intent):
+    return httpx.post(
+        "https://api.stripe.com/v1/refunds",
+        data={{"payment_intent": payment_intent}},
+        headers={{"Authorization": "Bearer x", "Stripe-Version": "{OLD}"}},
+    ).json()
+"""
+RAW_CONSTANT = RAW.replace("import httpx\n", f'import httpx\n\nVERSION = "{OLD}"\n').replace(
+    f'"Stripe-Version": "{OLD}"', '"Stripe-Version": VERSION'
+)
+
+
+@pytest.mark.parametrize("billing", [RAW, RAW_CONSTANT, API_VERSION, PER_CALL, CLIENT, OPTIONS])
+def test_an_older_version_of_the_starting_release_moves_too(tmp_path: Path, billing: str) -> None:
+    repo = _repo(tmp_path, billing.replace(OLD, CLOVER))
+
+    state, decision = _run(repo, TO_DAHLIA)
+
+    assert (repo / "billing.py").read_text(encoding="utf-8") == billing.replace(OLD, DAHLIA)
+    assert state.patch is not None
+    assert [o.status for o in state.patch.outcomes] == ["applied"]
+    assert _contract(state) == ("passed", f"1 requests matched the {DAHLIA} spec", [])
+    assert decision.action == "pr"
+
+
+def _intro(state: RunState, decision: Decision) -> str:
+    decided = state.model_copy(update={"decisions": [decision]})
+    [delivery] = asyncio.run(StaticLiaison().compose(decided))
+    return delivery.body.splitlines()[0]
+
+
+@pytest.mark.parametrize(
+    ("more", "named"),
+    [
+        ("", CLOVER),
+        ('OTHER = {"Stripe-Version": "2025-09-30.clover"}\n', f"2025-09-30.clover and {CLOVER}"),
+    ],
+)
+def test_an_imported_constant_moves_and_the_pr_names_its_version(
+    tmp_path: Path, more: str, named: str
+) -> None:
+    """The codemod follows the import, which `registry detect` doesn't read."""
+    billing = RAW.replace("import httpx\n", "import httpx\n\nfrom settings import VERSION\n")
+    billing = billing.replace(f'"Stripe-Version": "{OLD}"', '"Stripe-Version": VERSION') + more
+    repo = _repo(tmp_path, billing, other=("settings.py", f'VERSION = "{CLOVER}"\n'))
+
+    state, decision = _run(repo, TO_DAHLIA)
+
+    assert (repo / "settings.py").read_text(encoding="utf-8") == f'VERSION = "{DAHLIA}"\n'
+    assert decision.action == "pr"
+    assert f"from stripe API {named} to {DAHLIA}." in _intro(state, decision)
+
+
+def test_an_sdk_that_sends_an_older_version_of_it_gets_the_new_one_set(tmp_path: Path) -> None:
+    repo = _repo(tmp_path, UNSET, locked="14.0.0")  # sends CLOVER
+
+    state, decision = _run(repo, TO_DAHLIA)
+
+    assert (repo / "billing.py").read_text(encoding="utf-8") == API_VERSION.replace(OLD, DAHLIA)
+    [impact] = state.impacts
+    assert impact.code_versions == [CLOVER]
+    assert f"requests send {CLOVER}, the one stripe 14.0.0" in impact.notes[0]
+    assert decision.action == "pr"
+    assert f"from stripe API {CLOVER} to {DAHLIA}." in _intro(state, decision)
+
+
+def test_files_on_two_of_the_versions_both_move(tmp_path: Path) -> None:
+    other = 'from stripe import StripeClient\n\nclient = StripeClient("x", stripe_version="{}")\n'
+    billing = API_VERSION.replace(OLD, CLOVER)
+    repo = _repo(tmp_path, billing, other=("other.py", other.format("2026-02-25.clover")))
+
+    state, _ = _run(repo, TO_DAHLIA)
+
+    assert state.impacts[0].code_versions == [CLOVER, "2026-02-25.clover"]
+    assert (repo / "billing.py").read_text(encoding="utf-8") == API_VERSION.replace(OLD, DAHLIA)
+    assert (repo / "other.py").read_text(encoding="utf-8") == other.format(DAHLIA)
+    assert state.patch is not None
+    assert [(o.file, o.status) for o in state.patch.outcomes] == [
+        ("billing.py", "applied"),
+        ("other.py", "applied"),
+    ]
+
+
+@pytest.mark.parametrize("version", ["2025-02-24.acacia", "2025-08-27.basil", "2026-04-22.dahlia"])
+def test_a_version_the_release_does_not_list_stays(tmp_path: Path, version: str) -> None:
+    impact = _scan(_repo(tmp_path, API_VERSION.replace(OLD, version)), TO_DAHLIA)
+
+    assert (impact.call_sites, impact.notes) == ([], [])
+    assert impact.code_versions == [version]
+
+
+def test_only_the_bumps_report_names_the_codes_versions(tmp_path: Path) -> None:
+    repo = _repo(tmp_path, API_VERSION.replace(OLD, CLOVER))
+    state = RunState(repo=repo, workspace=repo)
+
+    async def scenario() -> list[ImpactReport]:
+        analyst = StaticAnalyst(load_spec(SPEC))
+        return [await analyst.analyze(e, state) for e in await _events(state, TO_DAHLIA)]
+
+    named = [r.change_id for r in asyncio.run(scenario()) if r.code_versions]
+    assert named == [f"stripe/{DAHLIA}/api-version-bump"]
+
+
+def test_a_request_that_still_sends_an_older_version_fails_by_its_name(tmp_path: Path) -> None:
+    billing = API_VERSION.replace(OLD, CLOVER) + (
+        "\n\nold = '.'.join(['2025-11-17', 'clover'])\nstripe.api_version = old\n"
+    )
+
+    state, decision = _run(_repo(tmp_path, billing), TO_DAHLIA)
+
+    status, _, details = _contract(state)
+    assert status == "failed"
+    assert any(f"still sends Stripe-Version {CLOVER}" in d for d in details)
+    assert decision.action == "issue"
+
+
+def test_an_older_version_left_behind_fails_the_contract_check(tmp_path: Path) -> None:
+    billing = API_VERSION.replace(OLD, CLOVER)
+    repo = _repo(tmp_path, billing, test=MOCKED_TEST)
+    state, _ = _run(repo, TO_DAHLIA)
+    (repo / "billing.py").write_text(billing, encoding="utf-8")
+    assert state.patch is not None
+
+    verifier = StaticVerifier(load_spec_document(SPEC), python=Path(sys.executable), env=ENV)
+    report = asyncio.run(verifier.verify(state.patch, state))
+
+    contract = report.check("contract")
+    assert contract is not None
+    assert contract.details == [f"billing.py:6 still sets stripe.api_version to {CLOVER}"]
+
+
+@pytest.mark.parametrize(
+    ("billing", "locked"), [(API_VERSION.replace(OLD, CLOVER), None), (UNSET, "14.0.0")]
+)
+def test_a_test_asserting_an_older_version_is_updated(
+    tmp_path: Path, billing: str, locked: str | None
+) -> None:
+    test = (FIXTURES / "repos/stripe_sdk/tests/test_billing.py").read_text(encoding="utf-8")
+    test += f'    assert route.calls[0].request.headers["Stripe-Version"] == "{CLOVER}"\n'
+    repo = _repo(tmp_path, billing, test=test, locked=locked)
+
+    state, decision = _run(repo, TO_DAHLIA)
+
+    assert (repo / "tests/test_billing.py").read_text(encoding="utf-8") == test.replace(
+        CLOVER, DAHLIA
+    )
+    assert state.patch is not None
+    assert list(state.patch.test_expectations.values()) == [["tests/test_billing.py"]]
+    assert decision.action == "pr"
+
+
+def test_files_that_lock_an_older_version_and_another_make_an_issue(tmp_path: Path) -> None:
+    repo = _repo(tmp_path, UNSET, locked="14.0.0")
+    (repo / "pyproject.toml").write_text(
+        '[project]\ndependencies = ["stripe==12.5.0"]\n', encoding="utf-8"
+    )
+
+    impact = _scan(repo, TO_DAHLIA)
+
+    assert impact.call_sites == []
+    assert impact.unmovable_version is not None
+    assert "send different API versions" in impact.unmovable_version
+
+
+def test_a_pin_the_codemod_leaves_is_named_by_its_own_version(tmp_path: Path) -> None:
+    pin = f'stripe.api_version = "{OLD}"'
+    billing = API_VERSION.replace(pin, f'VERSION = stripe.api_version = "{CLOVER}"')
+
+    state, decision = _run(_repo(tmp_path, billing), TO_DAHLIA)
+
+    assert state.patch is not None
+    assert [(o.status, o.detail) for o in state.patch.outcomes] == [
+        ("unresolved", f"still sets {CLOVER}; change it by hand")
+    ]
+    assert decision.action == "issue"
+
+
+def test_a_call_with_no_version_says_which_ones_were_looked_for(tmp_path: Path) -> None:
+    billing = RAW.replace(f', "Stripe-Version": "{OLD}"', "")
+
+    state, _ = _run(_repo(tmp_path, billing), TO_DAHLIA)
+
+    assert state.patch is not None
+    assert [(o.status, o.detail) for o in state.patch.outcomes] == [
+        (
+            "not_present",
+            "no Stripe-Version 2026-02-25.clover (or an older version this release can start "
+            "from) pinned in the code; nothing to bump",
+        )
+    ]

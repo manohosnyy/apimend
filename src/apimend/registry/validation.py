@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import re
 import unicodedata
-from collections.abc import Collection, Iterator, Mapping
+from collections.abc import Collection, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -41,6 +41,7 @@ from apimend.tools.openapi_spec import (
     request_fields,
     webhook_payload_fields,
 )
+from apimend.tools.pinned_versions import version_date
 
 MAX_FREE_TEXT_CHARS = 500
 
@@ -412,6 +413,27 @@ def validate_manifest(
             change, manifest, kinds=kinds, specs=specs, known_change_ids=known_change_ids
         )
     return problems
+
+
+def release_problems(manifest: Manifest, bundled: Sequence[Manifest]) -> list[str]:
+    """The `also_from` entries that would skip a release: one in `bundled`, of the same
+    provider, that ends between the entry and `from_version`. A repo on that entry would
+    miss its breaking changes. (`Release` itself refuses entries that aren't older.)"""
+    release = manifest.release
+    start = version_date(release.from_version)
+    if start is None:
+        return []
+    ends = [
+        (version_date(other.release.to_version), other.release.id)
+        for other in bundled
+        if other.provider.id == manifest.provider.id
+    ]
+    return [
+        f"{release.id}: also_from {entry} would skip {other}"
+        for entry in release.also_from
+        if (date := version_date(entry)) is not None
+        for other in sorted({i for end, i in ends if end is not None and date < end <= start})
+    ]
 
 
 def layout_problems(path: Path, manifest: Manifest) -> list[str]:

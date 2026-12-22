@@ -268,11 +268,15 @@ your code sends.
 
 From the pin it chooses at most one release per provider:
 
-- the bundled release whose `from_version` is the pin exactly;
+- the bundled release whose `from_version` is the pin, or that lists the pin in its `also_from`.
+  For Stripe, those are the earlier versions of the same named release, between which Stripe
+  makes no breaking changes: every version from `2025-09-30.clover` to `2026-02-25.clover` gets
+  `stripe/stripe-2026-03-25.dahlia`;
 - several versions pinned: each is listed with its `file:line`, and the oldest counts;
-- no exact match: nothing, with the reason. apimend never skips ahead across a gap: a
-  repository on `2025-09-30.clover` gets nothing, because the next bundled Stripe release
-  starts at `2026-02-25.clover`. Once you set that version yourself, `detect` goes on from there;
+- no such release: nothing, with the reason. apimend never skips ahead across a gap: a
+  repository on `2025-02-24.acacia` gets nothing, because no bundled release covers what
+  Stripe broke in `2025-03-31.basil`. Once you have moved to a `basil` version yourself, `detect`
+  goes on from there;
 - on the newest bundled version, or a later one: nothing, since no later release is bundled;
 - nothing pinned for a provider: nothing for it, no default version is assumed. OpenAI's API
   has no version to pin, so it is never detected.
@@ -283,7 +287,10 @@ ids, such as `["acmepay/acmepay-2026-11-01"]`, or `[]`.
 
 **The PR moves the pin.** A migration PR also changes the version string your code sends to
 the release's `to_version` (for `github/github-2026-03-10`, `X-GitHub-Api-Version: 2026-03-10`),
-so once it merges `detect` picks the next release. A PR may hold only that bump, when the rest of
+so once it merges `detect` picks the next release. It moves every version the release can start
+from, so two files on two different `clover` versions both end on `2026-03-25.dahlia`, test files
+included. A PR may
+hold only that bump, when the rest of
 the release needs nothing in your code. While other changes of the release are not fixed (sent to
 an issue, or an earlier apimend PR not merged), the PR is a draft that names them: merge it
 after them.

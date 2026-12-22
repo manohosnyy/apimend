@@ -13,8 +13,8 @@ from apimend.tools.pinned_versions import (
     PinnedVersion,
     detect,
     find_pinned_versions,
-    find_sdk_default,
     find_sdk_pins,
+    find_sent_versions,
     find_version_places,
     imports_stripe,
     next_release,
@@ -42,6 +42,7 @@ STRIPE = [
         provider="stripe",
         header="Stripe-Version",
         from_version="2026-02-25.clover",
+        also_from=("2025-09-30.clover", "2025-11-17.clover"),
         to_version="2026-03-25.dahlia",
     ),
     BundledRelease(
@@ -202,7 +203,7 @@ def test_sdk_pins_are_stripe_pythons_own_settings(tmp_path: Path) -> None:
         encoding="utf-8",
     )
 
-    pins = find_sdk_pins(tmp_path, header="stripe-version", version="2026-08-26.dahlia")
+    pins = find_sdk_pins(tmp_path, header="stripe-version", versions={"2026-08-26.dahlia"})
 
     # Not the header: a raw request sends it. Columns count characters, not bytes.
     assert [(p.name, p.line, p.column) for p in pins] == [
@@ -210,7 +211,11 @@ def test_sdk_pins_are_stripe_pythons_own_settings(tmp_path: Path) -> None:
         ("stripe_version", 5, 27),
     ]
     assert {p.name for p in pins} == SDK_PINS
-    assert find_sdk_pins(tmp_path, header="Acme-Version", version="2026-08-26.dahlia") == []
+    assert find_sdk_pins(tmp_path, header="Acme-Version", versions={"2026-08-26.dahlia"}) == []
+    both = {"2026-08-26.dahlia", "2025-09-30.clover"}
+    assert [
+        (p.line, p.version) for p in find_sdk_pins(tmp_path, header="Stripe-Version", versions=both)
+    ] == [(2, "2026-08-26.dahlia"), (5, "2026-08-26.dahlia"), (6, "2025-09-30.clover")]
 
 
 def test_stripe_patterns_need_stripe_among_the_providers() -> None:
@@ -274,13 +279,18 @@ def test_next_release_is_the_exact_match() -> None:
     )
 
 
+@pytest.mark.parametrize("pin", ["2025-09-30.clover", "2025-11-17.clover"])
+def test_next_release_from_an_older_version_it_lists(pin: str) -> None:
+    assert next_release("stripe", pin, STRIPE) == ("stripe/stripe-2026-03-25.dahlia", None)
+
+
 def test_next_release_never_skips_a_gap() -> None:
-    # 2025-09-30.clover is clover's to_version, but dahlia starts at 2026-02-25.clover.
-    chosen, reason = next_release("stripe", "2025-09-30.clover", STRIPE)
+    """Dahlia lists no such version, however near it is by name or date."""
+    chosen, reason = next_release("stripe", "2025-10-29.clover", STRIPE)
 
     assert chosen is None
     assert reason == (
-        "no bundled stripe release starts at 2025-09-30.clover (bundled stripe releases "
+        "no bundled stripe release starts at 2025-10-29.clover (bundled stripe releases "
         "start at 2025-08-27.basil, 2026-02-25.clover, 2026-08-26.dahlia)"
     )
 
@@ -469,18 +479,36 @@ def test_detect_needs_a_lock_or_a_table(tmp_path: Path) -> None:
 def test_a_version_that_cannot_be_read_still_counts_as_set(tmp_path: Path, line: str) -> None:
     repo = _sdk_repo(tmp_path, f"{KEYED}{line}\n", prod="14.4.1")
 
-    default = find_sdk_default(repo, provider="stripe", header="Stripe-Version", sdks=[SDK])
+    sent, default = find_sent_versions(repo, provider="stripe", header="Stripe-Version", sdks=[SDK])
 
+    assert sent == []
     assert default is not None
     assert default.api_version is None
     assert default.reason == "the code sets the version at pay.py:3 in a way apimend can't read"
 
 
-def test_a_version_in_the_code_leaves_no_sdk_default(tmp_path: Path) -> None:
-    repo = _sdk_repo(tmp_path, KEYED + "stripe.api_version = '2025-09-30.clover'\n", prod="14.4.1")
+def test_the_versions_in_the_code_count_before_the_sdks(tmp_path: Path) -> None:
+    code = (
+        "stripe.api_version = '2025-09-30.clover'\n"
+        "H = {'Stripe-Version': '2025-08-27.basil'}\n"
+        "f(stripe_version='2025-09-30.clover')\n"
+    )
+    repo = _sdk_repo(tmp_path, KEYED + code, prod="14.4.1")
 
-    assert find_sdk_default(repo, provider="stripe", header="Stripe-Version", sdks=[SDK]) is None
-    assert find_sdk_default(repo, provider="github", header="X", sdks=[SDK]) is None
+    assert find_sent_versions(repo, provider="stripe", header="Stripe-Version", sdks=[SDK]) == (
+        ["2025-08-27.basil", "2025-09-30.clover"],
+        None,
+    )
+    assert find_sent_versions(repo, provider="github", header="X", sdks=[SDK]) == ([], None)
+
+
+def test_with_no_version_in_the_code_the_sdks_is_sent(tmp_path: Path) -> None:
+    repo = _sdk_repo(tmp_path, KEYED, prod="14.4.1")
+
+    sent, default = find_sent_versions(repo, provider="stripe", header="Stripe-Version", sdks=[SDK])
+
+    assert default is not None
+    assert sent == [default.api_version] == ["2026-02-25.clover"]
 
 
 def test_version_places_are_the_key_and_the_clients(tmp_path: Path) -> None:

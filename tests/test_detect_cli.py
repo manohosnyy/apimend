@@ -58,13 +58,24 @@ def test_text_and_json_for_several_providers(tmp_path: Path) -> None:
     assert as_json.output == '["github/github-2026-03-10", "stripe/stripe-2026-03-25.dahlia"]\n'
 
 
+def test_a_pin_within_a_named_release_takes_the_next_one(tmp_path: Path) -> None:
+    repo = _repo(tmp_path, **{"a.py": "H = {'Stripe-Version': '2025-11-17.clover'}\n"})
+
+    result = runner.invoke(app, ["registry", "detect", str(repo)])
+
+    assert result.output == (
+        "stripe: pinned to 2025-11-17.clover at a.py:1\n"
+        "  next release: stripe/stripe-2026-03-25.dahlia\n"
+    )
+
+
 def test_two_pins_and_no_next_release_say_why(tmp_path: Path) -> None:
     repo = _repo(
         tmp_path,
         **{
             "a.py": "H = {'Stripe-Version': '2026-09-30.endive'}\n",
             "b.py": (
-                "import stripe\nc = stripe.StripeClient(k, stripe_version='2025-09-30.clover')\n"
+                "import stripe\nc = stripe.StripeClient(k, stripe_version='2025-02-24.acacia')\n"
             ),
         },
     )
@@ -76,8 +87,8 @@ def test_two_pins_and_no_next_release_say_why(tmp_path: Path) -> None:
     assert text.output == (
         "stripe: pinned to 2 versions; the oldest counts\n"
         "  2026-09-30.endive at a.py:1\n"
-        "  2025-09-30.clover at b.py:2\n"
-        "  no next release: no bundled stripe release starts at 2025-09-30.clover "
+        "  2025-02-24.acacia at b.py:2\n"
+        "  no next release: no bundled stripe release starts at 2025-02-24.acacia "
         "(bundled stripe releases start at 2025-08-27.basil, 2026-02-25.clover, "
         "2026-08-26.dahlia)\n"
     )

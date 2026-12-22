@@ -34,6 +34,7 @@ from apimend.models import (
     SYMBOL_PATTERN,
     AddOptionalHeaderSpec,
     AddRequiredFieldSpec,
+    AnyOperation,
     BumpVersionSpec,
     Category,
     ChangeAuthHeaderSpec,
@@ -109,6 +110,10 @@ class StaticWatcher:
 def event_for(manifest: Manifest, change: Change) -> ChangeEvent:
     """The pipeline's `ChangeEvent` for one change of `manifest`."""
     lifecycle = change.lifecycle
+    # Only a release-wide bump starts from the older versions: one of a single operation
+    # says which version it replaces there.
+    release_wide = isinstance(change.target.ref, AnyOperation)
+    also_from = tuple(manifest.release.also_from) if release_wide else ()
     return ChangeEvent(
         change_id=change.id,
         provider=manifest.provider.id,
@@ -128,14 +133,15 @@ def event_for(manifest: Manifest, change: Change) -> ChangeEvent:
         deprecated_at=lifecycle.deprecated_at if lifecycle else None,
         sunset_at=lifecycle.sunset_at if lifecycle else None,
         evidence=list(change.evidence),
-        transforms=[_spec(t) for t in change.migration.transforms],
+        transforms=[_spec(t, also_from) for t in change.migration.transforms],
         guidance=change.migration.guidance,
         content_digest=change_digest(change),
     )
 
 
-def _spec(transform: Transform) -> TransformSpec:
-    """The pipeline's form of one manifest transform."""
+def _spec(transform: Transform, also_from: tuple[str, ...] = ()) -> TransformSpec:
+    """The pipeline's form of one manifest transform. `also_from`: the older versions a
+    version bump moves too."""
     if isinstance(transform, RenameFieldTransform):
         t = transform.rename_field
         return RenameFieldSpec(from_pointer=t.from_, to_pointer=t.to)
@@ -149,7 +155,13 @@ def _spec(transform: Transform) -> TransformSpec:
         )
     if isinstance(transform, BumpVersionTransform):
         b = transform.bump_version
-        return BumpVersionSpec(header=b.header, path=b.path, from_version=b.from_, to_version=b.to)
+        return BumpVersionSpec(
+            header=b.header,
+            path=b.path,
+            from_version=b.from_,
+            to_version=b.to,
+            also_from=also_from,
+        )
     if isinstance(transform, PayloadShapeChangeTransform):
         p = transform.payload_shape_change
         return PayloadShapeChangeSpec(
@@ -224,7 +236,7 @@ def _json_pointer(pointer: str) -> str:
 
 MAX_DRAFT_CHANGES = 200
 SUMMARY_CHARS = 300
-MANIFEST_VERSION = "0.3.1"
+MANIFEST_VERSION = "0.3.2"
 _SLUG_CHARS = 60
 
 

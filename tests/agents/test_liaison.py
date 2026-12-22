@@ -616,6 +616,34 @@ def test_pr_body_lists_test_expectations_a_version_bump_updated() -> None:
     assert "Test expectations updated in" not in plain.body
 
 
+@pytest.mark.parametrize(
+    ("code_versions", "named"),
+    [
+        (["2026-03-01"], "2026-03-01"),
+        (["2026-03-01", "2026-05-01"], "2026-03-01 and 2026-05-01"),
+        (["2026-03-01", "2026-04-01", "2026-05-01"], "2026-03-01, 2026-04-01 and 2026-05-01"),
+        (["2025-01-01", "2026-04-01", "2026-11-01"], "2026-04-01"),  # the one the bump moves
+        (["2025-01-01"], "2026-05-01"),
+        ([], "2026-05-01"),
+    ],
+)
+def test_pr_intro_names_the_version_the_code_had(code_versions: list[str], named: str) -> None:
+    state = _with_transforms(
+        BumpVersionSpec(
+            header="Acme-Version",
+            from_version="2026-05-01",
+            to_version="2026-11-01",
+            also_from=("2026-03-01", "2026-04-01"),
+        ),
+    )
+    [report] = state.impacts
+    report = report.model_copy(update={"code_versions": code_versions})
+
+    (pr,) = _compose(state.model_copy(update={"impacts": [report]}))
+
+    assert pr.body.startswith(f"Migrates 1 change from acmepay API {named} to 2026-11-01. ")
+
+
 def test_report_only_kind_gets_the_admin_block_whatever_the_manifest_says() -> None:
     state = _state({A: "issue"})
     event = state.events[0].model_copy(update={"kind": "auth-scope-required", "fixability": "auto"})

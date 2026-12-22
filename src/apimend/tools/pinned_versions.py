@@ -21,7 +21,7 @@ located at its assignment. Anything else (an f-string, a constant imported from 
 module, a parameter) is not read: no pin is better than a guessed one. Text that doesn't
 look like a version (`VERSION_PATTERN`) is not one either.
 
-A repo that sets no version at all sends the one its SDK does. `find_sdk_default` takes
+A repo that sets no version at all sends the one its SDK does. `find_sent_versions` takes
 that from the locked release (`sdk_versions`), only when no version is set anywhere: one
 set in a way this module can't read (`stripe.api_version = settings.VERSION`) also
 counts as set. `find_version_places` gives where the code could set one: next to each
@@ -29,9 +29,10 @@ counts as set. `find_version_places` gives where the code could set one: next to
 `StripeClient(...)`.
 
 `detect` then chooses at most one release per provider: the bundled release whose
-`from_version` is the pin exactly. Several versions pinned: the oldest is the pin. No
-exact match: nothing is chosen, never a later release across a gap, and the reason says
-why. One release per provider per run, like Dependabot's one bump at a time.
+`from_version` is the pin, or that lists the pin in its `also_from` (an earlier version of
+the same named release). Several versions pinned: the oldest is the pin. No match: nothing
+is chosen, never a later release across a gap, and the reason says why. One release per
+provider per run, like Dependabot's one bump at a time.
 """
 
 from __future__ import annotations
@@ -123,6 +124,7 @@ class BundledRelease(BaseModel):
     provider: str
     header: str  # the provider's `versioning.header`
     from_version: str
+    also_from: tuple[str, ...] = ()  # older versions the release can start from too
     to_version: str
 
 
@@ -449,8 +451,8 @@ def sdk_pins_in_source(source: str, file: str) -> list[SdkPin]:
     ]
 
 
-def find_sdk_pins(root: Path, *, header: str, version: str) -> list[SdkPin]:
-    """Where `root` sets `version` through the SDK of the provider whose version header is
+def find_sdk_pins(root: Path, *, header: str, versions: Collection[str]) -> list[SdkPin]:
+    """Where `root` sets one of `versions` through the SDK of the provider whose version header is
     `header`: stripe-python for `Stripe-Version`, none for any other."""
     if header.lower() != STRIPE_HEADER.lower():
         return []
@@ -458,7 +460,7 @@ def find_sdk_pins(root: Path, *, header: str, version: str) -> list[SdkPin]:
         pin
         for rel, source in iter_python_sources(root)
         for pin in sdk_pins_in_source(source, rel)
-        if pin.version == version
+        if pin.version in versions
     ]
 
 
@@ -522,16 +524,21 @@ def _sdk_default(root: Path, sdk: SdkPins, unread: tuple[str, int] | None) -> Sd
     )
 
 
-def find_sdk_default(
+def find_sent_versions(
     root: Path, *, provider: str, header: str, sdks: Sequence[SdkPins]
-) -> SdkDefault | None:
-    """What `root` sends to `provider` because of its locked SDK; None when the code sets a
-    version itself, no release is locked, or no file imports it."""
-    sdk = sdk_for(sdks, provider)
-    if sdk is None:
-        return None
+) -> tuple[list[str], SdkDefault | None]:
+    """The versions `root` sends to `provider`, oldest first, and what its locked SDK has to
+    do with it. Versions the code sets count alone, with no `SdkDefault`; so does a repo
+    with no locked release, or no file that imports it, which gives no version either. A
+    default that isn't clear (its `reason`) gives none."""
     pins, unread = _scan(root, {header: provider})
-    return None if pins else _sdk_default(root, sdk, unread.get(provider))
+    if pins:
+        return sorted({pin.version for pin in pins}), None  # the date comes first
+    sdk = sdk_for(sdks, provider)
+    default = _sdk_default(root, sdk, unread.get(provider)) if sdk is not None else None
+    if default is None or default.api_version is None:
+        return [], default
+    return [default.api_version], default
 
 
 def version_date(version: str) -> str | None:
@@ -574,9 +581,10 @@ def _is_past(pin: str, version: str) -> bool:
 def next_release(
     provider: str, pin: str, releases: Sequence[BundledRelease]
 ) -> tuple[str | None, str | None]:
-    """(registry id, None) for the one bundled release of `provider` that starts at `pin`,
-    else (None, why not). `releases`: that provider's bundled releases."""
-    starting = sorted(r.id for r in releases if r.from_version == pin)
+    """(registry id, None) for the one bundled release of `provider` that starts at `pin`
+    (its `from_version`, or a version in its `also_from`), else (None, why not).
+    `releases`: that provider's bundled releases."""
+    starting = sorted(r.id for r in releases if pin in (r.from_version, *r.also_from))
     if len(starting) == 1:
         return starting[0], None
     if starting:

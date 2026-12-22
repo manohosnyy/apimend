@@ -15,6 +15,7 @@ from apimend.registry.validation import (
     SpecPair,
     layout_problems,
     missing_operation_targets,
+    release_problems,
     validate_manifest,
 )
 from apimend.tools.openapi_spec import load_spec_document
@@ -56,6 +57,7 @@ def test_registry_ci_passes(path: Path, fixtures_dir: Path) -> None:
     )
 
     problems = validate_manifest(manifest, kinds=load_kinds(), specs=specs, known_change_ids=known)
+    problems += release_problems(manifest, [load_manifest(other) for other in MANIFESTS])
 
     assert problems == []
     assert layout_problems(path, manifest) == []

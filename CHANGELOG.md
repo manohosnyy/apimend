@@ -9,9 +9,11 @@ All notable changes to apimend are documented here. The format follows
 ### Added
 
 - `registry detect` finds the exact stripe-python release in more files: `Pipfile.lock`, `stripe==X` in `pyproject.toml` (`[project]` dependencies, extras and dependency groups), and the `.txt` files in a `requirements` directory.
+- A repo on any version of a named Stripe release gets the next one. From `2025-09-30.clover`, for example, `registry detect` now picks `stripe/stripe-2026-03-25.dahlia`, and the PR moves every `clover` version in the code. Before, it picked a release only from the version right before it, so most versions got nothing until you moved the pin yourself. Manifests list these versions in the new optional field `release.also_from` (manifest version `0.3.2`).
 
 ### Changed
 
+- A migration PR's first sentence names the version your code had, not the one the release starts from.
 - One of the newly read files can disagree with your lock file, such as an old pin in `examples/pyproject.toml`. `registry detect` then chooses nothing and names both places, and `fix` opens an issue that says to set `stripe.api_version` by hand. Before, when two files disagreed, it left out the version bump without saying so and could still open a PR with the release's other fixes.
 - When a repo's version is the newest one apimend bundles or later, `registry detect` says that no later release is bundled and names the newest. It used to say that no release starts at a version later than the newest one.
 

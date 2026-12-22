@@ -55,7 +55,7 @@ def test_skeleton_from_acmepay_diff() -> None:
     assert all(str(c.target.ref).split(" ")[1].startswith("/") for c in manifest.changes)
     assert all(c.id.startswith("acmepay/2026-11-01/") for c in manifest.changes)
     assert all(c.severity != "info" for c in manifest.changes)
-    assert manifest.manifest == "0.3.1"
+    assert manifest.manifest == "0.3.2"
     release = manifest.release
     assert release.id == "acmepay-2026-11-01"
     assert release.provenance == "generated"

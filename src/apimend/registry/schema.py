@@ -15,8 +15,9 @@ half-understood.
 from __future__ import annotations
 
 import keyword
+from collections import Counter
 from datetime import date
-from typing import Annotated, Literal, Self
+from typing import Annotated, Literal, Self, cast
 
 from pydantic import (
     BaseModel,
@@ -49,6 +50,7 @@ from apimend.models import (
     WebhookLocation,
     WebhookRef,
 )
+from apimend.tools.pinned_versions import version_date
 
 _JSON_POINTER = r"^(/[^/]+)+$"
 _FIELD_POINTER = r"^/?[^/\s]+(/[^/\s]+)*$"
@@ -89,6 +91,9 @@ class SpecPin(_Strict):
 class Release(_Strict):
     id: str = Field(min_length=1)
     from_version: str = Field(min_length=1)
+    # Older versions with no breaking change between them and `from_version`: a repo on one
+    # of them can take this release too. Listed, not derived from the version's name.
+    also_from: list[Annotated[str, Field(min_length=1)]] = Field(default_factory=list[str])
     to_version: str = Field(min_length=1)
     published: date
     provenance: Provenance
@@ -102,6 +107,38 @@ class Release(_Strict):
     def _unquoted_yaml_dates_are_versions(cls, value: object) -> object:
         # YAML reads an unquoted 2026-05-01 as a date; date-versioned APIs mean the string.
         return value.isoformat() if isinstance(value, date) else value
+
+    @field_validator("also_from", mode="before")
+    @classmethod
+    def _unquoted_yaml_dates_in_a_list_are_versions(cls, value: object) -> object:
+        if not isinstance(value, list):
+            return value
+        entries = cast("list[object]", value)
+        return [v.isoformat() if isinstance(v, date) else v for v in entries]
+
+    @model_validator(mode="after")
+    def _also_from_lists_older_versions(self) -> Self:
+        """Checked on load, not only by registry CI: a repo on a version that isn't older
+        would be moved backwards. (Whether an entry skips another release is for registry
+        CI, which knows the others.)"""
+        if not self.also_from:
+            return self
+        start = version_date(self.from_version)
+        if start is None:
+            raise ValueError("also_from needs a from_version that starts with a YYYY-MM-DD date")
+        for entry, count in Counter(self.also_from).items():
+            older = version_date(entry)
+            if entry == self.from_version:
+                raise ValueError(f"also_from repeats from_version {entry}")
+            if count > 1:
+                raise ValueError(f"also_from lists {entry} more than once")
+            if older is None:
+                raise ValueError(f"also_from {entry} doesn't start with a YYYY-MM-DD date")
+            if older >= start:
+                raise ValueError(
+                    f"also_from {entry} is not older than from_version {self.from_version}"
+                )
+        return self
 
 
 def _operation_ref(operation: str) -> OperationRef:

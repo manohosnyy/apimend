@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import copy
 import json
+import re
 from pathlib import Path
 from typing import Any
 
@@ -156,6 +157,45 @@ def test_unquoted_yaml_versions_become_strings() -> None:
 
     assert manifest.release.from_version == "2026-05-01"
     assert manifest.release.to_version == "2026-11-01"
+
+
+def test_unquoted_yaml_versions_in_also_from_become_strings() -> None:
+    data = _valid()
+    data["release"].update(yaml.safe_load("also_from: [2026-03-01, '2026-04-01.acme']\n"))
+
+    assert Manifest.model_validate(data).release.also_from == ["2026-03-01", "2026-04-01.acme"]
+
+
+@pytest.mark.parametrize(
+    ("versions", "problem"),
+    [
+        (["v3"], "also_from v3 doesn't start with a YYYY-MM-DD date"),
+        (["2026-06-01"], "also_from 2026-06-01 is not older than from_version 2026-05-01"),
+        (["2026-05-01.x"], "also_from 2026-05-01.x is not older than from_version 2026-05-01"),
+        (["2026-05-01"], "also_from repeats from_version 2026-05-01"),
+        (["2026-04-01", "2026-04-01"], "also_from lists 2026-04-01 more than once"),
+    ],
+)
+def test_also_from_entries_that_make_no_sense(versions: list[str], problem: str) -> None:
+    """Refused by every command, not only by registry CI: a version that isn't older would
+    be moved backwards."""
+    data = _valid()
+    data["release"]["also_from"] = versions
+
+    with pytest.raises(ValidationError, match=re.escape(f"Value error, {problem}")):
+        Manifest.model_validate(data)
+
+
+def test_also_from_needs_a_dated_from_version() -> None:
+    data = _valid()
+    data["release"] |= {"from_version": "v5", "also_from": ["2026-04-01"]}
+
+    with pytest.raises(ValidationError, match="also_from needs a from_version that starts with"):
+        Manifest.model_validate(data)
+
+
+def test_also_from_is_empty_by_default() -> None:
+    assert Manifest.model_validate(_valid()).release.also_from == []
 
 
 def test_header_versioning_requires_a_header_name() -> None:

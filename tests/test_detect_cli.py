@@ -3,11 +3,19 @@
 from __future__ import annotations
 
 import json
+import shutil
+from collections.abc import Collection
 from pathlib import Path
+from typing import Any
 
+import pytest
+from release_specs import spec_for
 from typer.testing import CliRunner
 
+from apimend import cli
 from apimend.cli import app
+from apimend.errors import ToolError
+from apimend.registry.schema import Manifest
 
 runner = CliRunner()
 SAMPLE_REPO = Path(__file__).resolve().parents[1] / "examples" / "sample-repo"
@@ -216,3 +224,168 @@ def test_an_sdk_with_no_version_of_its_own_chooses_nothing(tmp_path: Path) -> No
 
     assert "sends no version of its own, so the account's default applies" in text
     assert ids == []
+
+
+# --- --check: which past releases still affect the code --------------------------------
+
+PAST_REPO = Path(__file__).resolve().parent / "fixtures/repos/stripe_past"
+OLD_SCHEDULE = (
+    "import stripe\nstripe.api_version = '2025-11-17.clover'\n"
+    "stripe.SubscriptionSchedule.create(phases=[{'items': [], 'iterations': 3}])\n"
+)
+
+
+@pytest.fixture
+def specs(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """Builds each release's spec instead of downloading it; the releases asked for."""
+    return _serve_specs(monkeypatch)
+
+
+def _serve_specs(monkeypatch: pytest.MonkeyPatch, fail: Collection[str] | None = ()) -> list[str]:
+    """`fail`: the releases whose spec can't be had; None for all."""
+    asked: list[str] = []
+
+    def load(manifest: Manifest, given: Path | None, which: str) -> dict[str, Any]:
+        asked.append(manifest.release.id)
+        if fail is None or manifest.release.id in fail:
+            raise ToolError("cannot fetch the spec: connection refused")
+        return spec_for(manifest)
+
+    monkeypatch.setattr(cli, "_spec_document", load)
+    return asked
+
+
+def _check_json(repo: Path) -> list[str]:
+    result = runner.invoke(app, ["registry", "detect", str(repo), "--check", "--json"])
+    assert result.exit_code == 0, result.output
+    return json.loads(result.stdout)
+
+
+def _check_text(repo: Path) -> list[str]:
+    result = runner.invoke(app, ["registry", "detect", str(repo), "--check"])
+    assert result.exit_code == 0, result.output
+    return result.stdout.splitlines()
+
+
+def test_check_finds_the_past_release_the_code_is_not_ready_for(specs: list[str]) -> None:
+    assert _check_json(PAST_REPO) == [f"stripe/stripe-{ENDIVE}"]
+    assert specs == [f"stripe-{v}" for v in (CLOVER, DAHLIA, ENDIVE)]
+
+
+def test_check_finds_nothing_once_the_code_is_fixed(tmp_path: Path, specs: list[str]) -> None:
+    repo = tmp_path / "repo"
+    shutil.copytree(PAST_REPO, repo)
+    fixed = (repo / "pay.py").read_text(encoding="utf-8")
+    fixed = fixed.replace('        payment_method_types=["card"],\n', "")
+    (repo / "pay.py").write_text(fixed, encoding="utf-8")
+
+    assert _check_json(repo) == []
+    assert _check_text(repo)[-2:] == [
+        f"  already past: stripe/stripe-{CLOVER}, stripe/stripe-{DAHLIA}, stripe/stripe-{ENDIVE}",
+        "  none of them affects your code",
+    ]
+
+
+def test_check_lists_a_past_release_before_the_next_one(tmp_path: Path, specs: list[str]) -> None:
+    repo = _repo(tmp_path, **{"pay.py": OLD_SCHEDULE})
+
+    assert _check_json(repo) == [f"stripe/stripe-{CLOVER}", f"stripe/stripe-{DAHLIA}"]
+    assert _check_text(repo) == [
+        "stripe: pinned to 2025-11-17.clover at pay.py:2",
+        f"  next release: stripe/stripe-{DAHLIA}",
+        f"  already past: stripe/stripe-{CLOVER}",
+        f"  affects your code: stripe/stripe-{CLOVER} (1 call site)",
+    ]
+
+
+def test_check_keeps_each_providers_releases_together(tmp_path: Path, specs: list[str]) -> None:
+    repo = _repo(
+        tmp_path,
+        **{"pay.py": OLD_SCHEDULE, "gh.py": "H = {'X-GitHub-Api-Version': '2022-11-28'}\n"},
+    )
+
+    assert _check_json(repo) == [
+        "github/github-2026-03-10",
+        f"stripe/stripe-{CLOVER}",
+        f"stripe/stripe-{DAHLIA}",
+    ]
+
+
+def test_check_counts_the_call_sites(tmp_path: Path, specs: list[str]) -> None:
+    repo = tmp_path / "repo"
+    shutil.copytree(PAST_REPO, repo)
+    (repo / "more.py").write_text((repo / "pay.py").read_text(encoding="utf-8"), encoding="utf-8")
+
+    assert _check_text(repo)[-1] == f"  affects your code: stripe/stripe-{ENDIVE} (2 call sites)"
+
+
+def test_a_spec_that_cannot_be_fetched_hides_nothing_else(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo = _repo(tmp_path, **{"pay.py": OLD_SCHEDULE})
+    _serve_specs(monkeypatch, fail=None)
+
+    as_json = runner.invoke(app, ["registry", "detect", str(repo), "--check", "--json"])
+    text = runner.invoke(app, ["registry", "detect", str(repo), "--check"])
+
+    assert (as_json.exit_code, json.loads(as_json.stdout)) == (0, [f"stripe/stripe-{DAHLIA}"])
+    assert as_json.stderr.splitlines() == [
+        f"warning: cannot check stripe/stripe-{CLOVER}: cannot fetch the spec: connection refused"
+    ]
+    assert text.exit_code == 0
+    assert text.stdout.splitlines()[-1] == f"  not checked: stripe/stripe-{CLOVER}"
+    assert "none of them" not in text.stdout
+
+
+def test_one_release_that_cannot_be_checked_leaves_the_others(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _serve_specs(monkeypatch, fail={f"stripe-{CLOVER}"})
+    assert _check_text(PAST_REPO)[-2:] == [
+        f"  affects your code: stripe/stripe-{ENDIVE} (1 call site)",
+        f"  not checked: stripe/stripe-{CLOVER}",
+    ]
+
+    _serve_specs(monkeypatch, fail={f"stripe-{ENDIVE}"})
+    assert _check_text(PAST_REPO)[-2:] == [
+        f"  not checked: stripe/stripe-{ENDIVE}",
+        "  none of the others affects your code",
+    ]
+
+
+def test_without_check_no_spec_is_read(specs: list[str]) -> None:
+    result = runner.invoke(app, ["registry", "detect", str(PAST_REPO), "--json"])
+
+    assert (result.stdout, specs) == ("[]\n", [])
+
+
+def test_github_output_has_both_arrays_and_the_report_on_stderr(
+    tmp_path: Path, specs: list[str]
+) -> None:
+    repo = _repo(tmp_path, **{"pay.py": OLD_SCHEDULE})
+
+    result = runner.invoke(app, ["registry", "detect", str(repo), "--check", "--github-output"])
+
+    assert result.exit_code == 0, result.output
+    assert result.stdout == (
+        f'manifests=["stripe/stripe-{CLOVER}", "stripe/stripe-{DAHLIA}"]\n'
+        f'static=["stripe/stripe-{CLOVER}"]\n'
+    )
+    assert f"affects your code: stripe/stripe-{CLOVER} (1 call site)" in result.stderr
+    assert len(specs) == 1  # one scan for both
+
+
+def test_github_output_with_nothing_pinned(tmp_path: Path, specs: list[str]) -> None:
+    result = runner.invoke(app, ["registry", "detect", str(tmp_path), "--check", "--github-output"])
+
+    assert result.stdout == "manifests=[]\nstatic=[]\n"
+    assert "no pinned API version found" in result.stderr
+
+
+@pytest.mark.parametrize("options", [["--github-output"], ["--check", "--github-output", "--json"]])
+def test_github_output_needs_check_and_no_json(options: list[str]) -> None:
+    result = runner.invoke(app, ["registry", "detect", str(PAST_REPO), *options])
+
+    assert result.exit_code == 1
+    assert result.stdout == ""
+    assert "--github-output" in result.stderr

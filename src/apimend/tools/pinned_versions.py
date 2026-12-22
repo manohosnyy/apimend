@@ -579,7 +579,7 @@ def _newest(versions: Collection[str]) -> str | None:
     return max(dated)[1] if dated else None
 
 
-def _is_past(pin: str, version: str) -> bool:
+def is_past(pin: str, version: str) -> bool:
     """Whether `pin` is `version` or a later one, as far as their dates tell."""
     pinned, date = version_date(pin), version_date(version)
     return pin == version or (pinned is not None and date is not None and pinned >= date)
@@ -591,7 +591,7 @@ def past_releases(pin: str, releases: Sequence[BundledRelease]) -> tuple[str, ..
     if version_date(pin) is None:
         return ()
     dated = [(date, r) for r in releases if (date := version_date(r.to_version)) is not None]
-    past = [(date, r.id) for date, r in dated if _is_past(pin, r.to_version)]
+    past = [(date, r.id) for date, r in dated if is_past(pin, r.to_version)]
     return tuple(release_id for _, release_id in sorted(past))
 
 
@@ -607,7 +607,7 @@ def next_release(
     if starting:
         return None, f"several bundled {provider} releases start at {pin}: {', '.join(starting)}"
     newest = _newest([r.to_version for r in releases])
-    if newest is not None and _is_past(pin, newest):
+    if newest is not None and is_past(pin, newest):
         # Not "up to date": the provider may have released more than apimend bundles.
         return None, f"no later {provider} release is bundled: the newest goes to {newest}"
     starts = ", ".join(sorted({r.from_version for r in releases}))

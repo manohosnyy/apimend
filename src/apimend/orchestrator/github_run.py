@@ -485,7 +485,7 @@ async def _prepare(
                         pr=pr,
                         patch=patch,
                         report=state.verification,
-                        message=partial(commit_message, to_migrate),
+                        message=partial(commit_message, to_migrate, state),
                         decisions=state.decisions,
                     )
         issues = _planned_issues(state.deliveries)

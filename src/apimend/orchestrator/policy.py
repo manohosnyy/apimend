@@ -217,7 +217,7 @@ def is_version_bump(event: ChangeEvent) -> bool:
     )
 
 
-NO_PIN_REASON = "no pinned version in the code: nothing to bump"
+NO_PIN_REASON = "the code doesn't pin the version this release starts from: nothing to bump"
 UNSENT_BUMP_REASON = (
     "version bump: no test request sent the new version, so only the source was checked"
 )

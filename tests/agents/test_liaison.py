@@ -644,6 +644,71 @@ def test_pr_intro_names_the_version_the_code_had(code_versions: list[str], named
     assert pr.body.startswith(f"Migrates 1 change from acmepay API {named} to 2026-11-01. ")
 
 
+def _sending(versions: list[str], moved: dict[str, list[str]] | None = None) -> RunState:
+    """A run whose version bump found `versions` in the code, and moved `moved`."""
+    state = _with_transforms(
+        BumpVersionSpec(header="Acme-Version", from_version="2026-05-01", to_version="2026-11-01"),
+    )
+    [report] = state.impacts
+    assert state.patch is not None
+    return state.model_copy(
+        update={
+            "impacts": [report.model_copy(update={"code_versions": versions})],
+            "patch": state.patch.model_copy(update={"moved_versions": moved or {}}),
+        }
+    )
+
+
+@pytest.mark.parametrize(
+    ("versions", "named"),
+    [
+        (["2027-02-01"], "2027-02-01"),
+        (["2026-11-01"], "2026-11-01"),  # the release's own version
+        (["2026-11-01", "2027-02-01"], "2026-11-01 and 2027-02-01"),
+    ],
+)
+def test_a_pr_for_a_release_the_code_is_past_moves_no_version(
+    versions: list[str], named: str
+) -> None:
+    (pr,) = _compose(_sending(versions))
+
+    assert pr.title == "fix(acmepay): update code for API 2026-11-01"
+    assert pr.body.startswith(
+        "Updates the code for 1 change in acmepay API 2026-11-01. The code already sends "
+        f"{named}, so no version moves. The fix was verified against the 2026-11-01 spec, "
+        "not just the repo's tests.\n"
+    )
+
+
+@pytest.mark.parametrize(
+    ("versions", "moved"),
+    [
+        (["2026-05-01"], None),
+        (["2026-05-01", "2027-02-01"], None),  # one place is still on the old version
+        ([], None),  # unclear
+        (["next"], None),  # undated
+        (["2027-02-01"], {A: ["2026-05-01"]}),  # an imported constant the scan didn't read
+    ],
+)
+def test_a_pr_that_may_move_a_version_is_still_a_migration(
+    versions: list[str], moved: dict[str, list[str]] | None
+) -> None:
+    (pr,) = _compose(_sending(versions, moved))
+
+    assert pr.title == "fix(acmepay): migrate to API 2026-11-01"
+    assert pr.body.startswith("Migrates 1 change from acmepay API 2026-05-01 to 2026-11-01. ")
+
+
+def test_an_issue_for_a_release_the_code_is_past_keeps_its_title() -> None:
+    state = _sending(["2027-02-01"])
+    event = state.events[0]
+    decision = Decision(change_id=event.change_id, action="issue", reasons=["x"])
+
+    (issue,) = _compose(state.model_copy(update={"decisions": [decision]}))
+
+    assert issue.title == "acmepay API 2026-11-01: action needed"
+
+
 def test_report_only_kind_gets_the_admin_block_whatever_the_manifest_says() -> None:
     state = _state({A: "issue"})
     event = state.events[0].model_copy(update={"kind": "auth-scope-required", "fixability": "auto"})

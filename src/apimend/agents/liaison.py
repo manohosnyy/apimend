@@ -42,6 +42,7 @@ from apimend.models.memory import MAX_RULES
 from apimend.registry.kinds import needs_admin
 from apimend.tools.github import render_digest_meta, render_meta
 from apimend.tools.memory_text import REASON_LIMIT, RULE_LIMIT, WORD_JOINER, clean_text
+from apimend.tools.pinned_versions import is_past
 
 _NEVER_MERGES = "apimend never merges: a human reviews and merges this change."
 
@@ -349,8 +350,30 @@ def _old_versions(state: RunState, event: ChangeEvent) -> list[str]:
     return [event.from_version]
 
 
+def versions_past(state: RunState, release: str) -> list[str]:
+    """The versions the code sends, oldest first, when `release` ends at each of them or
+    before: the run then fixes calls and moves no version. Empty when one is older, when the
+    scan can't tell, or when the bump did move one (an imported constant it doesn't read)."""
+    if state.patch is not None and any(state.patch.moved_versions.values()):
+        return []
+    ends = {e.change_id: e.to_version for e in state.events if e.release == release}
+    for report in state.impacts:
+        if report.change_id in ends and report.code_versions:
+            past = all(is_past(v, ends[report.change_id]) for v in report.code_versions)
+            return report.code_versions if past else []
+    return []
+
+
+def migration_title(provider: str, to_version: str, *, past: bool) -> str:
+    """The migration PR's title and its commit's subject. `past`: see `versions_past`."""
+    verb = "update code for" if past else "migrate to"
+    return f"fix({provider}): {verb} API {to_version}"
+
+
 def _joined(items: Sequence[str]) -> str:
-    """`a`, `a and b`, `a, b and c`."""
+    """`a`, `a and b`, `a, b and c`; nothing for no item."""
+    if not items:
+        return ""
     *rest, last = items
     return f"{', '.join(rest)} and {last}" if rest else last
 
@@ -531,11 +554,17 @@ class StaticLiaison:
                     f"the {new} spec, not just the repo's tests."
                 )
             else:
-                title = f"fix({provider}): migrate to API {new}"
+                past = _joined([_text(v) for v in versions_past(state, first.release)])
+                title = migration_title(provider, new, past=bool(past))
+                what = (
+                    f"Updates the code for {n} {noun} in {provider} API {new}. The code "
+                    f"already sends {past}, so no version moves."
+                    if past
+                    else f"Migrates {n} {noun} from {provider} API {old} to {new}."
+                )
                 intro = (
-                    f"Migrates {n} {noun} from {provider} API {old} to "
-                    f"{new}. The fix was verified against the {new} "
-                    "spec, not just the repo's tests."
+                    f"{what} The fix was verified against the {new} spec, not just the "
+                    "repo's tests."
                 )
             action = "draft_pr" if draft else "pr"
         else:

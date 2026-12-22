@@ -6,6 +6,18 @@ All notable changes to apimend are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- `registry detect` finds the exact stripe-python release in more files: `Pipfile.lock`, `stripe==X` in `pyproject.toml` (`[project]` dependencies, extras and dependency groups), and the `.txt` files in a `requirements` directory. As before, it chooses nothing when the files lead to different API versions.
+
+### Changed
+
+- When a repo's version is the newest one apimend bundles or later, `registry detect` says that no later release is bundled and names the newest. It used to say that no release starts at a version later than the newest one.
+
+### Fixed
+
+- A lock file with a number of more than 4,300 digits no longer stops `registry detect`, `scan` or `fix`.
+
 ## [0.5.4] - 2026-12-21
 
 ### Changed

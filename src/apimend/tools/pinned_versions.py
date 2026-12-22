@@ -526,9 +526,15 @@ def find_sdk_default(
     return None if pins else _sdk_default(root, sdk, unread.get(provider))
 
 
+def version_date(version: str) -> str | None:
+    """The `YYYY-MM-DD` a version starts with; two of them compare as strings."""
+    match = _DATE_PREFIX.match(version)
+    return match.group(1) if match else None
+
+
 def _by_date(versions: Collection[str]) -> list[tuple[str, str]] | None:
     """(date, version) for each version, or None if one has no `YYYY-MM-DD` start."""
-    dated = [(m.group(1), v) for v in versions if (m := _DATE_PREFIX.match(v))]
+    dated = [(date, v) for v in versions if (date := version_date(v)) is not None]
     return dated if versions and len(dated) == len(versions) else None
 
 
@@ -551,6 +557,12 @@ def _newest(versions: Collection[str]) -> str | None:
     return max(dated)[1] if dated else None
 
 
+def _is_past(pin: str, version: str) -> bool:
+    """Whether `pin` is `version` or a later one, as far as their dates tell."""
+    pinned, date = version_date(pin), version_date(version)
+    return pin == version or (pinned is not None and date is not None and pinned >= date)
+
+
 def next_release(
     provider: str, pin: str, releases: Sequence[BundledRelease]
 ) -> tuple[str | None, str | None]:
@@ -561,8 +573,10 @@ def next_release(
         return starting[0], None
     if starting:
         return None, f"several bundled {provider} releases start at {pin}: {', '.join(starting)}"
-    if pin == _newest([r.to_version for r in releases]):
-        return None, f"{pin} is the newest {provider} version apimend bundles"
+    newest = _newest([r.to_version for r in releases])
+    if newest is not None and _is_past(pin, newest):
+        # Not "up to date": the provider may have released more than apimend bundles.
+        return None, f"no later {provider} release is bundled: the newest goes to {newest}"
     starts = ", ".join(sorted({r.from_version for r in releases}))
     return None, (
         f"no bundled {provider} release starts at {pin} "

@@ -285,10 +285,34 @@ def test_next_release_never_skips_a_gap() -> None:
     )
 
 
-def test_next_release_when_already_on_the_newest() -> None:
-    assert next_release("stripe", "2026-09-30.endive", STRIPE) == (
+@pytest.mark.parametrize("pin", ["2026-09-30.endive", "2026-10-28.endive", "2026-12-16.endive"])
+def test_a_pin_at_or_past_the_newest_release_says_none_is_later(pin: str) -> None:
+    assert next_release("stripe", pin, STRIPE) == (
         None,
-        "2026-09-30.endive is the newest stripe version apimend bundles",
+        "no later stripe release is bundled: the newest goes to 2026-09-30.endive",
+    )
+
+
+@pytest.mark.parametrize("pin", ["2025-02-24.acacia", "2026-04-22.dahlia", "basil"])
+def test_a_pin_before_or_between_the_releases_says_where_they_start(pin: str) -> None:
+    """Also a pin with no date: it can't be told to be past them."""
+    chosen, reason = next_release("stripe", pin, STRIPE)
+
+    assert chosen is None
+    assert reason is not None
+    assert reason.startswith(f"no bundled stripe release starts at {pin} (bundled stripe")
+
+
+def test_an_undated_pin_is_the_newest_only_when_it_is_the_same() -> None:
+    [github] = GITHUB
+    named = [github.model_copy(update={"from_version": "v1", "to_version": "v2"})]
+
+    assert next_release("github", "v2", named) == (
+        None,
+        "no later github release is bundled: the newest goes to v2",
+    )
+    assert next_release("github", "v3", named)[1] == (
+        "no bundled github release starts at v3 (bundled github releases start at v1)"
     )
 
 
@@ -378,6 +402,34 @@ def test_detect_chooses_nothing_when_lock_files_send_different_versions(tmp_path
     assert found.reason == (
         "the locked stripe releases send different API versions "
         "(14.4.1 at requirements-dev.txt:1, 12.5.0 at requirements-prod.txt:1)"
+    )
+
+
+UV_LOCK = '[[package]]\nname = "stripe"\nversion = "{}"\nsource = {{ registry = "https://x" }}\n'
+
+
+def test_a_pyproject_pin_and_a_lock_that_agree_are_one_version(tmp_path: Path) -> None:
+    repo = _sdk_repo(tmp_path)
+    (repo / "pyproject.toml").write_text('[project]\ndependencies = ["stripe==14.4.1"]\n')
+    (repo / "uv.lock").write_text(UV_LOCK.format("14.4.1"))
+
+    [found] = detect(repo, STRIPE, [SDK])
+
+    assert (found.pin, found.reason) == ("2026-02-25.clover", None)
+    assert found.next_release == "stripe/stripe-2026-03-25.dahlia"
+
+
+def test_a_pyproject_pin_and_a_lock_that_differ_choose_nothing(tmp_path: Path) -> None:
+    repo = _sdk_repo(tmp_path)
+    (repo / "pyproject.toml").write_text('[project]\ndependencies = ["stripe==12.5.0"]\n')
+    (repo / "uv.lock").write_text(UV_LOCK.format("14.4.1"))
+
+    [found] = detect(repo, STRIPE, [SDK])
+
+    assert (found.pin, found.next_release) == (None, None)
+    assert found.reason == (
+        "the locked stripe releases send different API versions "
+        "(12.5.0 at pyproject.toml:2, 14.4.1 at uv.lock:2)"
     )
 
 

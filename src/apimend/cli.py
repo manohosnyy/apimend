@@ -1542,9 +1542,9 @@ def registry_detect(
     """Find the API versions a repo pins and the bundled release that comes next for each.
 
     Reads the repo's Python files (never runs them). When they set no Stripe version, reads
-    the stripe-python release in uv.lock, poetry.lock or requirements*.txt, and takes the
-    version that release sends. One release per provider: the one that starts at the pinned
-    version exactly, or none.
+    the exact stripe-python release in a lock file, pyproject.toml or a requirements file,
+    and takes the version that release sends. One release per provider: the one that starts
+    at the pinned version exactly, or none.
     """
     with _user_errors():
         releases = _bundled_header_releases()
@@ -1558,7 +1558,8 @@ def registry_detect(
             typer.echo(
                 f"no pinned API version found (looked for {headers}, "
                 "stripe.api_version, stripe_version, and a stripe release in uv.lock, "
-                "poetry.lock or requirements*.txt)"
+                "poetry.lock, Pipfile.lock, pyproject.toml, requirements*.txt or "
+                "requirements/*.txt)"
             )
             return
         for detection in detections:

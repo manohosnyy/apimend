@@ -243,8 +243,13 @@ hidden directories, `build`, `dist`, `node_modules` and `site-packages`). A pin 
   f-string or a function argument is not read.
 
 If the code sets no Stripe version, stripe-python sends the one its release pins. `detect` then
-reads that release from `uv.lock`, `poetry.lock` or a `stripe==X` line in `requirements*.txt`, and
-looks up the API version in a table apimend bundles:
+reads that release and looks up the API version in a table apimend bundles. It reads:
+
+- `uv.lock`, `poetry.lock` and `Pipfile.lock`;
+- `stripe==X` in `pyproject.toml`, under `[project]` (`dependencies` and
+  `optional-dependencies`) or `[dependency-groups]`;
+- a `stripe==X` line in `requirements*.txt`, or in any `.txt` file directly inside a
+  `requirements` directory.
 
 ```text
 stripe: 2026-02-25.clover, pinned by SDK stripe 14.4.1 (uv.lock:361); the code sets none
@@ -252,10 +257,14 @@ stripe: 2026-02-25.clover, pinned by SDK stripe 14.4.1 (uv.lock:361); the code s
 ```
 
 It chooses nothing, and says why, when the code sets a version it can't read (such as
-`stripe.api_version = settings.STRIPE_VERSION`), when lock files lead to different API versions,
+`stripe.api_version = settings.STRIPE_VERSION`), when these files lead to different API versions,
 and for a pre-release, a release before 6.0.0 (those use your account's default version) or one
-newer than the table. A range such as `stripe>=12` is not read, and a locked stripe-python that
-no Python file imports is ignored.
+newer than the table. A range such as `stripe>=12` is not read. Neither is a stripe-python that
+the project installs from git, a path or a URL, or one that no Python file imports.
+
+If these files disagree and you give `fix` a manifest yourself, the release becomes an issue that
+names both places and says to set `stripe.api_version` by hand: apimend can't tell which version
+your code sends.
 
 From the pin it chooses at most one release per provider:
 
@@ -264,7 +273,7 @@ From the pin it chooses at most one release per provider:
 - no exact match: nothing, with the reason. apimend never skips ahead across a gap: a
   repository on `2025-09-30.clover` gets nothing, because the next bundled Stripe release
   starts at `2026-02-25.clover`. Once you set that version yourself, `detect` goes on from there;
-- already on the newest bundled version: nothing;
+- on the newest bundled version, or a later one: nothing, since no later release is bundled;
 - nothing pinned for a provider: nothing for it, no default version is assumed. OpenAI's API
   has no version to pin, so it is never detected.
 

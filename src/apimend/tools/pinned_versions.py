@@ -111,6 +111,7 @@ class SdkDefault(BaseModel):
     locked: LockedVersion
     api_version: str | None
     reason: str | None  # set exactly when `api_version` is None
+    versions: tuple[str, ...] = ()  # all that the locked releases send: several if they differ
 
 
 class BundledRelease(BaseModel):
@@ -485,15 +486,24 @@ def find_pinned_versions(root: Path, headers: Mapping[str, str]) -> list[PinnedV
 
 def _sdk_default(root: Path, sdk: SdkPins, unread: tuple[str, int] | None) -> SdkDefault | None:
     """What the locked release of `sdk` sends, for a repo with no pin this module read.
-    Lock files that don't agree on one API version give none. A locked SDK no file imports
+    Files that don't agree on one API version give none. A locked SDK no file imports
     sends nothing: None."""
     locked = locked_versions(root, sdk.package)
     if not locked or not imports_stripe(root):
         return None
 
-    def default(api_version: str | None, reason: str | None) -> SdkDefault:
+    sent = [(v, *sdk.api_version(v.version)) for v in locked]
+    versions = tuple(sorted({version for _, version, _ in sent if version is not None}))
+
+    def default(
+        api_version: str | None, reason: str | None, at: LockedVersion = locked[0]
+    ) -> SdkDefault:
         return SdkDefault(
-            package=sdk.package, locked=locked[0], api_version=api_version, reason=reason
+            package=sdk.package,
+            locked=at,
+            api_version=api_version,
+            reason=reason,
+            versions=versions,
         )
 
     if unread is not None:
@@ -501,17 +511,15 @@ def _sdk_default(root: Path, sdk: SdkPins, unread: tuple[str, int] | None) -> Sd
         return default(
             None, f"the code sets the version at {file}:{line} in a way apimend can't read"
         )
-    sent = {v.version: sdk.api_version(v.version) for v in locked}
-    for _, reason in sent.values():
+    for release, _, reason in sent:
         if reason is not None:
-            return default(None, reason)
-    versions = sorted({version for version, _ in sent.values() if version is not None})
-    if len(versions) > 1:
-        places = ", ".join(f"{v.version} at {v.file}:{v.line}" for v in locked)
-        return default(
-            None, f"the locked {sdk.package} releases send different API versions ({places})"
-        )
-    return default(versions[0], None)
+            return default(None, reason, release)
+    if len(versions) == 1:
+        return default(versions[0], None)
+    places = ", ".join(f"{v.version} at {v.file}:{v.line}" for v in locked)
+    return default(
+        None, f"the locked {sdk.package} releases send different API versions ({places})"
+    )
 
 
 def find_sdk_default(
@@ -526,9 +534,15 @@ def find_sdk_default(
     return None if pins else _sdk_default(root, sdk, unread.get(provider))
 
 
+def version_date(version: str) -> str | None:
+    """The `YYYY-MM-DD` a version starts with; two of them compare as strings."""
+    match = _DATE_PREFIX.match(version)
+    return match.group(1) if match else None
+
+
 def _by_date(versions: Collection[str]) -> list[tuple[str, str]] | None:
     """(date, version) for each version, or None if one has no `YYYY-MM-DD` start."""
-    dated = [(m.group(1), v) for v in versions if (m := _DATE_PREFIX.match(v))]
+    dated = [(date, v) for v in versions if (date := version_date(v)) is not None]
     return dated if versions and len(dated) == len(versions) else None
 
 
@@ -551,6 +565,12 @@ def _newest(versions: Collection[str]) -> str | None:
     return max(dated)[1] if dated else None
 
 
+def _is_past(pin: str, version: str) -> bool:
+    """Whether `pin` is `version` or a later one, as far as their dates tell."""
+    pinned, date = version_date(pin), version_date(version)
+    return pin == version or (pinned is not None and date is not None and pinned >= date)
+
+
 def next_release(
     provider: str, pin: str, releases: Sequence[BundledRelease]
 ) -> tuple[str | None, str | None]:
@@ -561,8 +581,10 @@ def next_release(
         return starting[0], None
     if starting:
         return None, f"several bundled {provider} releases start at {pin}: {', '.join(starting)}"
-    if pin == _newest([r.to_version for r in releases]):
-        return None, f"{pin} is the newest {provider} version apimend bundles"
+    newest = _newest([r.to_version for r in releases])
+    if newest is not None and _is_past(pin, newest):
+        # Not "up to date": the provider may have released more than apimend bundles.
+        return None, f"no later {provider} release is bundled: the newest goes to {newest}"
     starts = ", ".join(sorted({r.from_version for r in releases}))
     return None, (
         f"no bundled {provider} release starts at {pin} "

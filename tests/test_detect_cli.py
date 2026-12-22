@@ -84,13 +84,14 @@ def test_two_pins_and_no_next_release_say_why(tmp_path: Path) -> None:
     assert as_json.output == "[]\n"
 
 
-def test_already_on_the_newest_version(tmp_path: Path) -> None:
+def test_no_later_release_is_bundled(tmp_path: Path) -> None:
     repo = _repo(tmp_path, **{"a.py": "H = {'Stripe-Version': '2026-09-30.endive'}\n"})
 
     result = runner.invoke(app, ["registry", "detect", str(repo)])
 
     assert result.output.endswith(
-        "  no next release: 2026-09-30.endive is the newest stripe version apimend bundles\n"
+        "  no next release: no later stripe release is bundled: "
+        "the newest goes to 2026-09-30.endive\n"
     )
 
 
@@ -104,7 +105,8 @@ def test_nothing_pinned(tmp_path: Path) -> None:
     assert text.output == (
         "no pinned API version found (looked for Acme-Version, Stripe-Version, "
         "X-GitHub-Api-Version, stripe.api_version, stripe_version, and a stripe release in "
-        "uv.lock, poetry.lock or requirements*.txt)\n"
+        "uv.lock, poetry.lock, Pipfile.lock, pyproject.toml, requirements*.txt or "
+        "requirements/*.txt)\n"
     )
     assert as_json.output == "[]\n"
 
@@ -137,6 +139,16 @@ def test_no_version_in_the_code_takes_the_locked_sdks(tmp_path: Path) -> None:
         "  next release: stripe/stripe-2026-03-25.dahlia\n",
         ["stripe/stripe-2026-03-25.dahlia"],
     )
+
+
+def test_an_sdk_pinned_in_pyproject_is_named_with_its_line(tmp_path: Path) -> None:
+    project = '[project]\nname = "shop"\ndependencies = [\n    "stripe==14.4.1",\n]\n'
+    repo = _repo(tmp_path, **{"pay.py": KEY, "pyproject.toml": project})
+
+    text, ids = _detect(repo)
+
+    assert "pinned by SDK stripe 14.4.1 (pyproject.toml:4); the code sets none" in text
+    assert ids == ["stripe/stripe-2026-03-25.dahlia"]
 
 
 def test_a_version_in_the_code_wins_over_the_sdks(tmp_path: Path) -> None:

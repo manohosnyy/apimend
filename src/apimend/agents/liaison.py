@@ -332,15 +332,18 @@ def _transform_notes(event: ChangeEvent, test_files: Sequence[str] = ()) -> list
 
 def _old_versions(state: RunState, event: ChangeEvent) -> list[str]:
     """The versions the code had that the version bump of `event`'s release moves, oldest
-    first; the release's `from_version` when none is known."""
+    first: those the scan read, and those the bump replaced where the scan doesn't look (an
+    imported constant). The release's `from_version` when none is known."""
+    replaced = state.patch.moved_versions if state.patch is not None else {}
     reports = {r.change_id: r for r in state.impacts}
     for other in state.events:
-        report = reports.get(other.change_id)
-        if report is None or (other.provider, other.release) != (event.provider, event.release):
+        if (other.provider, other.release) != (event.provider, event.release):
             continue
+        report = reports.get(other.change_id)
+        known = {*replaced.get(other.change_id, []), *(report.code_versions if report else [])}
         for spec in other.transforms:
             if isinstance(spec, BumpVersionSpec):
-                moved = [v for v in report.code_versions if v in spec.from_versions]
+                moved = sorted(known & spec.from_versions)
                 if moved:
                     return moved
     return [event.from_version]

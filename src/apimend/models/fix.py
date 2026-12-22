@@ -37,6 +37,8 @@ class Patch(BaseModel):
     # change id -> the test files whose pinned auth scheme `update_auth_test_expectations`
     # rewrote for that change (they are in the diff, not in the outcomes).
     test_expectations: dict[str, list[str]] = Field(default_factory=dict[str, list[str]])
+    # change id -> the API versions its version bump replaced in the code, oldest first.
+    moved_versions: dict[str, list[str]] = Field(default_factory=dict[str, list[str]])
 
     @property
     def applied(self) -> bool:

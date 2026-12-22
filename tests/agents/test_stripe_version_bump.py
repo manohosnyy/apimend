@@ -16,6 +16,7 @@ from pydantic_ai.models.function import AgentInfo, FunctionModel
 from apimend.agents.analyst import LLMAnalyst, StaticAnalyst
 from apimend.agents.base import RunBudget
 from apimend.agents.fixer import StaticFixer
+from apimend.agents.liaison import StaticLiaison
 from apimend.agents.planner import StaticPlanner
 from apimend.agents.verifier import StaticVerifier
 from apimend.agents.watcher import StaticWatcher
@@ -80,9 +81,13 @@ def _repo(
     billing: str = API_VERSION,
     test: str | None = None,
     locked: str | None = None,
+    other: tuple[str, str] | None = None,
 ) -> Path:
+    """`other`: one more file, as (name, text)."""
     repo = tmp_path / "repo"
     shutil.copytree(FIXTURES / "repos/stripe_sdk", repo)
+    if other is not None:
+        (repo / other[0]).write_text(other[1], encoding="utf-8")
     (repo / "billing.py").write_text(billing, encoding="utf-8")
     if locked is not None:
         (repo / "requirements.txt").write_text(f"stripe=={locked}\n", encoding="utf-8")
@@ -632,6 +637,34 @@ def test_an_older_version_of_the_starting_release_moves_too(tmp_path: Path, bill
     assert decision.action == "pr"
 
 
+def _intro(state: RunState, decision: Decision) -> str:
+    decided = state.model_copy(update={"decisions": [decision]})
+    [delivery] = asyncio.run(StaticLiaison().compose(decided))
+    return delivery.body.splitlines()[0]
+
+
+@pytest.mark.parametrize(
+    ("more", "named"),
+    [
+        ("", CLOVER),
+        ('OTHER = {"Stripe-Version": "2025-09-30.clover"}\n', f"2025-09-30.clover and {CLOVER}"),
+    ],
+)
+def test_an_imported_constant_moves_and_the_pr_names_its_version(
+    tmp_path: Path, more: str, named: str
+) -> None:
+    """The codemod follows the import, which `registry detect` doesn't read."""
+    billing = RAW.replace("import httpx\n", "import httpx\n\nfrom settings import VERSION\n")
+    billing = billing.replace(f'"Stripe-Version": "{OLD}"', '"Stripe-Version": VERSION') + more
+    repo = _repo(tmp_path, billing, other=("settings.py", f'VERSION = "{CLOVER}"\n'))
+
+    state, decision = _run(repo, TO_DAHLIA)
+
+    assert (repo / "settings.py").read_text(encoding="utf-8") == f'VERSION = "{DAHLIA}"\n'
+    assert decision.action == "pr"
+    assert f"from stripe API {named} to {DAHLIA}." in _intro(state, decision)
+
+
 def test_an_sdk_that_sends_an_older_version_of_it_gets_the_new_one_set(tmp_path: Path) -> None:
     repo = _repo(tmp_path, UNSET, locked="14.0.0")  # sends CLOVER
 
@@ -642,12 +675,13 @@ def test_an_sdk_that_sends_an_older_version_of_it_gets_the_new_one_set(tmp_path:
     assert impact.code_versions == [CLOVER]
     assert f"requests send {CLOVER}, the one stripe 14.0.0" in impact.notes[0]
     assert decision.action == "pr"
+    assert f"from stripe API {CLOVER} to {DAHLIA}." in _intro(state, decision)
 
 
 def test_files_on_two_of_the_versions_both_move(tmp_path: Path) -> None:
-    repo = _repo(tmp_path, API_VERSION.replace(OLD, CLOVER))
     other = 'from stripe import StripeClient\n\nclient = StripeClient("x", stripe_version="{}")\n'
-    (repo / "other.py").write_text(other.format("2026-02-25.clover"), encoding="utf-8")
+    billing = API_VERSION.replace(OLD, CLOVER)
+    repo = _repo(tmp_path, billing, other=("other.py", other.format("2026-02-25.clover")))
 
     state, _ = _run(repo, TO_DAHLIA)
 

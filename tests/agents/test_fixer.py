@@ -334,6 +334,7 @@ def test_static_fixer_bumps_the_version_for_every_call(sample_git_repo: Path) ->
     assert patch.files == ["acme_shop/acmepay.py", "tests/test_billing.py"]
     assert '+ACME_VERSION = "2026-11-01"' in patch.diff
     assert patch.test_expectations == {STAR_BUMP_ID: ["tests/test_billing.py"]}
+    assert patch.moved_versions == {STAR_BUMP_ID: ["2026-05-01"]}
 
 
 def test_static_fixer_star_bump_with_no_pin_changes_nothing(sample_git_repo: Path) -> None:
@@ -1091,6 +1092,32 @@ def test_a_line_added_for_the_version_moves_the_other_sites(
     assert "timeout=20" in second.diff
     lines = (refunds_repo / "refunds.py").read_text(encoding="utf-8").splitlines()
     assert "requests.post(" in lines[9]
+
+
+def test_the_versions_a_bump_replaced_are_known_after_a_repair_round(refunds_repo: Path) -> None:
+    header = 'H = {"Stripe-Version": "2026-02-25.clover"}\n'
+    (refunds_repo / "version.py").write_text(header, encoding="utf-8")
+    asyncio.run(_commit_all(refunds_repo))
+    bump = VERSION_PLAN.model_copy(update={"sites": [REFUND_SITE]})
+    fields = '{"charge": charge_id, "reason": "x"}'
+    silent: list[dict[str, object]] = []
+    rounds = iter(
+        [
+            ([("refunds.py", '{"charge": charge_id}', fields)], [_applied()]),
+            ([("refunds.py", "timeout=10", "timeout=20")], silent),
+        ]
+    )
+    fixer = _fixer(_rounds(rounds))
+    state = RunState(repo=refunds_repo, workspace=refunds_repo)
+
+    async def scenario() -> tuple[Patch, Patch]:
+        first = await fixer.fix([bump, _llm_plan()], state)
+        feedback = RepairFeedback(round=1, failed_checks=["tests"])
+        again = state.model_copy(update={"patch": first})
+        return first, await fixer.repair([bump, _llm_plan()], feedback, again)
+
+    for patch in asyncio.run(scenario()):
+        assert patch.moved_versions == {bump.change_id: ["2026-02-25.clover"]}
 
 
 def test_a_codemod_site_below_the_added_line_gets_its_new_position(tmp_path: Path) -> None:

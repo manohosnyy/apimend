@@ -21,6 +21,7 @@ from collections import Counter
 from collections.abc import Collection, Iterable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import NamedTuple
 
 import libcst as cst
 from libcst.metadata import MetadataWrapper, PositionProvider
@@ -274,13 +275,21 @@ def apply_replace_operation(
 # --- bump_version ---------------------------------------------------------------------
 
 
+class VersionEdit(NamedTuple):
+    """One version literal a bump rewrote, and what it was."""
+
+    file: str
+    line: int
+    old: str
+
+
 @dataclass
 class _Bump:
     header: str
     from_versions: frozenset[str]
     to_version: str
     nodes: dict[int, cst.CSTNode] = field(default_factory=dict[int, cst.CSTNode])
-    lines: list[int] = field(default_factory=list[int])
+    edits: list[tuple[int, str]] = field(default_factory=list[tuple[int, str]])  # line, old
     names: set[str] = field(default_factory=set[str])  # constants used as the header value
 
 
@@ -295,12 +304,13 @@ def _versioned(value: cst.BaseExpression, bump: _Bump, line: int) -> None:
     """Rewrite `value` if it is an old version literal; remember it if it is a name."""
     if not _VERSION_SAFE.fullmatch(bump.to_version):
         return
-    if isinstance(value, cst.SimpleString) and _string_value(value) in bump.from_versions:
+    old = _string_value(value)
+    if isinstance(value, cst.SimpleString) and old is not None and old in bump.from_versions:
         quote = value.quote
         bump.nodes[id(value)] = value.with_changes(
             value=f"{value.prefix}{quote}{bump.to_version}{quote}"
         )
-        bump.lines.append(line)
+        bump.edits.append((line, old))
     elif isinstance(value, cst.Name):
         bump.names.add(value.value)
 
@@ -413,7 +423,7 @@ def bump_version_in_source(
     `also_from`; return it and the edited lines."""
     bump = _Bump(header, frozenset({from_version, *also_from}), to_version)
     new, _follow = _bump_source(source, bump)
-    return new, sorted(bump.lines)
+    return new, sorted(line for line, _ in bump.edits)
 
 
 def apply_bump_version(
@@ -423,11 +433,11 @@ def apply_bump_version(
     from_version: str,
     to_version: str,
     also_from: Collection[str] = (),
-) -> list[tuple[str, int]]:
+) -> list[VersionEdit]:
     """Bump the version header across the repo's Python files, from `from_version` or one of
-    `also_from`; return (file, line) edits."""
+    `also_from`; return the edits."""
     old = frozenset({from_version, *also_from})
-    edits: list[tuple[str, int]] = []
+    edits: list[VersionEdit] = []
     follows: set[str] = set()
     for file, source in iter_python_sources(repo_dir):
         bump = _Bump(header, old, to_version)
@@ -435,7 +445,7 @@ def apply_bump_version(
         follows.update(follow)
         if new != source:
             safe_path(repo_dir, file).write_text(new, encoding="utf-8")
-            edits += [(file, line) for line in bump.lines]
+            edits += [VersionEdit(file, *edit) for edit in bump.edits]
     for target in sorted(follows):
         module, name = target.rsplit(".", 1)
         file = module_file(repo_dir, module)
@@ -447,7 +457,7 @@ def apply_bump_version(
         wrapper = _parse(source)
         if _rewrite_constant(wrapper, bump, name):
             path.write_text(_apply(wrapper, bump.nodes), encoding="utf-8")
-            edits += [(file, line) for line in bump.lines]
+            edits += [VersionEdit(file, *edit) for edit in bump.edits]
     return sorted(set(edits))
 
 
@@ -531,7 +541,7 @@ def update_version_test_expectations(
             continue
         if new != source:
             safe_path(repo_dir, file).write_text(new, encoding="utf-8")
-            found += [(file, line) for line in sorted(bump.lines)]
+            found += [(file, line) for line, _ in sorted(bump.edits)]
     return found
 
 

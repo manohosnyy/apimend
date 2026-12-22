@@ -205,7 +205,7 @@ def test_apply_bump_version_follows_an_imported_constant(tmp_path: Path) -> None
         also_from=("2026-05-01",),
     )
 
-    assert edits == [("shop/versions.py", 1)]
+    assert edits == [("shop/versions.py", 1, "2026-05-01")]
     assert (pkg / "versions.py").read_text(encoding="utf-8") == 'ACME = "2026-11-01"\n'
 
 

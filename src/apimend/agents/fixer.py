@@ -182,19 +182,27 @@ class StaticFixer:
         root = state.source_dir
         outcomes: list[SiteOutcome] = []
         tests: dict[str, list[str]] = {}
+        moved: dict[str, list[str]] = {}
         for plan in plans:
             if plan.strategy == "codemod":
                 updated: list[str] = []
-                outcomes.extend(self.apply(plan, state, test_files=updated))
+                replaced: set[str] = set()
+                outcomes.extend(self.apply(plan, state, test_files=updated, versions=replaced))
                 if updated:
                     tests[plan.change_id] = updated
+                if replaced:
+                    moved[plan.change_id] = sorted(replaced)
         outcomes = set_versions(plans, state, outcomes, tests)
         files = await sandbox.changed_files(root)
         if not files:
             return Patch(diff="", files=[], outcomes=outcomes)
         _log.info("fixer.patched", files=len(files), sites=len(outcomes))
         return Patch(
-            diff=await sandbox.diff(root), files=files, outcomes=outcomes, test_expectations=tests
+            diff=await sandbox.diff(root),
+            files=files,
+            outcomes=outcomes,
+            test_expectations=tests,
+            moved_versions=moved,
         )
 
     def apply(
@@ -203,10 +211,12 @@ class StaticFixer:
         state: RunState,
         refused_files: set[str] | None = None,
         test_files: list[str] | None = None,
+        versions: set[str] | None = None,
     ) -> list[SiteOutcome]:
         """Apply every transform of one plan; one outcome per site. `refused_files`, when
         given, receives the files holding a header source `change_auth_header` refused;
-        `test_files` the test files whose pinned auth scheme or API version it updated.
+        `test_files` the test files whose pinned auth scheme or API version it updated;
+        `versions` the API versions a version bump replaced.
         `SDK_PLACES` sites get their outcome from `set_versions`, which runs last."""
         # `"*"` is not a webhook: it takes the operation path below.
         if isinstance(plan.operation, WebhookRef):
@@ -248,6 +258,7 @@ class StaticFixer:
                     transform.header,
                     every_operation=isinstance(plan.operation, AnyOperation),
                     test_files=test_files,
+                    versions=versions,
                 )
                 for site in http_sites:
                     record((site.file, site.line, site.column), status, detail)
@@ -502,6 +513,7 @@ class StaticFixer:
         *,
         every_operation: bool,
         test_files: list[str] | None = None,
+        versions: set[str] | None = None,
     ) -> tuple[SiteStatus, str]:
         """Run the repo-wide codemod once. Nothing to rewrite: for a `"*"` bump (a bundled
         release's), the repo pins no such version (the account's default, another version,
@@ -509,7 +521,8 @@ class StaticFixer:
         they were (`not_present`); the Verifier still fails a request that sends the old
         value. For a bump declared on one operation it is `unresolved`, as before. After a
         bump, test assertions that pin the old version are updated too (they join the diff,
-        not the outcomes; `test_files` receives their files): a wrong one fails the tests."""
+        not the outcomes; `test_files` receives their files): a wrong one fails the tests.
+        `versions` receives the versions the codemod replaced, wherever they were written."""
         try:
             edits = apply_bump_version(
                 state.source_dir,
@@ -527,6 +540,8 @@ class StaticFixer:
                     old += " (or an older version this release can start from)"
                 return "not_present", f"no {header} {old} pinned in the code; nothing to bump"
             return "unresolved", f"no {header} value {transform.from_version} found"
+        if versions is not None:
+            versions.update(e.old for e in edits)
         try:
             updated = update_version_test_expectations(
                 state.source_dir,
@@ -541,7 +556,7 @@ class StaticFixer:
         else:
             if updated and test_files is not None:
                 test_files.extend(f for f in dict.fromkeys(f for f, _ in updated))
-        where = ", ".join(f"{file}:{line}" for file, line in edits)
+        where = ", ".join(f"{e.file}:{e.line}" for e in edits)
         return "applied", f"{header} now {transform.to_version} ({where})"
 
     @staticmethod
@@ -843,6 +858,7 @@ class LLMFixer:
         self._refused: dict[Path, dict[str, set[str]]] = {}
         # Per run and plan: test files whose pinned auth scheme the codemod updated.
         self._tests: dict[Path, dict[str, list[str]]] = {}
+        self._versions: dict[Path, dict[str, list[str]]] = {}
         self._agent = make_agent(
             role="fixer",
             model=model,
@@ -864,17 +880,23 @@ class LLMFixer:
         root = state.source_dir
         refused: dict[str, set[str]] = {}
         tests: dict[str, list[str]] = {}
+        moved: dict[str, set[str]] = {}
         codemod = [
             o
             for p in plans
             if p.strategy == "codemod"
             for o in self._static.apply(
-                p, state, refused.setdefault(p.change_id, set()), tests.setdefault(p.change_id, [])
+                p,
+                state,
+                refused.setdefault(p.change_id, set()),
+                tests.setdefault(p.change_id, []),
+                moved.setdefault(p.change_id, set()),
             )
         ]
         self._codemod[root] = codemod
         self._refused[root] = refused
         self._tests[root] = {change: files for change, files in tests.items() if files}
+        self._versions[root] = {change: sorted(old) for change, old in moved.items() if old}
         self._workspaces.pop(root, None)  # files may have changed under a previous one
         patch = await self._llm_round(plans, state, codemod, feedback=None)
         if not any(s.client in SDK_PLACES for p in plans for s in p.sites):
@@ -983,6 +1005,7 @@ class LLMFixer:
             outcomes=ordered,
             llm_edits=llm_edits,
             test_expectations=self._tests.get(root, {}),
+            moved_versions=self._versions.get(root, {}),
         )
 
     @staticmethod

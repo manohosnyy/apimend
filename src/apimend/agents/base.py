@@ -33,7 +33,13 @@ from pydantic_ai.tools import ToolDefinition
 from pydantic_ai.usage import RunUsage, UsageLimits
 
 from apimend.config import ApimendConfig, ModelRole
-from apimend.errors import AgentError, BudgetExceededError, ConfigError
+from apimend.errors import (
+    AgentError,
+    ApimendError,
+    BudgetExceededError,
+    ConfigError,
+    ModelUnavailableError,
+)
 from apimend.log import get_logger
 
 _log = get_logger("apimend.agents.base")
@@ -41,6 +47,7 @@ _log = get_logger("apimend.agents.base")
 ModelSpec = Model | str
 DepsT = TypeVar("DepsT")
 OutputT = TypeVar("OutputT")
+ErrorT = TypeVar("ErrorT", bound=ApimendError)
 
 OUTPUT_RETRIES = 2
 TOOL_RETRIES = 2
@@ -51,6 +58,18 @@ _TOOL_RETRIES_USED = re.compile(r"Tool '([a-z_]{1,40})' exceeded max retries cou
 # The cost limit is checked before each request against the cost so far, so a single
 # request must stay bounded too (repo content flows into it).
 MAX_REQUEST_INPUT_TOKENS = 150_000
+# HTTP statuses that say the provider didn't serve the request: the account or its key was
+# refused, the model is gone, a limit was hit. Every 5xx counts too. A 400, 413 or 422 is
+# about the request itself, so it stays the model's failure.
+_NOT_SERVED = frozenset({401, 402, 403, 404, 408, 410, 429})
+# The same said with an HTTP 400, which only the body tells: NVIDIA for a model that is
+# down, Anthropic for an empty balance or a spend limit, Google for a wrong key.
+_NOT_SERVED_400 = {
+    "DEGRADED": "the model is down",
+    "credit balance is too low": "no credit left",
+    "You have reached your specified": "the account's spend limit is reached",
+    "API_KEY_INVALID": "the API key is not valid",
+}
 _MODEL_STRING = re.compile(r"^[A-Za-z0-9_-]+:\S+$")
 _PROMPT_NAME = re.compile(r"^[a-z_]+$")
 
@@ -79,6 +98,19 @@ def build_model(spec: ModelSpec) -> Model:
         ) from exc
     except UserError as exc:  # unknown provider or model, missing API key
         raise ConfigError(f"model {spec}: {exc}") from exc
+
+
+def _http_failure(agent: str | None, exc: ModelHTTPError) -> AgentError:
+    """The error for a provider's HTTP error. The body only picks one of our own texts."""
+    message = f"{agent}: model request failed: HTTP {exc.status_code}"
+    if exc.status_code in _NOT_SERVED or exc.status_code >= 500:
+        return ModelUnavailableError(message)
+    if exc.status_code == 400:
+        body = str(exc.body)
+        for said, reason in _NOT_SERVED_400.items():
+            if said in body:
+                return ModelUnavailableError(f"{message} ({reason})")
+    return AgentError(message)
 
 
 def _unparsed_output(exc: ModelHTTPError) -> str | None:
@@ -205,6 +237,10 @@ class RunBudget:
         self._max = Decimal(str(max_cost_usd))
         self._spent = Decimal(0)
         self._unpriced = 0
+        # Why agent runs stopped for a reason outside the model: a provider error, or this
+        # budget's limit. The agents handle these like any failure, so an eval reads here
+        # whether a case measured the model at all.
+        self.interruptions: list[str] = []
 
     @property
     def spent(self) -> Decimal:
@@ -220,14 +256,21 @@ class RunBudget:
     def limits(self, request_limit: int) -> UsageLimits:
         remaining = self.remaining()
         if remaining <= 0:
-            raise BudgetExceededError(
-                f"LLM budget of ${self._max} for this run is used up (spent ${self._spent})"
+            raise self.interrupted(
+                BudgetExceededError(
+                    f"LLM budget of ${self._max} for this run is used up (spent ${self._spent})"
+                )
             )
         return UsageLimits(
             cost_limit=remaining,
             request_limit=request_limit,
             per_request_input_tokens_limit=MAX_REQUEST_INPUT_TOKENS,
         )
+
+    def interrupted(self, error: ErrorT) -> ErrorT:
+        """Notes `error` in `interruptions` and returns it, to be raised."""
+        self.interruptions.append(str(error))
+        return error
 
     def record(self, usage: RunUsage) -> None:
         if usage.cost is not None:
@@ -258,7 +301,9 @@ async def run_structured(
             result = await agent.run(prompt, deps=deps, usage_limits=limits, usage=usage)
     except UsageLimitExceeded as exc:
         if "cost_limit" in str(exc):
-            raise BudgetExceededError(f"LLM budget used up during {agent.name}") from None
+            raise budget.interrupted(
+                BudgetExceededError(f"LLM budget used up during {agent.name}")
+            ) from None
         raise AgentError(
             f"{agent.name}: request limit reached (or one request grew too large)"
         ) from None
@@ -270,9 +315,14 @@ async def run_structured(
             ) from None
         raise AgentError(f"{agent.name}: no valid structured output after retries") from None
     except ModelHTTPError as exc:
-        raise AgentError(f"{agent.name}: model request failed: HTTP {exc.status_code}") from None
-    except ModelAPIError as exc:
-        raise AgentError(f"{agent.name}: model request failed: {type(exc).__name__}") from None
+        failure = _http_failure(agent.name, exc)
+        if isinstance(failure, ModelUnavailableError):
+            budget.interrupted(failure)
+        raise failure from None
+    except ModelAPIError as exc:  # no answer at all: a refused or dropped connection, a timeout
+        raise budget.interrupted(
+            ModelUnavailableError(f"{agent.name}: model request failed: {type(exc).__name__}")
+        ) from None
     finally:
         budget.record(usage)
     return result.output

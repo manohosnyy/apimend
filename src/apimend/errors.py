@@ -70,6 +70,11 @@ class AgentError(ApimendError):
     """An agent failed to produce valid structured output after its retries."""
 
 
+class ModelUnavailableError(AgentError):
+    """The provider did not serve a model request: it is down, over a limit, unreachable, or
+    it refused the account. Says nothing about how well the model works."""
+
+
 class BudgetExceededError(ApimendError):
     """A run hit its configured LLM cost or repair-round budget."""
 

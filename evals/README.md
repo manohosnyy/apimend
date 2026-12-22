@@ -2,6 +2,15 @@
 
 A model is "supported" for a role only if it meets that role's targets here (design doc §6).
 
+## Cases that were not measured
+
+A case says nothing about a model that never got to answer. When a provider error or `--max-cost` stops any model call of a case, the case is **not measured**: it counts neither as a failure nor as a pass, even if it ended well, and it is left out of the score's totals. Every table has a `not measured` column, and a `note:` line gives each reason. **A suite with a case that was not measured doesn't pass**, so run it again once the provider answers.
+
+- Provider errors are HTTP 401, 402, 403, 404, 408, 410, 429 and every 5xx, no answer at all (a refused connection, a timeout), and an HTTP 400 whose body says that the model is down (NVIDIA's `DEGRADED`), that the account has no credit or reached its spend limit, or that the API key is wrong.
+- Any other HTTP 400, a 413 or a 422 is about the request apimend sent, so it stays the model's failure. So do an answer that never fits the schema, a tool used wrongly too often and the limit of 30 requests per agent run.
+
+Results in `RESULTS.md` from before 2026-12-23 were scored without this rule. One of them wouldn't pass today: the Analyst run of `groq:openai/gpt-oss-120b` on 2026-12-03, where a rate limit stopped the model on `sample-repo`.
+
 ## Analyst (S4)
 
 Each case in `cases/*.yaml` names a consumer repo, a manifest, the `from_version` spec and the call sites every change is expected to hit (`file:line`, the line where the call starts). The runner scans each case with the LLM Analyst and scores the sites on `(change id, file, line)`, micro-averaged over all cases.
@@ -21,7 +30,7 @@ uv run python -m evals.run --model <m> --case self-client
 
 Free tiers report no price, so the table shows those runs as unpriced and `--max-cost` can't bound them; each case is still capped at 30 model requests. Groq's free tier allows about 200k tokens a day per model: if a full run hits it, run one `--case` at a time. Free-tier prompts may be used by the provider, so use them only on the demo repos.
 
-Exit code: 0 when every model meets both targets, 1 otherwise, 2 for a setup error. `--max-cost` (USD, default 2.00) is the budget per model.
+Exit code: 0 when every model meets both targets with every case measured, 1 otherwise, 2 for a setup error. `--max-cost` (USD, default 2.00) is the budget per model.
 
 ### Adding a case
 
@@ -86,9 +95,22 @@ set -a; . ~/.config/apimend/eval-nvidia.env; set +a
 uv run python -m evals.run --suite fix --model openai-chat:nvidia/nemotron-3-ultra-550b-a55b --reports /tmp/fix-reports
 ```
 
+### Repeating the cases
+
+A model can fix a case once and miss it the next time. `--repeat N` runs every case N times and prints a row for each run, then the lowest and the highest number of verified fixes. A run with a case that was not measured keeps its row and is left out of that range, since its lower count isn't the model's. The command passes only if every run does. These are the ten cases whose fix needs the LLM Fixer; the others are codemods or an expected issue:
+
+```bash
+uv run python -m evals.run --suite fix --model <m> --repeat 3 --max-cost 10 --reports /tmp/fix-reports \
+  --case charge-export --case charge-lookup --case charge-lookup-async --case refund-desk \
+  --case refund-wrapper --case ledger-refund-amount-string --case ledger-idempotency-key \
+  --case ledger-card-velocity --case sdk-signature-changed --case stripe-client-methods
+```
+
+`--max-cost` covers all the runs of a model together. It can't bound a model without a known price (free tiers, most `openai-chat:` endpoints), so set a spend limit at the provider too. With `--repeat`, `--reports` writes each run's reports to its own folder, `run-1`, `run-2` and so on.
+
 A fix case uses about 75–80K tokens, so Groq's free tier (200K tokens per model per day) finishes only two or three cases a day. Cases are independent: running each with `--case` in parallel cuts the wall time to one case's.
 
-`--max-cost` is shared by all the cases of one model. Needs `uv sync --directory examples/sample-repo` (the repos' tests run on that interpreter).
+Needs `uv sync --directory examples/sample-repo` (the repos' tests run on that interpreter).
 
 `uv run pytest tests/evals` checks that every fix case's repo passes its own tests on the old API shape and fails the new spec's contract until it is fixed.
 

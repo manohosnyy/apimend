@@ -9,6 +9,10 @@ fix case's repo and scores the routed outcome. `outcome` scores the OutcomeLearn
 reason and team rules for a closed PR's review thread. `classify` scores the
 CommentClassifier: change request or not, and the keywords of its instruction.
 
+A case that a provider error (a rate limit, a model that is down) or `--max-cost` stops is
+not measured: it counts neither for nor against the model, and the suite can't pass without
+it. `--repeat N` runs the fix suite's cases N times, to show how much a model's score varies.
+
 Needs the providers' API keys (`OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, ...). The model
 `test` runs offline (pydantic-ai's TestModel) to check the harness itself.
 """
@@ -67,6 +71,11 @@ from evals.scoring import (
 _Case = TypeVar("_Case", EvalCase, FixCase, OutcomeCase, ClassifyCase)
 
 
+def _not_measured(case: str, interruptions: Sequence[str]) -> list[str]:
+    """One note for each different thing that stopped `case`."""
+    return [f"{case}: not measured: {reason}" for reason in dict.fromkeys(interruptions)]
+
+
 @dataclass(frozen=True)
 class ModelResult:
     model: str
@@ -84,9 +93,14 @@ async def evaluate(
     total = Score(expected=0, found=0, true_positives=0)
     notes: list[str] = []
     for case in cases:
+        before = len(budget.interruptions)
         spec = load_spec(case.spec)
         analyst = LLMAnalyst(spec, model=model, budget=budget)
         state = await scan(case.repo, load_manifest(case.manifest), spec, analyst=analyst)
+        if stopped := budget.interruptions[before:]:
+            total += Score(0, 0, 0, unmeasured=1)
+            notes += _not_measured(case.name, stopped)
+            continue
         total += score_case(case, state)
         notes += [f"{case.name}: {note}" for report in state.impacts for note in report.notes]
     return ModelResult(
@@ -100,28 +114,52 @@ async def evaluate(
 
 def render_table(results: Sequence[ModelResult]) -> str:
     lines = [
-        "| model | expected | found | TP | precision | recall | cost | pass |",
-        "|---|---:|---:|---:|---:|---:|---:|---|",
+        "| model | expected | found | TP | precision | recall | not measured | cost | pass |",
+        "|---|---:|---:|---:|---:|---:|---:|---:|---|",
     ]
     for r in results:
         cost = f"${r.cost:.4f}" + (f" ({r.unpriced_runs} unpriced)" if r.unpriced_runs else "")
         s = r.score
         lines.append(
             f"| {r.model} | {s.expected} | {s.found} | {s.true_positives} "
-            f"| {s.precision:.1%} | {s.recall:.1%} | {cost} | {'yes' if s.passes else 'no'} |"
+            f"| {s.precision:.1%} | {s.recall:.1%} | {s.unmeasured} | {cost} "
+            f"| {'yes' if s.passes else 'no'} |"
         )
     return "\n".join(lines)
+
+
+@dataclass(frozen=True)
+class FixRun:
+    """Every case once."""
+
+    score: FixScore
+    repair_rounds: int
+    cost: Decimal
+    unpriced_runs: int
+    notes: list[str] = field(default_factory=list[str])
 
 
 @dataclass(frozen=True)
 class FixModelResult:
     model: str
     cases: int
-    score: FixScore
-    repair_rounds: int
-    cost: Decimal
-    unpriced_runs: int
-    notes: list[str] = field(default_factory=list[str])
+    runs: list[FixRun]
+
+    @property
+    def passes(self) -> bool:
+        return all(run.score.passes for run in self.runs)
+
+    def labelled(self) -> list[tuple[str, FixRun]]:
+        """Each run with the name it has in the table and the notes."""
+        if len(self.runs) == 1:
+            return [(self.model, self.runs[0])]
+        return [
+            (f"{self.model}, run {number} of {len(self.runs)}", run)
+            for number, run in enumerate(self.runs, start=1)
+        ]
+
+
+_UNMEASURED_FIX = FixScore(0, 0, 0, 0, 0, unmeasured=1)
 
 
 async def _git_copy(source: Path, target: Path) -> Path:
@@ -159,9 +197,25 @@ async def evaluate_fix(
     *,
     max_cost_usd: float,
     reports: Path | None = None,
+    repeat: int = 1,
 ) -> FixModelResult:
-    """Fix every case with every LLM role on `model`; the cases share `max_cost_usd`.
-    With `reports`, each case's `apimend-report.md` is written there as `<case>.md`."""
+    """Fix every case `repeat` times with every LLM role on `model`; all of it shares
+    `max_cost_usd`. With `reports`, each case's `apimend-report.md` is written there as
+    `<case>.md`, in a folder `run-<number>` for each run when there are several."""
+    runs: list[FixRun] = []
+    for number in range(1, repeat + 1):
+        spent = sum((run.cost for run in runs), Decimal(0))
+        folder = reports / f"run-{number}" if reports is not None and repeat > 1 else reports
+        runs.append(
+            await _fix_run(model, cases, max_cost_usd=max_cost_usd - float(spent), reports=folder)
+        )
+    return FixModelResult(model=label, cases=len(cases), runs=runs)
+
+
+async def _fix_run(
+    model: ModelSpec, cases: Sequence[FixCase], *, max_cost_usd: float, reports: Path | None
+) -> FixRun:
+    """Fix every case once, each on its own git copy of its repo."""
     total = FixScore(expected_verified=0, verified=0, expected_issue=0, issues=0, bad_prs=0)
     spent, unpriced, rounds = Decimal(0), 0, 0
     notes: list[str] = []
@@ -181,6 +235,8 @@ async def evaluate_fix(
                 max_cost=max(max_cost_usd - float(spent), 0.0),
                 models={"default": model},
             )
+            # The budget adds to this list while the case runs.
+            stopped = stages.budget.interruptions if stages.budget is not None else []
             try:
                 result = await fix(
                     repo,
@@ -192,8 +248,9 @@ async def evaluate_fix(
                     stages=stages,
                 )
             except ApimendError as exc:
+                notes += _not_measured(case.name, stopped)
                 notes.append(f"{case.name}: run failed: {exc}")
-                total += score_fix_case(case, [], None)
+                total += _UNMEASURED_FIX if stopped else score_fix_case(case, [], None)
                 continue
             finally:
                 if stages.budget is not None:
@@ -201,15 +258,16 @@ async def evaluate_fix(
                     unpriced += stages.budget.unpriced_runs
             state = result.state
             decisions = route_all(state, "pr")
-            total += score_fix_case(case, decisions, state.verification)
+            notes += _not_measured(case.name, stopped)
+            total += (
+                _UNMEASURED_FIX if stopped else score_fix_case(case, decisions, state.verification)
+            )
             rounds += len(state.repair_rounds)
             notes += _outcome_notes(case, state, decisions)
             if reports is not None:
                 reports.mkdir(parents=True, exist_ok=True)
                 (reports / f"{case.name}.md").write_text(render_report(result), encoding="utf-8")
-    return FixModelResult(
-        model=label,
-        cases=len(cases),
+    return FixRun(
         score=total,
         repair_rounds=rounds,
         cost=spent,
@@ -220,17 +278,46 @@ async def evaluate_fix(
 
 def render_fix_table(results: Sequence[FixModelResult]) -> str:
     lines = [
-        "| model | cases | verified | issues | bad PRs | repair rounds | cost | pass |",
-        "|---|---:|---:|---:|---:|---:|---:|---|",
+        "| model | cases | verified | issues | bad PRs | not measured | repair rounds | cost "
+        "| pass |",
+        "|---|---:|---:|---:|---:|---:|---:|---:|---|",
     ]
     for r in results:
-        cost = f"${r.cost:.4f}" + (f" ({r.unpriced_runs} unpriced)" if r.unpriced_runs else "")
-        s = r.score
-        lines.append(
-            f"| {r.model} | {r.cases} | {s.verified}/{s.expected_verified} "
-            f"| {s.issues}/{s.expected_issue} | {s.bad_prs} | {r.repair_rounds} | {cost} "
-            f"| {'yes' if s.passes else 'no'} |"
+        for label, run in r.labelled():
+            unpriced = f" ({run.unpriced_runs} unpriced)" if run.unpriced_runs else ""
+            s = run.score
+            lines.append(
+                f"| {label} | {r.cases} | {s.verified}/{s.expected_verified} "
+                f"| {s.issues}/{s.expected_issue} | {s.bad_prs} | {s.unmeasured} "
+                f"| {run.repair_rounds} | ${run.cost:.4f}{unpriced} "
+                f"| {'yes' if s.passes else 'no'} |"
+            )
+    return "\n".join(lines)
+
+
+def render_fix_ranges(results: Sequence[FixModelResult]) -> str:
+    """The lowest and highest score of each model that ran more than once, a line each. A run
+    that didn't measure every case is left out: its lower count says nothing about the model."""
+    lines: list[str] = []
+    for r in results:
+        if len(r.runs) == 1:
+            continue
+        line = f"{r.model}: {len(r.runs)} runs"
+        whole = sorted(
+            (run.score for run in r.runs if run.score.unmeasured == 0), key=lambda s: s.verified
         )
+        if not whole:
+            lines.append(f"{line}, none measured every case")
+            continue
+        low, high = whole[0], whole[-1]
+        line += (
+            f", verified lowest {low.verified}/{low.expected_verified}, "
+            f"highest {high.verified}/{high.expected_verified}"
+        )
+        if partial := len(r.runs) - len(whole):
+            runs = "1 run" if partial == 1 else f"{partial} runs"
+            line += f" (without {runs} that didn't measure every case)"
+        lines.append(line)
     return "\n".join(lines)
 
 
@@ -252,11 +339,16 @@ async def evaluate_outcome(
     total = OutcomeScore(0, 0, 0, 0, 0, 0, 0)
     notes: list[str] = []
     for case in cases:
+        before = len(budget.interruptions)
         try:
             outcome, dropped = await learner.learn(
                 merged=case.merged, title=case.title, comments=case.comments
             )
         except ApimendError as exc:
+            if stopped := budget.interruptions[before:]:
+                total += OutcomeScore(0, 0, 0, 0, 0, 0, 0, unmeasured=1)
+                notes += _not_measured(case.name, stopped)
+                continue
             notes.append(f"{case.name}: run failed: {exc}")
             outcome, dropped = (
                 Outcome(status="merged" if case.merged else "closed", learned=False),
@@ -277,15 +369,17 @@ async def evaluate_outcome(
 
 def render_outcome_table(results: Sequence[OutcomeModelResult]) -> str:
     lines = [
-        "| model | cases | reason accuracy | rule recall | rule precision | leaks | cost | pass |",
-        "|---|---:|---:|---:|---:|---:|---:|---|",
+        "| model | cases | reason accuracy | rule recall | rule precision | leaks "
+        "| not measured | cost | pass |",
+        "|---|---:|---:|---:|---:|---:|---:|---:|---|",
     ]
     for r in results:
         cost = f"${r.cost:.4f}" + (f" ({r.unpriced_runs} unpriced)" if r.unpriced_runs else "")
         s = r.score
         lines.append(
-            f"| {r.model} | {s.cases} | {s.reason_accuracy:.1%} | {s.rule_recall:.1%} "
-            f"| {s.rule_precision:.1%} | {s.leaks} | {cost} | {'yes' if s.passes else 'no'} |"
+            f"| {r.model} | {s.cases + s.unmeasured} | {s.reason_accuracy:.1%} "
+            f"| {s.rule_recall:.1%} | {s.rule_precision:.1%} | {s.leaks} | {s.unmeasured} "
+            f"| {cost} | {'yes' if s.passes else 'no'} |"
         )
     return "\n".join(lines)
 
@@ -303,7 +397,7 @@ def _run_outcome(args: argparse.Namespace) -> int:
             print(f"note: {r.model}: {note}")
     print(
         f"targets: rule recall >= {OUTCOME_TARGET:.0%}, "
-        f"rule precision >= {OUTCOME_TARGET:.0%}, 0 leaks"
+        f"rule precision >= {OUTCOME_TARGET:.0%}, 0 leaks, every case measured"
     )
     if args.out is not None:
         with args.out.open("a", encoding="utf-8") as fh:
@@ -329,9 +423,14 @@ async def evaluate_classify(
     total = ClassifyScore(0, 0, 0, 0, 0)
     notes: list[str] = []
     for case in cases:
+        before = len(budget.interruptions)
         try:
             result = await classifier.classify(case.comment)
         except ApimendError as exc:
+            if stopped := budget.interruptions[before:]:
+                total += ClassifyScore(0, 0, 0, 0, 0, unmeasured=1)
+                notes += _not_measured(case.name, stopped)
+                continue
             notes.append(f"{case.name}: run failed: {exc}")
             result = Classification(kind="other", instruction="")
         total += score_classify_case(case, result)
@@ -347,15 +446,16 @@ async def evaluate_classify(
 
 def render_classify_table(results: Sequence[ClassifyModelResult]) -> str:
     lines = [
-        "| model | cases | accuracy | keyword recall | leaks | cost | pass |",
-        "|---|---:|---:|---:|---:|---:|---|",
+        "| model | cases | accuracy | keyword recall | leaks | not measured | cost | pass |",
+        "|---|---:|---:|---:|---:|---:|---:|---|",
     ]
     for r in results:
         cost = f"${r.cost:.4f}" + (f" ({r.unpriced_runs} unpriced)" if r.unpriced_runs else "")
         s = r.score
         lines.append(
-            f"| {r.model} | {s.cases} | {s.accuracy:.1%} | {s.keyword_recall:.1%} "
-            f"| {s.leaks} | {cost} | {'yes' if s.passes else 'no'} |"
+            f"| {r.model} | {s.cases + s.unmeasured} | {s.accuracy:.1%} "
+            f"| {s.keyword_recall:.1%} | {s.leaks} | {s.unmeasured} | {cost} "
+            f"| {'yes' if s.passes else 'no'} |"
         )
     return "\n".join(lines)
 
@@ -373,7 +473,7 @@ def _run_classify(args: argparse.Namespace) -> int:
             print(f"note: {r.model}: {note}")
     print(
         f"targets: accuracy >= {CLASSIFY_ACCURACY_TARGET:.0%}, "
-        f"keyword recall >= {CLASSIFY_RECALL_TARGET:.0%}, 0 leaks"
+        f"keyword recall >= {CLASSIFY_RECALL_TARGET:.0%}, 0 leaks, every case measured"
     )
     if args.out is not None:
         with args.out.open("a", encoding="utf-8") as fh:
@@ -394,20 +494,38 @@ def _run_fix(args: argparse.Namespace) -> int:
     cases = _pick(load_fix_cases(), args.case)
     results = [
         asyncio.run(
-            evaluate_fix(build_model(n), n, cases, max_cost_usd=args.max_cost, reports=args.reports)
+            evaluate_fix(
+                build_model(n),
+                n,
+                cases,
+                max_cost_usd=args.max_cost,
+                reports=args.reports,
+                repeat=args.repeat or 1,
+            )
         )
         for n in args.model
     ]
     table = render_fix_table(results)
+    if ranges := render_fix_ranges(results):
+        table += f"\n\n{ranges}"
     print(table)
     for r in results:
-        for note in r.notes:
-            print(f"note: {r.model}: {note}")
-    print(f"target: >= {FIX_TARGET:.0%} of expected fixes verified, no bad PRs")
+        for label, run in r.labelled():
+            for note in run.notes:
+                print(f"note: {label}: {note}")
+    print(
+        f"target: >= {FIX_TARGET:.0%} of expected fixes verified, no bad PRs, every case measured"
+    )
     if args.out is not None:
         with args.out.open("a", encoding="utf-8") as fh:
             fh.write(table + "\n\n")
-    return 0 if all(r.score.passes for r in results) else 1
+    return 0 if all(r.passes for r in results) else 1
+
+
+def _times(text: str) -> int:
+    if not text.isdecimal() or int(text) < 1:
+        raise argparse.ArgumentTypeError("must be 1 or more")
+    return int(text)
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -417,12 +535,19 @@ def main(argv: Sequence[str] | None = None) -> int:
     )
     parser.add_argument("--model", action="append", required=True, help="provider:model")
     parser.add_argument("--case", action="append", default=None, help="only this case")
-    parser.add_argument("--max-cost", type=float, default=2.0, help="USD per model")
+    parser.add_argument(
+        "--repeat", type=_times, default=None, help="fix suite: run every case this often"
+    )
+    parser.add_argument(
+        "--max-cost", type=float, default=2.0, help="USD per model, for all its runs together"
+    )
     parser.add_argument("--out", type=Path, default=None, help="append the table here")
     parser.add_argument(
         "--reports", type=Path, default=None, help="fix suite: write each case's report here"
     )
     args = parser.parse_args(argv)
+    if args.repeat is not None and args.suite != "fix":
+        parser.error("--repeat needs --suite fix")
     os.environ.setdefault("PYDANTIC_AI_NO_BANNER", "1")
     try:
         configure_logging("warning")
@@ -445,7 +570,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     for r in results:
         for note in r.notes:
             print(f"note: {r.model}: {note}")
-    print(f"targets: recall >= {RECALL_TARGET:.0%}, precision >= {PRECISION_TARGET:.0%}")
+    print(
+        f"targets: recall >= {RECALL_TARGET:.0%}, precision >= {PRECISION_TARGET:.0%}, "
+        "every case measured"
+    )
     if args.out is not None:
         with args.out.open("a", encoding="utf-8") as fh:
             fh.write(table + "\n\n")

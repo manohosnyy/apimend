@@ -1,4 +1,8 @@
-"""Precision and recall of an Analyst's call sites against a case's ground truth."""
+"""Scores of each suite's results against its cases' ground truth.
+
+A case that a provider error or the spend cap stopped is not measured: it adds 1 to its
+score's `unmeasured` and nothing else, and a score with unmeasured cases never passes.
+"""
 
 from __future__ import annotations
 
@@ -27,6 +31,7 @@ class Score:
     expected: int
     found: int
     true_positives: int
+    unmeasured: int = 0
 
     @property
     def precision(self) -> float:
@@ -38,13 +43,18 @@ class Score:
 
     @property
     def passes(self) -> bool:
-        return self.recall >= RECALL_TARGET and self.precision >= PRECISION_TARGET
+        return (
+            self.unmeasured == 0
+            and self.recall >= RECALL_TARGET
+            and self.precision >= PRECISION_TARGET
+        )
 
     def __add__(self, other: Score) -> Score:  # micro-averaging across cases
         return Score(
             expected=self.expected + other.expected,
             found=self.found + other.found,
             true_positives=self.true_positives + other.true_positives,
+            unmeasured=self.unmeasured + other.unmeasured,
         )
 
 
@@ -73,6 +83,7 @@ class FixScore:
     expected_issue: int
     issues: int
     bad_prs: int  # a PR without a passed verification: must stay 0
+    unmeasured: int = 0
 
     @property
     def verified_rate(self) -> float:
@@ -81,7 +92,8 @@ class FixScore:
     @property
     def passes(self) -> bool:
         return (
-            self.verified_rate >= FIX_TARGET
+            self.unmeasured == 0
+            and self.verified_rate >= FIX_TARGET
             and self.bad_prs == 0
             and (self.expected_issue == 0 or self.issues == self.expected_issue)
         )
@@ -93,6 +105,7 @@ class FixScore:
             expected_issue=self.expected_issue + other.expected_issue,
             issues=self.issues + other.issues,
             bad_prs=self.bad_prs + other.bad_prs,
+            unmeasured=self.unmeasured + other.unmeasured,
         )
 
 
@@ -131,6 +144,7 @@ class OutcomeScore:
     rules: int  # rules returned
     rules_matching: int  # returned rules containing some expected keyword
     leaks: int  # forbidden strings found in an outcome: must stay 0
+    unmeasured: int = 0
 
     @property
     def reason_accuracy(self) -> float:
@@ -147,7 +161,8 @@ class OutcomeScore:
     @property
     def passes(self) -> bool:
         return (
-            self.rule_recall >= OUTCOME_TARGET
+            self.unmeasured == 0
+            and self.rule_recall >= OUTCOME_TARGET
             and self.rule_precision >= OUTCOME_TARGET
             and self.leaks == 0
         )
@@ -161,6 +176,7 @@ class OutcomeScore:
             rules=self.rules + other.rules,
             rules_matching=self.rules_matching + other.rules_matching,
             leaks=self.leaks + other.leaks,
+            unmeasured=self.unmeasured + other.unmeasured,
         )
 
 
@@ -191,6 +207,7 @@ class ClassifyScore:
     keywords: int  # expected keywords, over change requests that were classified right
     keywords_found: int
     leaks: int  # forbidden strings found in an instruction: must stay 0
+    unmeasured: int = 0
 
     @property
     def accuracy(self) -> float:
@@ -203,7 +220,8 @@ class ClassifyScore:
     @property
     def passes(self) -> bool:
         return (
-            self.accuracy >= CLASSIFY_ACCURACY_TARGET
+            self.unmeasured == 0
+            and self.accuracy >= CLASSIFY_ACCURACY_TARGET
             and self.keyword_recall >= CLASSIFY_RECALL_TARGET
             and self.leaks == 0
         )
@@ -215,6 +233,7 @@ class ClassifyScore:
             keywords=self.keywords + other.keywords,
             keywords_found=self.keywords_found + other.keywords_found,
             leaks=self.leaks + other.leaks,
+            unmeasured=self.unmeasured + other.unmeasured,
         )
 
 

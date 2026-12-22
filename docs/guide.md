@@ -288,7 +288,8 @@ ids, such as `["acmepay/acmepay-2026-11-01"]`, or `[]`.
 **The PR moves the pin.** A migration PR also changes the version string your code sends to
 the release's `to_version` (for `github/github-2026-03-10`, `X-GitHub-Api-Version: 2026-03-10`),
 so once it merges `detect` picks the next release. It moves every version the release can start
-from, so two files on two different `clover` versions both end on `2026-03-25.dahlia`. A PR may
+from, so two files on two different `clover` versions both end on `2026-03-25.dahlia`, test files
+included. A PR may
 hold only that bump, when the rest of
 the release needs nothing in your code. While other changes of the release are not fixed (sent to
 an issue, or an earlier apimend PR not merged), the PR is a draft that names them: merge it

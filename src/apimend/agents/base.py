@@ -60,15 +60,16 @@ _TOOL_RETRIES_USED = re.compile(r"Tool '([a-z_]{1,40})' exceeded max retries cou
 MAX_REQUEST_INPUT_TOKENS = 150_000
 # HTTP statuses that say the provider didn't serve the request: the account or its key was
 # refused, the model is gone, a limit was hit. Every 5xx counts too. A 400, 413 or 422 is
-# about the request itself, so it stays the model's failure.
+# about the request itself, so it stays the model's failure, unless its body says otherwise.
 _NOT_SERVED = frozenset({401, 402, 403, 404, 408, 410, 429})
-# The same said with an HTTP 400, which only the body tells: NVIDIA for a model that is
-# down, Anthropic for an empty balance or a spend limit, Google for a wrong key.
-_NOT_SERVED_400 = {
-    "DEGRADED": "the model is down",
-    "credit balance is too low": "no credit left",
-    "You have reached your specified": "the account's spend limit is reached",
-    "API_KEY_INVALID": "the API key is not valid",
+# NVIDIA says so for a model that is down, Anthropic for an empty balance or a spend limit,
+# Google for a wrong key, and Groq for a request over the account's tokens a minute.
+_NOT_SERVED_BODIES = {
+    (400, "DEGRADED"): "the model is down",
+    (400, "credit balance is too low"): "no credit left",
+    (400, "You have reached your specified"): "the account's spend limit is reached",
+    (400, "API_KEY_INVALID"): "the API key is not valid",
+    (413, "rate_limit_exceeded"): "over the account's token limit",
 }
 _MODEL_STRING = re.compile(r"^[A-Za-z0-9_-]+:\S+$")
 _PROMPT_NAME = re.compile(r"^[a-z_]+$")
@@ -105,11 +106,9 @@ def _http_failure(agent: str | None, exc: ModelHTTPError) -> AgentError:
     message = f"{agent}: model request failed: HTTP {exc.status_code}"
     if exc.status_code in _NOT_SERVED or exc.status_code >= 500:
         return ModelUnavailableError(message)
-    if exc.status_code == 400:
-        body = str(exc.body)
-        for said, reason in _NOT_SERVED_400.items():
-            if said in body:
-                return ModelUnavailableError(f"{message} ({reason})")
+    for (status, said), reason in _NOT_SERVED_BODIES.items():
+        if exc.status_code == status and said in str(exc.body):
+            return ModelUnavailableError(f"{message} ({reason})")
     return AgentError(message)
 
 
@@ -307,6 +306,16 @@ async def run_structured(
         raise AgentError(
             f"{agent.name}: request limit reached (or one request grew too large)"
         ) from None
+    # Before `UnexpectedModelBehavior`: a 200 with no usable completion in it is both.
+    except ModelHTTPError as exc:
+        failure = _http_failure(agent.name, exc)
+        if isinstance(failure, ModelUnavailableError):
+            budget.interrupted(failure)
+        raise failure from None
+    except ModelAPIError as exc:  # no connection, a timeout, a response that isn't an answer
+        raise budget.interrupted(
+            ModelUnavailableError(f"{agent.name}: model request failed: {type(exc).__name__}")
+        ) from None
     except UnexpectedModelBehavior as exc:
         tool = _TOOL_RETRIES_USED.match(exc.message)
         if tool is not None:
@@ -314,15 +323,6 @@ async def run_structured(
                 f"{agent.name}: tool {tool[1]} failed {TOOL_RETRIES + 1} times in a row"
             ) from None
         raise AgentError(f"{agent.name}: no valid structured output after retries") from None
-    except ModelHTTPError as exc:
-        failure = _http_failure(agent.name, exc)
-        if isinstance(failure, ModelUnavailableError):
-            budget.interrupted(failure)
-        raise failure from None
-    except ModelAPIError as exc:  # no answer at all: a refused or dropped connection, a timeout
-        raise budget.interrupted(
-            ModelUnavailableError(f"{agent.name}: model request failed: {type(exc).__name__}")
-        ) from None
     finally:
         budget.record(usage)
     return result.output

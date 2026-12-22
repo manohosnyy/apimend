@@ -26,7 +26,7 @@ import shutil
 import sys
 import tempfile
 from collections.abc import Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from decimal import Decimal
 from pathlib import Path
 from typing import TypeVar
@@ -128,38 +128,41 @@ def render_table(results: Sequence[ModelResult]) -> str:
     return "\n".join(lines)
 
 
-@dataclass(frozen=True)
+@dataclass
 class FixRun:
-    """Every case once."""
+    """Every case once, filled in as the cases finish. It starts with every case not measured,
+    so a run that is stopped keeps what it has and never passes."""
 
     score: FixScore
-    repair_rounds: int
-    cost: Decimal
-    unpriced_runs: int
+    repair_rounds: int = 0
+    cost: Decimal = Decimal(0)
+    unpriced_runs: int = 0
     notes: list[str] = field(default_factory=list[str])
+
+    def measured(self, case: FixScore) -> None:
+        total = self.score + case
+        self.score = replace(total, unmeasured=total.unmeasured - 1)
 
 
 @dataclass(frozen=True)
 class FixModelResult:
     model: str
     cases: int
-    runs: list[FixRun]
+    repeat: int
+    runs: list[FixRun] = field(default_factory=list[FixRun])
 
     @property
     def passes(self) -> bool:
-        return all(run.score.passes for run in self.runs)
+        return len(self.runs) == self.repeat and all(run.score.passes for run in self.runs)
 
     def labelled(self) -> list[tuple[str, FixRun]]:
         """Each run with the name it has in the table and the notes."""
-        if len(self.runs) == 1:
-            return [(self.model, self.runs[0])]
+        if self.repeat == 1:
+            return [(self.model, run) for run in self.runs]
         return [
-            (f"{self.model}, run {number} of {len(self.runs)}", run)
+            (f"{self.model}, run {number} of {self.repeat}", run)
             for number, run in enumerate(self.runs, start=1)
         ]
-
-
-_UNMEASURED_FIX = FixScore(0, 0, 0, 0, 0, unmeasured=1)
 
 
 async def _git_copy(source: Path, target: Path) -> Path:
@@ -198,27 +201,33 @@ async def evaluate_fix(
     max_cost_usd: float,
     reports: Path | None = None,
     repeat: int = 1,
+    into: list[FixModelResult] | None = None,
 ) -> FixModelResult:
     """Fix every case `repeat` times with every LLM role on `model`; all of it shares
     `max_cost_usd`. With `reports`, each case's `apimend-report.md` is written there as
-    `<case>.md`, in a folder `run-<number>` for each run when there are several."""
-    runs: list[FixRun] = []
+    `<case>.md`, in a folder `run-<number>` for each run when there are several. The result
+    is added to `into` before the first run, so a caller keeps it when a run is stopped."""
+    result = FixModelResult(model=label, cases=len(cases), repeat=repeat)
+    if into is not None:
+        into.append(result)
     for number in range(1, repeat + 1):
-        spent = sum((run.cost for run in runs), Decimal(0))
+        left = max_cost_usd - float(sum((run.cost for run in result.runs), Decimal(0)))
+        run = FixRun(FixScore(0, 0, 0, 0, 0, unmeasured=len(cases)))
+        result.runs.append(run)
         folder = reports / f"run-{number}" if reports is not None and repeat > 1 else reports
-        runs.append(
-            await _fix_run(model, cases, max_cost_usd=max_cost_usd - float(spent), reports=folder)
-        )
-    return FixModelResult(model=label, cases=len(cases), runs=runs)
+        await _fix_run(run, model, cases, max_cost_usd=left, reports=folder)
+    return result
 
 
 async def _fix_run(
-    model: ModelSpec, cases: Sequence[FixCase], *, max_cost_usd: float, reports: Path | None
-) -> FixRun:
-    """Fix every case once, each on its own git copy of its repo."""
-    total = FixScore(expected_verified=0, verified=0, expected_issue=0, issues=0, bad_prs=0)
-    spent, unpriced, rounds = Decimal(0), 0, 0
-    notes: list[str] = []
+    run: FixRun,
+    model: ModelSpec,
+    cases: Sequence[FixCase],
+    *,
+    max_cost_usd: float,
+    reports: Path | None,
+) -> None:
+    """Fix every case once, each on its own git copy of its repo, and fill in `run`."""
     with tempfile.TemporaryDirectory(prefix="apimend-evals-") as scratch:
         for case in cases:
             repo = await _git_copy(case.repo, Path(scratch) / case.name)
@@ -232,7 +241,7 @@ async def _fix_run(
                 python=case.python,
                 test_env=case.test_env,
                 from_document=from_document,
-                max_cost=max(max_cost_usd - float(spent), 0.0),
+                max_cost=max(max_cost_usd - float(run.cost), 0.0),
                 models={"default": model},
             )
             # The budget adds to this list while the case runs.
@@ -248,32 +257,25 @@ async def _fix_run(
                     stages=stages,
                 )
             except ApimendError as exc:
-                notes += _not_measured(case.name, stopped)
-                notes.append(f"{case.name}: run failed: {exc}")
-                total += _UNMEASURED_FIX if stopped else score_fix_case(case, [], None)
+                run.notes += _not_measured(case.name, stopped)
+                run.notes.append(f"{case.name}: run failed: {exc}")
+                if not stopped:
+                    run.measured(score_fix_case(case, [], None))
                 continue
             finally:
                 if stages.budget is not None:
-                    spent += stages.budget.spent
-                    unpriced += stages.budget.unpriced_runs
+                    run.cost += stages.budget.spent
+                    run.unpriced_runs += stages.budget.unpriced_runs
             state = result.state
             decisions = route_all(state, "pr")
-            notes += _not_measured(case.name, stopped)
-            total += (
-                _UNMEASURED_FIX if stopped else score_fix_case(case, decisions, state.verification)
-            )
-            rounds += len(state.repair_rounds)
-            notes += _outcome_notes(case, state, decisions)
+            run.notes += _not_measured(case.name, stopped)
+            if not stopped:
+                run.measured(score_fix_case(case, decisions, state.verification))
+            run.repair_rounds += len(state.repair_rounds)
+            run.notes += _outcome_notes(case, state, decisions)
             if reports is not None:
                 reports.mkdir(parents=True, exist_ok=True)
                 (reports / f"{case.name}.md").write_text(render_report(result), encoding="utf-8")
-    return FixRun(
-        score=total,
-        repair_rounds=rounds,
-        cost=spent,
-        unpriced_runs=unpriced,
-        notes=notes,
-    )
 
 
 def render_fix_table(results: Sequence[FixModelResult]) -> str:
@@ -300,7 +302,7 @@ def render_fix_ranges(results: Sequence[FixModelResult]) -> str:
     that didn't measure every case is left out: its lower count says nothing about the model."""
     lines: list[str] = []
     for r in results:
-        if len(r.runs) == 1:
+        if r.repeat == 1:
             continue
         line = f"{r.model}: {len(r.runs)} runs"
         whole = sorted(
@@ -384,11 +386,16 @@ def render_outcome_table(results: Sequence[OutcomeModelResult]) -> str:
     return "\n".join(lines)
 
 
+def _build_models(names: Sequence[str]) -> list[tuple[str, ModelSpec]]:
+    """All of them before the first one runs: a missing key must not cost another's results."""
+    return [(name, build_model(name)) for name in names]
+
+
 def _run_outcome(args: argparse.Namespace) -> int:
     cases = _pick(load_outcome_cases(), args.case)
     results = [
-        asyncio.run(evaluate_outcome(build_model(n), n, cases, max_cost_usd=args.max_cost))
-        for n in args.model
+        asyncio.run(evaluate_outcome(model, name, cases, max_cost_usd=args.max_cost))
+        for name, model in _build_models(args.model)
     ]
     table = render_outcome_table(results)
     print(table)
@@ -463,8 +470,8 @@ def render_classify_table(results: Sequence[ClassifyModelResult]) -> str:
 def _run_classify(args: argparse.Namespace) -> int:
     cases = _pick(load_classify_cases(), args.case)
     results = [
-        asyncio.run(evaluate_classify(build_model(n), n, cases, max_cost_usd=args.max_cost))
-        for n in args.model
+        asyncio.run(evaluate_classify(model, name, cases, max_cost_usd=args.max_cost))
+        for name, model in _build_models(args.model)
     ]
     table = render_classify_table(results)
     print(table)
@@ -492,23 +499,34 @@ def _pick(cases: list[_Case], names: list[str] | None) -> list[_Case]:
 
 def _run_fix(args: argparse.Namespace) -> int:
     cases = _pick(load_fix_cases(), args.case)
-    results = [
-        asyncio.run(
-            evaluate_fix(
-                build_model(n),
-                n,
-                cases,
-                max_cost_usd=args.max_cost,
-                reports=args.reports,
-                repeat=args.repeat or 1,
+    models = _build_models(args.model)
+    results: list[FixModelResult] = []
+    finished = False
+    try:
+        for name, model in models:
+            asyncio.run(
+                evaluate_fix(
+                    model,
+                    name,
+                    cases,
+                    max_cost_usd=args.max_cost,
+                    reports=args.reports,
+                    repeat=args.repeat or 1,
+                    into=results,
+                )
             )
-        )
-        for n in args.model
-    ]
-    table = render_fix_table(results)
-    if ranges := render_fix_ranges(results):
-        table += f"\n\n{ranges}"
-    print(table)
+        finished = True
+    finally:  # hours of paid runs are kept, whatever stops the last one
+        _report_fix(results, args.out, finished=finished)
+    return 0 if all(r.passes for r in results) else 1
+
+
+def _report_fix(results: Sequence[FixModelResult], out: Path | None, *, finished: bool) -> None:
+    parts = [render_fix_table(results), render_fix_ranges(results)]
+    if not finished:
+        parts.append("stopped early: a case that didn't finish counts as not measured")
+    text = "\n\n".join(part for part in parts if part)
+    print(text)
     for r in results:
         for label, run in r.labelled():
             for note in run.notes:
@@ -516,10 +534,9 @@ def _run_fix(args: argparse.Namespace) -> int:
     print(
         f"target: >= {FIX_TARGET:.0%} of expected fixes verified, no bad PRs, every case measured"
     )
-    if args.out is not None:
-        with args.out.open("a", encoding="utf-8") as fh:
-            fh.write(table + "\n\n")
-    return 0 if all(r.passes for r in results) else 1
+    if out is not None:
+        with out.open("a", encoding="utf-8") as fh:
+            fh.write(text + "\n\n")
 
 
 def _times(text: str) -> int:
@@ -558,10 +575,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         if args.suite == "classify":
             return _run_classify(args)
         cases = _pick(load_cases(), args.case)
-        results: list[ModelResult] = []
-        for name in args.model:
-            model = build_model(name)
-            results.append(asyncio.run(evaluate(model, name, cases, max_cost_usd=args.max_cost)))
+        results = [
+            asyncio.run(evaluate(model, name, cases, max_cost_usd=args.max_cost))
+            for name, model in _build_models(args.model)
+        ]
     except ApimendError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2

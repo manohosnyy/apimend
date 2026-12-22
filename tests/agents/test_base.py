@@ -14,6 +14,7 @@ from pydantic_ai import (
     Tool,
     UsageLimitExceeded,
 )
+from pydantic_ai.exceptions import ModelEmptyResponseError, ModelInvalidResponseError
 from pydantic_ai.messages import ModelMessage, ModelResponse, TextPart, ToolCallPart
 from pydantic_ai.models.function import AgentInfo, FunctionModel
 from pydantic_ai.models.test import TestModel
@@ -268,6 +269,40 @@ def test_a_connection_error_is_not_the_models_failure() -> None:
         asyncio.run(run_structured(_agent_for(_raising(error)), "q", deps=None, budget=budget))
 
     assert str(info.value) == "apimend-analyst: model request failed: ModelAPIError"
+    assert budget.interruptions == [str(info.value)]
+
+
+@pytest.mark.parametrize("error", [ModelEmptyResponseError, ModelInvalidResponseError])
+def test_a_200_without_an_answer_in_it_is_not_the_models_failure(
+    error: type[ModelEmptyResponseError | ModelInvalidResponseError],
+) -> None:
+    """A gateway can report its own error with HTTP 200, or send a completion with no
+    choices. pydantic-ai also calls these unexpected model behavior."""
+    budget = RunBudget(1)
+    broken = error("m", "no choices", body={"error": "sk-live-secret"})
+
+    with pytest.raises(ModelUnavailableError) as info:
+        asyncio.run(run_structured(_agent_for(_raising(broken)), "q", deps=None, budget=budget))
+
+    assert str(info.value) == f"apimend-analyst: model request failed: {error.__name__}"
+    assert budget.interruptions == [str(info.value)]
+
+
+def test_groqs_token_limit_is_not_the_models_failure() -> None:
+    """Groq answers 413, not 429, when one request is over the account's tokens a minute."""
+    error = ModelHTTPError(
+        status_code=413,
+        model_name="m",
+        body={"error": {"message": "Request too large", "code": "rate_limit_exceeded"}},
+    )
+    budget = RunBudget(1)
+
+    with pytest.raises(ModelUnavailableError) as info:
+        asyncio.run(run_structured(_agent_for(_raising(error)), "q", deps=None, budget=budget))
+
+    assert str(info.value) == (
+        "apimend-analyst: model request failed: HTTP 413 (over the account's token limit)"
+    )
     assert budget.interruptions == [str(info.value)]
 
 

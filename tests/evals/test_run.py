@@ -178,6 +178,21 @@ def test_a_case_a_provider_error_stops_is_not_measured(sample_python: Path) -> N
     assert not any("sk-live-secret" in note for note in run.notes)
 
 
+def test_an_outage_that_only_the_fixer_meets_is_seen_too(sample_python: Path) -> None:
+    def fixer_down(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        fixer = "edit_file" in [tool.name for tool in info.function_tools]
+        return _down(messages, info) if fixer else _oracle(messages, info)
+
+    case = _fix_case("ledger-refund-amount-string")
+    result = asyncio.run(evaluate_fix(FunctionModel(fixer_down), "m", [case], max_cost_usd=1.0))
+
+    (run,) = result.runs
+    assert run.score == FixScore(0, 0, 0, 0, 0, unmeasured=1)
+    assert [note for note in run.notes if "not measured" in note] == [
+        f"{case.name}: not measured: apimend-fixer: model request failed: HTTP 503"
+    ]
+
+
 def test_a_case_that_ends_verified_although_the_model_was_down_is_not_measured(
     sample_python: Path,
 ) -> None:
@@ -252,7 +267,7 @@ def _run(verified: int, *, expected: int = 10, unmeasured: int = 0) -> FixRun:
 
 
 def test_repeated_runs_get_a_row_each_and_a_range() -> None:
-    result = FixModelResult(model="m", cases=10, runs=[_run(9), _run(7), _run(10)])
+    result = FixModelResult("m", cases=10, repeat=3, runs=[_run(9), _run(7), _run(10)])
 
     rows = render_fix_table([result]).splitlines()[2:]
     assert rows == [
@@ -266,8 +281,8 @@ def test_repeated_runs_get_a_row_each_and_a_range() -> None:
 
 def test_a_run_with_unmeasured_cases_is_left_out_of_the_range() -> None:
     """An outage must not look like the model's worst result."""
-    some = FixModelResult("m", 10, [_run(9), _run(2, expected=3, unmeasured=7), _run(10)])
-    none = FixModelResult("m", 10, [_run(2, expected=3, unmeasured=7)] * 2)
+    some = FixModelResult("m", 10, 3, [_run(9), _run(2, expected=3, unmeasured=7), _run(10)])
+    none = FixModelResult("m", 10, 2, [_run(2, expected=3, unmeasured=7)] * 2)
 
     assert render_fix_ranges([some]) == (
         "m: 3 runs, verified lowest 9/10, highest 10/10 "
@@ -278,7 +293,7 @@ def test_a_run_with_unmeasured_cases_is_left_out_of_the_range() -> None:
 
 
 def test_a_single_run_has_no_range() -> None:
-    result = FixModelResult("m", 10, [_run(9)])
+    result = FixModelResult("m", 10, 1, [_run(9)])
 
     assert render_fix_ranges([result]) == ""
     assert "| m | 10 | 9/10 |" in render_fix_table([result])
@@ -348,3 +363,68 @@ def test_repeat_is_checked_before_anything_runs(
 
     assert info.value.code == 2
     assert message in capsys.readouterr().err
+
+
+# --- a long, paid run that stops ---------------------------------------------------------
+
+
+@pytest.mark.parametrize("suite", ["analyst", "fix", "outcome", "classify"])
+def test_every_model_is_built_before_the_first_one_runs(
+    suite: str, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A missing key for the second model must not cost the first model's results."""
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+
+    async def ran(*args: object, **kwargs: object) -> None:
+        raise AssertionError("a model ran before every model was built")
+
+    for name in ("evaluate", "evaluate_fix", "evaluate_outcome", "evaluate_classify"):
+        monkeypatch.setattr(evals.run, name, ran)
+
+    assert main(["--suite", suite, "--model", "test", "--model", "openai:gpt-x"]) == 2
+    assert "OPENAI_API_KEY" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("stop", [KeyboardInterrupt(), ApimendError("git init timed out")])
+def test_a_stopped_run_keeps_what_it_finished(
+    stop: BaseException,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Run 1 finishes both cases, run 2 only the first."""
+    copies = 0
+
+    async def copy(source: Path, target: Path) -> Path:
+        nonlocal copies
+        copies += 1
+        if copies == 4:
+            raise stop
+        return target
+
+    async def fail(*args: object, **kwargs: object) -> None:
+        raise ApimendError("not fixed")
+
+    monkeypatch.setattr(evals.run, "_git_copy", copy)
+    monkeypatch.setattr(evals.run, "fix", fail)
+    out = tmp_path / "results.md"
+    argv = ["--suite", "fix", "--model", "test", "--repeat", "3", "--out", str(out)]
+    argv += ["--case", "refund-desk", "--case", "refund-wrapper"]
+
+    if isinstance(stop, KeyboardInterrupt):
+        with pytest.raises(KeyboardInterrupt):
+            main(argv)
+    else:
+        assert main(argv) == 2
+
+    printed = capsys.readouterr().out
+    for text in (printed, out.read_text(encoding="utf-8")):
+        assert "| test, run 1 of 3 | 2 | 0/2 | 0/0 | 0 | 0 |" in text
+        assert "| test, run 2 of 3 | 2 | 0/1 | 0/0 | 0 | 1 |" in text
+        assert "run 3 of 3" not in text
+        assert "stopped early: a case that didn't finish counts as not measured" in text
+    assert "note: test, run 2 of 3: refund-desk: run failed: not fixed" in printed
+
+
+def test_a_model_that_stopped_before_its_last_run_does_not_pass() -> None:
+    assert not FixModelResult("m", 10, 3, [_run(10), _run(10)]).passes

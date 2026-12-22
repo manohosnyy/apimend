@@ -6,10 +6,10 @@ A model is "supported" for a role only if it meets that role's targets here (des
 
 A case says nothing about a model that never got to answer. When a provider error or `--max-cost` stops any model call of a case, the case is **not measured**: it counts neither as a failure nor as a pass, even if it ended well, and it is left out of the score's totals. Every table has a `not measured` column, and a `note:` line gives each reason. **A suite with a case that was not measured doesn't pass**, so run it again once the provider answers.
 
-- Provider errors are HTTP 401, 402, 403, 404, 408, 410, 429 and every 5xx, no answer at all (a refused connection, a timeout), and an HTTP 400 whose body says that the model is down (NVIDIA's `DEGRADED`), that the account has no credit or reached its spend limit, or that the API key is wrong.
-- Any other HTTP 400, a 413 or a 422 is about the request apimend sent, so it stays the model's failure. So do an answer that never fits the schema, a tool used wrongly too often and the limit of 30 requests per agent run.
+- Provider errors are HTTP 401, 402, 403, 404, 408, 410, 429 and every 5xx; no usable response at all (a refused connection, a timeout, an HTTP 200 with an error or no completion in it); an HTTP 400 whose body says that the model is down (NVIDIA's `DEGRADED`), that the account has no credit or reached its spend limit, or that the API key is wrong; and Groq's HTTP 413 for a request over the account's tokens a minute (`rate_limit_exceeded`).
+- Any other HTTP 400 or 413, or a 422, is about the request apimend sent, so it stays the model's failure. So do an answer that never fits the schema, a tool used wrongly too often and the limit of 30 requests per agent run.
 
-Results in `RESULTS.md` from before 2026-12-23 were scored without this rule. One of them wouldn't pass today: the Analyst run of `groq:openai/gpt-oss-120b` on 2026-12-03, where a rate limit stopped the model on `sample-repo`.
+Results in `RESULTS.md` from before 2026-12-23 were scored without this rule. The Analyst run of 2026-12-03 has a case the model never answered: on `sample-repo` Groq stopped `openai/gpt-oss-120b` with HTTP 429 and `qwen/qwen3.8-27b` with HTTP 413. The first wouldn't pass today, and neither would the second if its 413 was the token limit, which wasn't recorded.
 
 ## Analyst (S4)
 
@@ -28,7 +28,7 @@ uv run python -m evals.run --model google:<flash-model-id> --model groq:openai/g
 uv run python -m evals.run --model <m> --case self-client
 ```
 
-Free tiers report no price, so the table shows those runs as unpriced and `--max-cost` can't bound them; each case is still capped at 30 model requests. Groq's free tier allows about 200k tokens a day per model: if a full run hits it, run one `--case` at a time. Free-tier prompts may be used by the provider, so use them only on the demo repos.
+Some free tiers have no known price (NVIDIA's), so the table shows those runs as unpriced and `--max-cost` can't bound them; others count at list price (Groq's). Each case is still capped at 30 model requests. Groq's free tier allows about 200k tokens a day per model: if a full run hits it, run one `--case` at a time. Free-tier prompts may be used by the provider, so use them only on the demo repos.
 
 Exit code: 0 when every model meets both targets with every case measured, 1 otherwise, 2 for a setup error. `--max-cost` (USD, default 2.00) is the budget per model.
 
@@ -106,7 +106,9 @@ uv run python -m evals.run --suite fix --model <m> --repeat 3 --max-cost 10 --re
   --case ledger-card-velocity --case sdk-signature-changed --case stripe-client-methods
 ```
 
-`--max-cost` covers all the runs of a model together. It can't bound a model without a known price (free tiers, most `openai-chat:` endpoints), so set a spend limit at the provider too. With `--repeat`, `--reports` writes each run's reports to its own folder, `run-1`, `run-2` and so on.
+Plan the quota first: these ten cases use about 0.8M tokens per run, so three runs need about 2.3M. On a daily limit below that, do one run a day without `--repeat` and compare the rows yourself: the range covers the runs of one command only.
+
+`--max-cost` covers all the runs of a model together. It counts list prices, also on a free tier, and can't bound a model without a known price (its calls show as `unpriced`), so set a spend limit at the provider too. With `--repeat`, `--reports` writes each run's reports to its own folder, `run-1`, `run-2` and so on. When something stops the command, such as Ctrl-C, it still prints and saves the table: the cases that didn't finish count as not measured.
 
 A fix case uses about 75–80K tokens, so Groq's free tier (200K tokens per model per day) finishes only two or three cases a day. Cases are independent: running each with `--case` in parallel cuts the wall time to one case's.
 

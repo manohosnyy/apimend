@@ -19,9 +19,10 @@ What the table does not say:
   supported until it passes.
 - Results are for these suites, which use small demo repos. Larger repos can need a stronger
   model, more repair rounds or a bigger budget.
-- On 2026-12-03 a rate limit stopped `groq:openai/gpt-oss-120b` on one of the three Analyst repos.
-  Static analysis finds all of that repo's calls, so the score was not affected. The evals now
-  count such a repo as not measured, so this model has to run the Analyst suite again.
+- On 2026-12-03 Groq stopped both Analyst models on one of the three repos: `gpt-oss-120b` with a
+  rate limit (HTTP 429), `qwen3.8-27b` with HTTP 413. Static analysis finds all of that repo's
+  calls, so the scores were not affected, but neither model was tested on it: both have to run
+  the Analyst suite again.
 - Free tiers change their models and limits. The dates say when each result was measured, not
   that the model is up today (see [the limits below](#limits-of-the-free-tiers)).
   `openai-chat:mistralai/mistral-large-4-1t-a52b` passed the fix suite until 2026-12-15, but

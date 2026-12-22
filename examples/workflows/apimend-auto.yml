@@ -1,8 +1,8 @@
 # Copy to .github/workflows/apimend-auto.yml in the repository apimend should keep current.
 # Like apimend.yml, but you don't pick a manifest: `detect` reads the API versions your
 # code pins (a Stripe-Version or X-GitHub-Api-Version header value, `stripe.api_version`,
-# `stripe_version=`) and picks, per provider, the bundled release that starts at that
-# version exactly. If the code sets no Stripe version, it uses the one your exact
+# `stripe_version=`) and picks, per provider, the bundled release that can start from that
+# version. If the code sets no Stripe version, it uses the one your exact
 # stripe-python release sends (from a lock file, pyproject.toml or a requirements file).
 # One release per provider per run: after its PR merges and the pin moves, the next run
 # picks the next one. The PR moves the pin to the release's to_version itself, or adds it

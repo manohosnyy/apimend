@@ -1,6 +1,6 @@
 # Live checks
 
-Checks that need a real workflow run, done by hand against the demo repo.
+Checks that need a real workflow run or a real repository, done by hand. The first two use the demo repo.
 
 ## Collaborator permission with the default token
 
@@ -20,6 +20,14 @@ Outcome learning in a scheduled run reads only comments from writers, with the s
 3. Expected: the closed PR's meta block (or `memory.json` on `apimend/state`) records an outcome with a `reason`, and the run summary has no "could not check commenter permissions" note.
 4. If the note appears, or the log has `memory.permission_unknown`, the default token can't read permissions here either: record it below with the step 4 result above.
 
+## Releases a repo is already past
+
+`registry detect --check` on a real repository whose stripe-python moved ahead of its code. Its scans download the pinned Stripe specs, so no unit test runs them.
+
+1. Clone `DRYTRIX/TimeTracker` outside this repo and check out `894aa9b5`. Only read it: never install or run its code.
+2. Run `uv run apimend registry detect <clone> --check --json`. Expected: `["stripe/stripe-2026-09-30.endive"]`.
+3. Run it again without `--json`. Expected: three releases under `already past`, and one call site for endive.
+
 ## Results
 
 **2026-12-06, collaborator permission with the default token: passes.** A throwaway workflow in `manohosnyy/apimend-demo` (private), with the same `permissions:` block as `examples/workflows/apimend.yml` and `apimend-respond.yml` (`contents`, `pull-requests` and `issues: write`), called the endpoint with `${{ github.token }}` and printed only the HTTP status and the `permission` field:
@@ -32,3 +40,5 @@ Outcome learning in a scheduled run reads only comments from writers, with the s
 So the default token can read permissions: `respond` acts on writers' comments and outcome learning records outcomes, with no `github.permission_unknown` warning. A non-collaborator gets a definite `none`, not an error, so their comments are dropped rather than left pending. The probe ran on a `push` event; `issue_comment` and scheduled runs in the same repo get the same token and the same permissions. The workflow's branch was deleted afterwards.
 
 The end-to-end steps above (a real `/apimend fix` comment and a closed PR with a reason) still make a good demo, but they no longer gate anything.
+
+**2026-12-22, releases a repo is already past: passes.** On TimeTracker at `894aa9b5`, `detect --check --json` printed `["stripe/stripe-2026-09-30.endive"]`, and the text report `affects your code: stripe/stripe-2026-09-30.endive (1 call site)` with the clover and dahlia releases only under `already past`. The three scans took 70 seconds together, with the specs already downloaded. The Action's `entrypoint.sh`, run by hand with `INPUT_COMMAND=detect` on `tests/fixtures/repos/stripe_past`, printed that id in both `manifests` and `static`. The workflow itself has not run on GitHub yet: that needs a released version to pin.

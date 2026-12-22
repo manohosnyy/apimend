@@ -6,6 +6,7 @@ import time
 from pathlib import Path
 
 import pytest
+import structlog
 from pydantic import ValidationError
 
 from apimend.tools.sdk_versions import LockedVersion, SdkPin, SdkPins, locked_versions
@@ -53,6 +54,30 @@ optional = false
 
 [metadata]
 lock-version = "2.1"
+"""
+PIPFILE = """\
+{
+    "_meta": {"sources": [{"name": "pypi", "url": "https://pypi.org/simple"}]},
+    "default": {
+        "requests": {
+            "version": "==2.32.0"
+        },
+        "stripe": {
+            "hashes": ["sha256:aa"],
+            "index": "pypi",
+            "version": "==12.5.0"
+        }
+    },
+    "develop": {}
+}
+"""
+PROJECT = """\
+[project]
+name = "shop"
+dependencies = [
+    "requests>=2",
+    "stripe==12.5.0",
+]
 """
 
 
@@ -176,9 +201,160 @@ def test_other_files_and_skipped_directories_are_not_read(tmp_path: Path) -> Non
         assert _locked(tmp_path, name, UV if name.endswith("lock") else "stripe==14.4.1\n") == []
 
 
-@pytest.mark.parametrize("text", ["not toml [[", "package = 3\n", 'package = ["stripe"]\n', ""])
-def test_a_broken_lock_has_no_version(tmp_path: Path, text: str) -> None:
-    assert _locked(tmp_path, "uv.lock", text) == []
+@pytest.mark.parametrize(
+    ("name", "text"),
+    [
+        ("uv.lock", "not toml [["),
+        ("uv.lock", "package = 3\n"),
+        ("uv.lock", 'package = ["stripe"]\n'),
+        ("uv.lock", ""),
+        ("uv.lock", "a = " + "[" * 100_000),
+        ("uv.lock", "a = " + "9" * 5000),
+        ("Pipfile.lock", "not json"),
+        ("Pipfile.lock", '["stripe"]'),
+        ("Pipfile.lock", '{"default": ["stripe"]}'),
+        ("Pipfile.lock", '{"default": {"stripe": "==12.5.0"}}'),
+        ("Pipfile.lock", '{"default": {"stripe": {"version": 12}}}'),
+        ("Pipfile.lock", "[" * 100_000),
+        ("Pipfile.lock", '{"a": ' + "9" * 5000 + "}"),
+        ("pyproject.toml", "not toml [["),
+        ("pyproject.toml", "project = 3\ndependency-groups = 3\n"),
+        ("pyproject.toml", '[project]\ndependencies = "stripe==12.5.0"\n'),
+        ("pyproject.toml", '[project]\noptional-dependencies = ["stripe==12.5.0"]\n'),
+        ("pyproject.toml", '[dependency-groups]\ndev = "stripe==12.5.0"\n'),
+        ("pyproject.toml", PROJECT + "[tool]\nuv = 3\n[x]\na = " + "[" * 100_000),
+        ("pyproject.toml", PROJECT + "[x]\na = " + "9" * 5000),
+    ],
+)
+def test_a_broken_file_has_no_version(tmp_path: Path, name: str, text: str) -> None:
+    """Neither does it stop the run: each parser raises its own errors."""
+    assert _locked(tmp_path, name, text) == []
+
+
+def test_pipfile_lock(tmp_path: Path) -> None:
+    assert _locked(tmp_path, "Pipfile.lock", PIPFILE) == [("12.5.0", "Pipfile.lock", 7)]
+
+
+def test_pipfile_lock_in_both_sections(tmp_path: Path) -> None:
+    second = (
+        '"develop": {\n        "stripe": {\n            "version": "==14.4.1"\n        }\n    }'
+    )
+    text = PIPFILE.replace('"develop": {}', second)
+
+    assert _locked(tmp_path, "Pipfile.lock", text) == [
+        ("12.5.0", "Pipfile.lock", 7),
+        ("14.4.1", "Pipfile.lock", 14),
+    ]
+
+
+def test_pipfile_lock_on_one_line(tmp_path: Path) -> None:
+    text = '{"default": {"stripe": {"version": "==12.5.0"}}}'
+    assert _locked(tmp_path, "Pipfile.lock", text) == [("12.5.0", "Pipfile.lock", 1)]
+
+
+@pytest.mark.parametrize(
+    "entry",
+    [
+        '{"version": ">=12.5.0"}',
+        '{"version": "==12.*"}',
+        '{"version": "*"}',
+        '{"version": "==12.5.0", "git": "https://github.com/acme/stripe-python"}',
+        '{"version": "==12.5.0", "path": "./vendor/stripe"}',
+        '{"version": "==12.5.0", "file": "https://example.com/stripe.whl"}',
+    ],
+)
+def test_pipfile_lock_entries_that_name_no_published_release(tmp_path: Path, entry: str) -> None:
+    text = f'{{"default": {{"stripe": {entry}}}}}'
+    assert _locked(tmp_path, "Pipfile.lock", text) == []
+
+
+def test_pyproject_dependencies(tmp_path: Path) -> None:
+    assert _locked(tmp_path, "pyproject.toml", PROJECT) == [("12.5.0", "pyproject.toml", 5)]
+
+
+@pytest.mark.parametrize(
+    ("text", "line"),
+    [
+        ("[project.optional-dependencies]\npay = ['stripe[async] == 12.5.0 ; extra']\n", 2),
+        ('[dependency-groups]\nall = [{include-group = "pay"}]\npay = ["stripe==12.5.0"]\n', 3),
+    ],
+)
+def test_pyproject_extras_and_groups(tmp_path: Path, text: str, line: int) -> None:
+    assert _locked(tmp_path, "pyproject.toml", text) == [("12.5.0", "pyproject.toml", line)]
+
+
+def test_pyproject_lists_each_place(tmp_path: Path) -> None:
+    text = PROJECT + '\n[dependency-groups]\ndev = [\n    "stripe==14.4.1",\n]\n'
+    assert _locked(tmp_path, "pyproject.toml", text) == [
+        ("12.5.0", "pyproject.toml", 5),
+        ("14.4.1", "pyproject.toml", 10),
+    ]
+
+
+def test_pyproject_with_a_pin_that_is_no_dependency(tmp_path: Path) -> None:
+    """The line can't be told from the text, so the file is enough."""
+    text = PROJECT + '\n[tool.other]\nnote = "stripe==12.5.0"\n'
+    assert _locked(tmp_path, "pyproject.toml", text) == [("12.5.0", "pyproject.toml", 1)]
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        PROJECT.replace("==12.5.0", ">=12.5.0"),
+        PROJECT.replace("==12.5.0", "==12.*"),
+        PROJECT.replace("==12.5.0", "==12.5.0,<13"),
+        PROJECT.replace("==12.5.0", " @ git+https://github.com/acme/stripe-python"),
+        '[tool.poetry.dependencies]\nstripe = "==12.5.0"\n',
+        '[tool.uv]\ndev-dependencies = ["stripe==12.5.0"]\n',
+    ],
+)
+def test_pyproject_entries_that_are_not_read(tmp_path: Path, text: str) -> None:
+    assert _locked(tmp_path, "pyproject.toml", text) == []
+
+
+@pytest.mark.parametrize(
+    ("source", "read"),
+    [
+        ('{ git = "https://github.com/acme/stripe-python" }', False),
+        ('{ path = "../stripe" }', False),
+        ('{ url = "https://example.com/stripe.whl" }', False),
+        ("{ workspace = true }", False),
+        ('{ index = "internal" }', True),
+        ('[{ index = "internal" }, { path = "../stripe", marker = "x" }]', False),
+    ],
+)
+def test_a_uv_source_decides_what_is_installed(tmp_path: Path, source: str, read: bool) -> None:
+    """With one, uv installs the source and not the release the pin names."""
+    text = f"{PROJECT}\n[tool.uv.sources]\nstripe = {source}\n"
+    assert len(_locked(tmp_path, "pyproject.toml", text)) == read
+
+
+def test_a_requirements_directory(tmp_path: Path) -> None:
+    line = "stripe==12.5.0\n"
+    assert _locked(tmp_path, "docs/base.txt", line) == []
+    assert _locked(tmp_path, "requirements/old/base.txt", line) == []
+    assert _locked(tmp_path, "requirements/base.in", line) == []
+    assert _locked(tmp_path, "api/requirements/base.txt", line) == [
+        ("12.5.0", "api/requirements/base.txt", 1)
+    ]
+
+
+def test_a_root_named_requirements_is_no_requirements_directory(tmp_path: Path) -> None:
+    """What the checkout is called says nothing about the files in it."""
+    assert _locked(tmp_path / "requirements", "notes.txt", "stripe==12.5.0\n") == []
+
+
+@pytest.mark.parametrize("name", ["Pipfile.lock", "pyproject.toml", "requirements/base.txt"])
+def test_a_file_over_the_size_cap_is_skipped(
+    tmp_path: Path, name: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    text = {"Pipfile.lock": PIPFILE, "pyproject.toml": PROJECT}.get(name, "stripe==12.5.0\n")
+    assert len(_locked(tmp_path, name, text)) == 1
+    monkeypatch.setattr("apimend.tools.sdk_versions.MAX_LOCK_BYTES", 10)
+
+    with structlog.testing.capture_logs() as logs:
+        assert _locked(tmp_path, name, text) == []
+    assert [(e["file"], e["reason"]) for e in logs] == [(name, "too_large")]
 
 
 def test_a_lock_that_is_not_utf8_is_skipped(tmp_path: Path) -> None:

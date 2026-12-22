@@ -141,6 +141,7 @@ def set_versions(
                 header=bump.header,
                 from_version=bump.from_version,
                 to_version=bump.to_version,
+                also_from=bump.also_from,
             )
         except ToolError as exc:
             # The version stands; a test still pinning the old one fails it.
@@ -515,15 +516,16 @@ class StaticFixer:
                 header=header,
                 from_version=transform.from_version,
                 to_version=transform.to_version,
+                also_from=transform.also_from,
             )
         except ToolError as exc:
             return "unresolved", str(exc)
         if not edits:
             if every_operation:
-                return (
-                    "not_present",
-                    f"no {header} {transform.from_version} pinned in the code; nothing to bump",
-                )
+                old = transform.from_version
+                if transform.also_from:
+                    old += " (or an older version this release can start from)"
+                return "not_present", f"no {header} {old} pinned in the code; nothing to bump"
             return "unresolved", f"no {header} value {transform.from_version} found"
         try:
             updated = update_version_test_expectations(
@@ -531,6 +533,7 @@ class StaticFixer:
                 header=header,
                 from_version=transform.from_version,
                 to_version=transform.to_version,
+                also_from=transform.also_from,
             )
         except ToolError as exc:
             # The bump stands; a test still pinning the old version fails it.
@@ -550,19 +553,22 @@ class StaticFixer:
         status: SiteStatus,
         detail: str,
     ) -> list[tuple[Key, SiteStatus, str]]:
-        """The bump's outcome at each SDK pin: `applied` only where the old version is gone,
-        whatever the codemod rewrote elsewhere."""
+        """The bump's outcome at each SDK pin: `applied` only where no version it moves is
+        left, whatever the codemod rewrote elsewhere."""
         if not pins:
             return []
         left = {
-            (pin.file, pin.line)
+            (pin.file, pin.line): pin.version
             for pin in find_sdk_pins(
-                state.source_dir, header=header, version=transform.from_version
+                state.source_dir, header=header, versions=transform.from_versions
             )
         }
-        kept = f"still sets {transform.from_version}; change it by hand"
         return [
-            ((s.file, s.line, s.column), "unresolved", kept)
+            (
+                (s.file, s.line, s.column),
+                "unresolved",
+                f"still sets {left[s.file, s.line]}; change it by hand",
+            )
             if (s.file, s.line) in left
             else ((s.file, s.line, s.column), status, detail)
             for s in pins

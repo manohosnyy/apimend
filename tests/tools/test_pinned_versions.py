@@ -203,7 +203,7 @@ def test_sdk_pins_are_stripe_pythons_own_settings(tmp_path: Path) -> None:
         encoding="utf-8",
     )
 
-    pins = find_sdk_pins(tmp_path, header="stripe-version", version="2026-08-26.dahlia")
+    pins = find_sdk_pins(tmp_path, header="stripe-version", versions={"2026-08-26.dahlia"})
 
     # Not the header: a raw request sends it. Columns count characters, not bytes.
     assert [(p.name, p.line, p.column) for p in pins] == [
@@ -211,7 +211,11 @@ def test_sdk_pins_are_stripe_pythons_own_settings(tmp_path: Path) -> None:
         ("stripe_version", 5, 27),
     ]
     assert {p.name for p in pins} == SDK_PINS
-    assert find_sdk_pins(tmp_path, header="Acme-Version", version="2026-08-26.dahlia") == []
+    assert find_sdk_pins(tmp_path, header="Acme-Version", versions={"2026-08-26.dahlia"}) == []
+    both = {"2026-08-26.dahlia", "2025-09-30.clover"}
+    assert [
+        (p.line, p.version) for p in find_sdk_pins(tmp_path, header="Stripe-Version", versions=both)
+    ] == [(2, "2026-08-26.dahlia"), (5, "2026-08-26.dahlia"), (6, "2025-09-30.clover")]
 
 
 def test_stripe_patterns_need_stripe_among_the_providers() -> None:

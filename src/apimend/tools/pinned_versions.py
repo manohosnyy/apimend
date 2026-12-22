@@ -29,9 +29,10 @@ counts as set. `find_version_places` gives where the code could set one: next to
 `StripeClient(...)`.
 
 `detect` then chooses at most one release per provider: the bundled release whose
-`from_version` is the pin exactly. Several versions pinned: the oldest is the pin. No
-exact match: nothing is chosen, never a later release across a gap, and the reason says
-why. One release per provider per run, like Dependabot's one bump at a time.
+`from_version` is the pin, or that lists the pin in its `also_from` (an earlier version of
+the same named release). Several versions pinned: the oldest is the pin. No match: nothing
+is chosen, never a later release across a gap, and the reason says why. One release per
+provider per run, like Dependabot's one bump at a time.
 """
 
 from __future__ import annotations
@@ -450,8 +451,8 @@ def sdk_pins_in_source(source: str, file: str) -> list[SdkPin]:
     ]
 
 
-def find_sdk_pins(root: Path, *, header: str, version: str) -> list[SdkPin]:
-    """Where `root` sets `version` through the SDK of the provider whose version header is
+def find_sdk_pins(root: Path, *, header: str, versions: Collection[str]) -> list[SdkPin]:
+    """Where `root` sets one of `versions` through the SDK of the provider whose version header is
     `header`: stripe-python for `Stripe-Version`, none for any other."""
     if header.lower() != STRIPE_HEADER.lower():
         return []
@@ -459,7 +460,7 @@ def find_sdk_pins(root: Path, *, header: str, version: str) -> list[SdkPin]:
         pin
         for rel, source in iter_python_sources(root)
         for pin in sdk_pins_in_source(source, rel)
-        if pin.version == version
+        if pin.version in versions
     ]
 
 

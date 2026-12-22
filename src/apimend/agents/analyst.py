@@ -98,13 +98,13 @@ def _sdk_version(event: ChangeEvent, root: Path) -> _SdkVersion | None:
         return None
     where = f"{default.locked.file}:{default.locked.line}"
     by_hand = f'set `stripe.api_version = "{bump.to_version}"` by hand with the other changes'
-    if default.reason is not None and bump.from_version in default.versions:
+    if default.reason is not None and not bump.from_versions.isdisjoint(default.versions):
         place = "" if where in default.reason else f" ({where})"
         unclear = "the code sets no API version, and which one requests send isn't clear"
         return _SdkVersion(
             sites=[], note="", unmovable=f"{unclear}: {default.reason}{place}: {by_hand}"
         )
-    if default.api_version != bump.from_version:
+    if default.api_version not in bump.from_versions:
         return None
     sdk = f"{default.package} {default.locked.version}"
     sites = [
@@ -224,7 +224,7 @@ class StaticAnalyst:
             )
             for bump in bumps
             for pin in await asyncio.to_thread(
-                find_sdk_pins, root, header=bump.header or "", version=bump.from_version
+                find_sdk_pins, root, header=bump.header or "", versions=bump.from_versions
             )
         ]
         others = [

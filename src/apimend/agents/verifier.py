@@ -209,7 +209,7 @@ def transform_violations(
                         to_spec,
                         operation=operation,
                         header=t.header,
-                        from_value=t.from_version,
+                        from_values=t.from_versions,
                     )
                 elif isinstance(t, ChangeAuthHeaderSpec):
                     found += find_stale_auth(
@@ -305,7 +305,7 @@ def transform_violations(
                     to_spec,
                     operation=operation,
                     header=t.header,
-                    from_value=t.from_version,
+                    from_values=t.from_versions,
                 )
     return found
 
@@ -435,7 +435,7 @@ class StaticVerifier:
                 if not isinstance(bump, BumpVersionSpec) or bump.header is None:
                     continue
                 old = await asyncio.to_thread(
-                    find_sdk_pins, root, header=bump.header, version=bump.from_version
+                    find_sdk_pins, root, header=bump.header, versions=bump.from_versions
                 )
                 left += [
                     f"{p.file}:{p.line} still sets {p.name} to {p.version}"

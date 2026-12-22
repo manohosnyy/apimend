@@ -18,7 +18,7 @@ from __future__ import annotations
 
 import re
 from collections import Counter
-from collections.abc import Iterable, Sequence
+from collections.abc import Collection, Iterable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -277,7 +277,7 @@ def apply_replace_operation(
 @dataclass
 class _Bump:
     header: str
-    from_version: str
+    from_versions: frozenset[str]
     to_version: str
     nodes: dict[int, cst.CSTNode] = field(default_factory=dict[int, cst.CSTNode])
     lines: list[int] = field(default_factory=list[int])
@@ -292,10 +292,10 @@ def _string_value(node: cst.BaseExpression) -> str | None:
 
 
 def _versioned(value: cst.BaseExpression, bump: _Bump, line: int) -> None:
-    """Rewrite `value` if it is the old version literal; remember it if it is a name."""
+    """Rewrite `value` if it is an old version literal; remember it if it is a name."""
     if not _VERSION_SAFE.fullmatch(bump.to_version):
         return
-    if isinstance(value, cst.SimpleString) and _string_value(value) == bump.from_version:
+    if isinstance(value, cst.SimpleString) and _string_value(value) in bump.from_versions:
         quote = value.quote
         bump.nodes[id(value)] = value.with_changes(
             value=f"{value.prefix}{quote}{bump.to_version}{quote}"
@@ -348,7 +348,7 @@ def _module_constants(module: cst.Module) -> dict[str, list[cst.SimpleString]]:
 def _rewrite_constant(wrapper: MetadataWrapper, bump: _Bump, name: str) -> bool:
     positions = wrapper.resolve(PositionProvider)
     values = _module_constants(wrapper.module).get(name, [])
-    if len(values) != 1 or _string_value(values[0]) != bump.from_version:
+    if len(values) != 1 or _string_value(values[0]) not in bump.from_versions:
         return False
     _versioned(values[0], bump, positions[values[0]].start.line)
     return True
@@ -402,22 +402,35 @@ def _bump_source(source: str, bump: _Bump) -> tuple[str, list[str]]:
 
 
 def bump_version_in_source(
-    source: str, *, header: str, from_version: str, to_version: str
+    source: str,
+    *,
+    header: str,
+    from_version: str,
+    to_version: str,
+    also_from: Collection[str] = (),
 ) -> tuple[str, list[int]]:
-    """Rewrite the version sent in `header` in one file; return it and the edited lines."""
-    bump = _Bump(header, from_version, to_version)
+    """Rewrite the version sent in `header` in one file, from `from_version` or one of
+    `also_from`; return it and the edited lines."""
+    bump = _Bump(header, frozenset({from_version, *also_from}), to_version)
     new, _follow = _bump_source(source, bump)
     return new, sorted(bump.lines)
 
 
 def apply_bump_version(
-    repo_dir: Path, *, header: str, from_version: str, to_version: str
+    repo_dir: Path,
+    *,
+    header: str,
+    from_version: str,
+    to_version: str,
+    also_from: Collection[str] = (),
 ) -> list[tuple[str, int]]:
-    """Bump the version header across the repo's Python files; return (file, line) edits."""
+    """Bump the version header across the repo's Python files, from `from_version` or one of
+    `also_from`; return (file, line) edits."""
+    old = frozenset({from_version, *also_from})
     edits: list[tuple[str, int]] = []
     follows: set[str] = set()
     for file, source in iter_python_sources(repo_dir):
-        bump = _Bump(header, from_version, to_version)
+        bump = _Bump(header, old, to_version)
         new, follow = _bump_source(source, bump)
         follows.update(follow)
         if new != source:
@@ -430,7 +443,7 @@ def apply_bump_version(
             continue
         path = safe_path(repo_dir, file)
         source = _read(path, file)
-        bump = _Bump(header, from_version, to_version)
+        bump = _Bump(header, old, to_version)
         wrapper = _parse(source)
         if _rewrite_constant(wrapper, bump, name):
             path.write_text(_apply(wrapper, bump.nodes), encoding="utf-8")
@@ -484,20 +497,26 @@ class _VersionExpectations(cst.CSTVisitor):
 
 
 def update_version_test_expectations(
-    repo_dir: Path, *, header: str, from_version: str, to_version: str
+    repo_dir: Path,
+    *,
+    header: str,
+    from_version: str,
+    to_version: str,
+    also_from: Collection[str] = (),
 ) -> list[tuple[str, int]]:
-    """After a bump, rewrite test assertions that compare the `header` value with the
-    old version literal, in test files only (`code_search.is_test_file`: never
-    `conftest.py`); the `(file, line)` of each. It can't tell the provider's assertion
-    from another API's that sends the same header and version; such a rewrite fails that
-    test, so the change is not verified and goes to a human. A test file that can't be
-    read or parsed is left alone (logged by name)."""
+    """After a bump, rewrite test assertions that compare the `header` value with an old
+    version literal (`from_version` or one of `also_from`), in test files only
+    (`code_search.is_test_file`: never `conftest.py`); the `(file, line)` of each. It can't
+    tell the provider's assertion from another API's that sends the same header and version;
+    such a rewrite fails that test, so the change is not verified and goes to a human. A
+    test file that can't be read or parsed is left alone (logged by name)."""
+    old = frozenset({from_version, *also_from})
     found: list[tuple[str, int]] = []
     for path in iter_python_files(repo_dir):
         file = path.relative_to(repo_dir).as_posix()
         if not is_test_file(file):
             continue
-        bump = _Bump(header, from_version, to_version)
+        bump = _Bump(header, old, to_version)
         try:
             if path.stat().st_size > MAX_SOURCE_BYTES:
                 _log.warning("version_tests.skipped", file=file, reason="too large")

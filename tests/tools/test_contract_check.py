@@ -347,10 +347,30 @@ def test_stale_version_header_is_a_violation(spec: dict[str, Any]) -> None:
         spec,
         operation=CREATE_CHARGE,
         header="Acme-Version",
-        from_value="2026-05-01",
+        from_values={"2026-05-01"},
     )
 
     assert "Acme-Version" in violation.message
+
+
+def test_a_stale_version_header_is_named_by_the_version_sent(spec: dict[str, Any]) -> None:
+    sent = [
+        _get(f"{API}/v1/charges/ch_1").model_copy(update={"headers": {"Acme-Version": version}})
+        for version in ("2026-03-01", "2026-05-01", "2026-11-01")
+    ]
+
+    found = find_stale_header(
+        sent,
+        spec,
+        operation=AnyOperation(),
+        header="Acme-Version",
+        from_values={"2026-05-01", "2026-03-01"},
+    )
+
+    assert [v.message for v in found] == [
+        f"still sends Acme-Version {version}, which this migration replaces"
+        for version in ("2026-03-01", "2026-05-01")
+    ]
 
 
 def test_stale_version_header_for_any_operation_names_each_request(
@@ -370,7 +390,7 @@ def test_stale_version_header_for_any_operation_names_each_request(
         spec,
         operation=AnyOperation(),
         header="Acme-Version",
-        from_value="2026-05-01",
+        from_values={"2026-05-01"},
     )
 
     # Every request to the provider that still sends the old version, each under the

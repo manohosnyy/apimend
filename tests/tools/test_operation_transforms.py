@@ -164,6 +164,30 @@ def test_bump_version_ignores_same_literal_elsewhere() -> None:
     assert lines == []
 
 
+def test_bump_version_rewrites_each_version_it_can_start_from() -> None:
+    source = _src(
+        """
+        V = "2026-03-01"
+        A = {"Acme-Version": "2026-04-01"}
+        B = {"Acme-Version": "2026-05-01"}
+        C = {"Acme-Version": V}
+        D = {"Acme-Version": "2026-02-01"}
+        """
+    )
+
+    new, lines = bump_version_in_source(
+        source,
+        header="Acme-Version",
+        from_version="2026-05-01",
+        to_version="2026-11-01",
+        also_from=["2026-03-01", "2026-04-01"],
+    )
+
+    assert lines == [1, 2, 3]
+    assert new.count("2026-11-01") == 3
+    assert 'D = {"Acme-Version": "2026-02-01"}' in new
+
+
 def test_apply_bump_version_follows_an_imported_constant(tmp_path: Path) -> None:
     pkg = tmp_path / "shop"
     pkg.mkdir()
@@ -174,7 +198,11 @@ def test_apply_bump_version_follows_an_imported_constant(tmp_path: Path) -> None
     )
 
     edits = apply_bump_version(
-        tmp_path, header="Acme-Version", from_version="2026-05-01", to_version="2026-11-01"
+        tmp_path,
+        header="Acme-Version",
+        from_version="2026-08-01",
+        to_version="2026-11-01",
+        also_from=("2026-05-01",),
     )
 
     assert edits == [("shop/versions.py", 1)]
@@ -388,6 +416,22 @@ def test_version_test_expectations_rewrite_equality_assertions(tmp_path: Path) -
     assert 'sent.headers["Acme-Version"] != "2026-05-01"' in text
     assert 'sent.headers["Other"] == "2026-05-01"' in text
     assert 'sent.headers["Acme-Version"] == "2025-01-01"' in text
+
+
+def test_version_test_expectations_cover_each_version_a_bump_starts_from(tmp_path: Path) -> None:
+    test = tmp_path / "test_client.py"
+    test.write_text('def test(r):\n    assert r.headers["Acme-Version"] == "2026-03-01"\n')
+
+    found = update_version_test_expectations(
+        tmp_path,
+        header="Acme-Version",
+        from_version="2026-05-01",
+        to_version="2026-11-01",
+        also_from=("2026-03-01",),
+    )
+
+    assert found == [("test_client.py", 2)]
+    assert '== "2026-11-01"' in test.read_text()
 
 
 def test_version_test_expectations_touch_test_files_only(tmp_path: Path) -> None:

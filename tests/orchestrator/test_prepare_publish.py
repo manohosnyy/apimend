@@ -354,6 +354,45 @@ def test_a_past_release_fixes_the_code_and_leaves_the_version(
     assert _git(sample_git_repo, "log", "-1", "--format=%s", fixed.commit).strip() == subject
 
 
+@pytest.mark.parametrize("header", [True, False])
+def test_a_fix_for_a_version_the_code_does_not_send_is_a_draft_that_says_so(
+    sample_git_repo: Path, sample_python: Path, remote: Path, header: bool
+) -> None:
+    """An `auto` change, verified, with `autonomy: pr`: only the version holds it back."""
+    if not header:
+        for name, line in (
+            ("acme_shop/acmepay.py", '        "Acme-Version": ACME_VERSION,\n'),
+            ("tests/test_billing.py", '    assert sent.headers["Acme-Version"] == "2026-05-01"\n'),
+        ):
+            path = sample_git_repo / name
+            source = path.read_text(encoding="utf-8")
+            assert line in source
+            path.write_text(source.replace(line, ""), encoding="utf-8")
+        identity = ["-c", "user.name=t", "-c", "user.email=t@example.com"]
+        _git(sample_git_repo, *identity, "commit", "-q", "-am", "send no version")
+    manifest = _with_bump(load_manifest(MANIFEST))
+    versioning = manifest.provider.versioning.model_copy(
+        update={"default_version": "2026-05-01", "hosts": ["api.acmepay.example"]}
+    )
+    provider = manifest.provider.model_copy(update={"versioning": versioning})
+    manifest = manifest.model_copy(update={"provider": provider})
+
+    prepared = _prepare(
+        sample_git_repo,
+        sample_python,
+        FakeGitHub(),
+        remote,
+        manifest=manifest,
+        config=ApimendConfig(autonomy="pr"),
+    )
+
+    [pr] = prepared.plan.pull_requests
+    assert "payment_method" in pr.diff
+    assert pr.draft is not header
+    reason = "your code sends no Acme-Version, so AcmePay uses 2026-05-01: send 2026-11-01 when"
+    assert (reason in pr.body) is not header
+
+
 @pytest.mark.parametrize("case", ["too-many-issues", "long-issue-body"])
 def test_prepare_turns_plan_limits_into_a_tool_error(
     sample_git_repo: Path,

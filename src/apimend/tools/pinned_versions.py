@@ -586,6 +586,12 @@ def find_sent_versions(
     return [default.api_version], default
 
 
+def names_version_header(root: Path, header: str) -> bool:
+    """Whether any file under `root` names `header`: the code then sets a version, readable
+    or not."""
+    return any(_names_header(source, header.lower()) for _, source in iter_python_sources(root))
+
+
 def _names_header(source: str, header: str) -> bool:
     """Whether a string in `source` is the name `header`, in any case; also when the text has
     it and the file can't be parsed."""
@@ -619,11 +625,11 @@ def find_assumed_version(
 ) -> AssumedVersion | None:
     """`version`, the default of the provider that serves `hosts`, with the first call under
     `root` it is assumed for. None when no `requests` or `httpx` call is known to go there,
-    or when any file names `header`: the code then sets a version, readable or not."""
+    or when the code sets a version (`names_version_header`)."""
+    if names_version_header(root, header):
+        return None
     found: AssumedVersion | None = None
     for rel, source in iter_python_sources(root):
-        if _names_header(source, header.lower()):
-            return None
         line = _default_version_call(source, rel, hosts)
         if line is not None and (found is None or rel < found.file):
             found = AssumedVersion(version=version, file=rel, line=line)

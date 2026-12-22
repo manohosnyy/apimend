@@ -326,6 +326,21 @@ DETERMINISTIC_TRANSFORMS: frozenset[str] = frozenset(
 WEBHOOK_CODEMODS: frozenset[str] = frozenset({"payload_shape_change"})
 
 
+class DefaultVersion(BaseModel):
+    """The version a provider uses for a request that sends no `header`, on its `hosts`."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    provider_name: str
+    header: str
+    version: str
+    hosts: tuple[str, ...]
+
+    # Pydantic generates this for frozen models; declared so type checkers see it.
+    def __hash__(self) -> int:
+        return hash((self.provider_name, self.header, self.version, self.hosts))
+
+
 class ChangeEvent(BaseModel):
     """A manifest change, flattened for the rest of the pipeline."""
 
@@ -352,3 +367,4 @@ class ChangeEvent(BaseModel):
     transforms: list[TransformSpec] = Field(default_factory=list[TransformSpec])
     guidance: str | None = None
     content_digest: str = ""
+    default_version: DefaultVersion | None = None  # the provider's, when it documents one

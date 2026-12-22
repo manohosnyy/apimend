@@ -41,6 +41,7 @@ from apimend.models import (
     BumpVersionSpec,
     CallSite,
     ChangeEvent,
+    DefaultVersion,
     ImpactReport,
     OperationRef,
     RunState,
@@ -64,9 +65,11 @@ from apimend.tools.pinned_versions import (
     SDK_PINS,
     SDK_PLACES,
     SdkDefault,
+    find_assumed_version,
     find_sdk_pins,
     find_sent_versions,
     find_version_places,
+    names_version_header,
 )
 from apimend.tools.repo_files import Mention, RepoFiles
 from apimend.tools.webhook_resolver import WebhookHandler, find_webhook_handlers
@@ -139,14 +142,40 @@ def _sdk_version(
     return _SdkVersion(sites=sites, note=note, unmovable=unmovable)
 
 
+def _assumed_reason(event: ChangeEvent, default: DefaultVersion) -> str:
+    return (
+        f"your code sends no {default.header}, so {default.provider_name} uses "
+        f"{default.version}: send {event.to_version} when you merge this"
+    )
+
+
 class StaticAnalyst:
     def __init__(self, spec: SpecIndex) -> None:
         self._spec = spec
         self._calls: dict[Path, tuple[list[HttpCall], list[ResolvedCall]]] = {}
         self._sdk: dict[tuple[Path, tuple[str, ...]], list[SdkCall]] = {}
         self._webhooks: dict[tuple[Path, str], tuple[list[WebhookHandler], list[str]]] = {}
+        self._assumed: dict[tuple[Path, DefaultVersion], bool] = {}
 
     async def analyze(self, event: ChangeEvent, state: RunState) -> ImpactReport:
+        report = await self._analyze(event, state)
+        default, root = event.default_version, state.source_dir
+        if default is None:
+            return report
+        if (root, default) not in self._assumed:
+            found = await asyncio.to_thread(
+                find_assumed_version,
+                root,
+                header=default.header,
+                version=default.version,
+                hosts=default.hosts,
+            )
+            self._assumed[root, default] = found is not None
+        if not self._assumed[root, default]:
+            return report
+        return report.model_copy(update={"assumed_version": _assumed_reason(event, default)})
+
+    async def _analyze(self, event: ChangeEvent, state: RunState) -> ImpactReport:
         if isinstance(event.operation, WebhookRef):
             return await self._analyze_webhook(event, event.operation, state.source_dir)
         if isinstance(event.operation, SdkRef):
@@ -539,7 +568,16 @@ class LLMAnalyst:
             claimed=len(findings.sites),
             kept=len(sites) - len(static.call_sites),
         )
-        return static.model_copy(update={"call_sites": sites})
+        assumed, default = static.assumed_version, event.default_version
+        # No URL in the source may show the host while the model found a call that goes there.
+        if (
+            assumed is None
+            and default is not None
+            and any(s.found_by == "llm" for s in sites)
+            and not await asyncio.to_thread(names_version_header, root, default.header)
+        ):
+            assumed = _assumed_reason(event, default)
+        return static.model_copy(update={"call_sites": sites, "assumed_version": assumed})
 
     def _leads(self, files: RepoFiles, event: ChangeEvent) -> tuple[list[Mention], list[Mention]]:
         needles: list[str] = []

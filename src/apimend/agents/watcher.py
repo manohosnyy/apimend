@@ -42,6 +42,7 @@ from apimend.models import (
     ChangeEnumSpec,
     ChangeEvent,
     ChangeTypeSpec,
+    DefaultVersion,
     ErrorContractChangeSpec,
     Fixability,
     Location,
@@ -114,6 +115,17 @@ def event_for(manifest: Manifest, change: Change) -> ChangeEvent:
     # says which version it replaces there.
     release_wide = isinstance(change.target.ref, AnyOperation)
     also_from = tuple(manifest.release.also_from) if release_wide else ()
+    versioning = manifest.provider.versioning
+    default = (
+        DefaultVersion(
+            provider_name=manifest.provider.name,
+            header=versioning.header,
+            version=versioning.default_version,
+            hosts=tuple(versioning.hosts),
+        )
+        if versioning.default_version is not None and versioning.header is not None
+        else None
+    )
     return ChangeEvent(
         change_id=change.id,
         provider=manifest.provider.id,
@@ -136,6 +148,7 @@ def event_for(manifest: Manifest, change: Change) -> ChangeEvent:
         transforms=[_spec(t, also_from) for t in change.migration.transforms],
         guidance=change.migration.guidance,
         content_digest=change_digest(change),
+        default_version=default,
     )
 
 

@@ -72,7 +72,8 @@ Every change of the release is listed by its id, with the operation it affects a
 another change. `scan` makes no edits. Without a model it also prints
 `note: LLM analysis off: no model chosen`: the deterministic analysis above needs none.
 
-If `detect` finds no next release, it says why. `apimend registry list` shows every bundled
+If `detect` finds no next release, it says why. A repo that calls GitHub and sends no version gets
+GitHub's default one, `2022-11-28`. `apimend registry list` shows every bundled
 manifest, and `scan` takes any of those ids. OpenAI's API has no version to detect, so pick its
 manifest from that list.
 

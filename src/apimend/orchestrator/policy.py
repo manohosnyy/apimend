@@ -136,9 +136,10 @@ def route(
     autonomy: Autonomy,
     llm_found: bool = False,
     unfollowed: Sequence[str] = (),
+    assumed: str | None = None,
 ) -> Decision:
     """The action for one change and the reasons that bound it. `unfollowed`: the
-    change's `unfollowed_notes`."""
+    change's `unfollowed_notes`. `assumed`: the release's `assumed_version`."""
     if call_sites == 0 and unfollowed:
         n = len(unfollowed)
         noun = "handler reference" if n == 1 else "handler references"
@@ -158,6 +159,7 @@ def route(
         _trust_cap(event),
         _llm_cap(event, patch, llm_found),
         _verifier_cap(event, patch, verification),
+        *([("draft_pr", assumed)] if assumed is not None else []),
         (autonomy, f"autonomy `{autonomy}`"),
     ]
     return _decision(event, caps)
@@ -307,6 +309,8 @@ def route_all(
     llm_found = {
         r.change_id for r in state.impacts if any(s.found_by == "llm" for s in r.call_sites)
     }
+    # The fixes of a release are for its new version, so what holds for one holds for all.
+    assumed = next((i.assumed_version for i in state.impacts if i.assumed_version), None)
     decisions = [
         route(
             event,
@@ -316,6 +320,7 @@ def route_all(
             autonomy=autonomy,
             llm_found=event.change_id in llm_found,
             unfollowed=unfollowed_notes(event, impacts.get(event.change_id)),
+            assumed=assumed,
         )
         for event in state.events
     ]

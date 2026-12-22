@@ -220,7 +220,8 @@ finds no plan for the new attempt and fails. `command: run` is gone from the Act
 
 - `manifests`: every id to run;
 - `static`: those of them to run with `analysis: static` (see
-  [Releases your version is already past](#releases-your-version-is-already-past)).
+  [Releases your version is already past](#releases-your-version-is-already-past) and
+  [When your code names no GitHub version](#when-your-code-names-no-github-version)).
 
 ## Let apimend pick the manifest
 
@@ -282,12 +283,41 @@ From the pin it chooses at most one next release per provider:
   Stripe broke in `2025-03-31.basil`. Once you have moved to a `basil` version yourself, `detect`
   goes on from there;
 - on the newest bundled version, or a later one: nothing, since no later release is bundled;
-- nothing pinned for a provider: nothing for it, no default version is assumed. OpenAI's API
-  has no version to pin, so it is never detected.
+- nothing pinned for a provider: nothing for it, unless the provider documents the version it
+  then uses, as GitHub does (next section). OpenAI's API has no version to pin, so it is never
+  detected.
 
 One next release per run, like Dependabot's one bump at a time: once the pin in your code moves
 to that release's `to_version`, the next run picks the release after it. `--json` prints only the
 ids, such as `["acmepay/acmepay-2026-11-01"]`, or `[]`.
+
+### When your code names no GitHub version
+
+GitHub treats a request with no `X-GitHub-Api-Version` header as
+[`2022-11-28`](https://docs.github.com/en/rest/about-the-rest-api/api-versions). When your code
+calls `api.github.com` with `requests` or `httpx` and never names that header, `detect` takes that
+version:
+
+```text
+$ apimend registry detect . --check
+github: 2022-11-28, GitHub's default; the code sends no X-GitHub-Api-Version (bot.py:4)
+  next release: github/github-2026-03-10
+  affects your code: github/github-2026-03-10 (1 call site)
+```
+
+That is weaker evidence than a version in your code, so `detect` picks the release only with
+`--check`, and only when the scan finds an affected call. It assumes nothing when:
+
+- a string in any of your Python files is the header's name, even if apimend can't read the
+  version sent with it;
+- every call goes to `/graphql`, to another host (GitHub Enterprise Server, say) or to a URL the
+  scan can't read, such as one built from a client's `base_url`.
+
+The PR is at most a draft, whatever your `autonomy`: the fix is checked against the new version,
+which your code doesn't ask for yet. The PR says what to do: "your code sends no
+X-GitHub-Api-Version, so GitHub uses 2022-11-28: send 2026-03-10 when you merge this". apimend
+doesn't add the header for you, and it can't see one that is set outside your Python files, in a
+config file or a proxy. Nothing is assumed for Stripe, whose default depends on your account.
 
 ### Releases your version is already past
 

@@ -27,7 +27,7 @@ from apimend.agents.analyst import (
 from apimend.agents.base import MAX_REQUEST_INPUT_TOKENS, RunBudget
 from apimend.agents.repo_tools import sanitize
 from apimend.agents.watcher import StaticWatcher
-from apimend.models import CallSite, ChangeEvent, ImpactReport, RunState
+from apimend.models import CallSite, ChangeEvent, DefaultVersion, ImpactReport, RunState
 from apimend.registry.loader import load_manifest
 from apimend.tools.openapi_spec import load_spec
 from apimend.tools.repo_files import RepoFiles
@@ -446,3 +446,45 @@ def test_an_sdk_call_that_cannot_send_the_removed_field_is_never_a_site(repo: Pa
 
     found = [(s.line, s.found_by) for s in report.call_sites if s.file == "sdk.py"]
     assert found == [(7, "static"), (8, "llm")]
+
+
+# The only call to the API goes through the wrapper, so no URL in the source shows the host.
+WRAPPED = (
+    "from client import AcmeClient\n\n"
+    "def pay(s):\n"
+    '    return AcmeClient(BASE).post("/v1/charges", json={"source": s})\n'
+)
+
+
+@pytest.mark.parametrize(
+    ("app", "sites", "assumed"),
+    [
+        (WRAPPED, [("app.py", 4)], True),
+        (WRAPPED, [], False),  # nothing shows that the code calls the API
+        (WRAPPED + 'HEADER = "Acme-Version"\n', [("app.py", 4)], False),
+        (APP, [], True),
+    ],
+)
+def test_a_version_is_assumed_for_a_call_only_the_model_found(
+    repo: Path, app: str, sites: list[tuple[str, int]], assumed: bool
+) -> None:
+    (repo / "app.py").write_text(app, encoding="utf-8")
+    default = DefaultVersion(
+        provider_name="AcmePay",
+        header="Acme-Version",
+        version="2026-05-01",
+        hosts=("api.acmepay.example",),
+    )
+    event = _event(repo).model_copy(update={"default_version": default})
+    script = _answer([_site(file, line) for file, line in sites])
+    analyst = LLMAnalyst(load_spec(OLD_SPEC), model=FunctionModel(script), budget=RunBudget(1))
+
+    report = asyncio.run(analyst.analyze(event, RunState(repo=repo)))
+
+    assert [(s.file, s.line) for s in report.call_sites if s.found_by == "llm"] == sites
+    assert report.assumed_version == (
+        "your code sends no Acme-Version, so AcmePay uses 2026-05-01: "
+        "send 2026-11-01 when you merge this"
+        if assumed
+        else None
+    )

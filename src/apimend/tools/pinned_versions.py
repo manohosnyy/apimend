@@ -33,6 +33,10 @@ counts as set. `find_version_places` gives where the code could set one: next to
 the same named release). Several versions pinned: the oldest is the pin. No match: nothing
 is chosen, never a later release across a gap, and the reason says why. One release per
 provider per run, like Dependabot's one bump at a time.
+
+It also lists the releases the pin is already past (`Detection.past`): the version moved, by
+hand or with an SDK upgrade, but the code may still be written for the older one. Whether
+it is takes a scan, which is not done here: this module stays offline.
 """
 
 from __future__ import annotations
@@ -139,6 +143,9 @@ class Detection(BaseModel):
     next_release: str | None  # a registry id
     reason: str | None  # set exactly when `next_release` is None
     sdk: SdkDefault | None = None  # set when the code sets no version: `pins` is empty
+    # Registry ids of the releases that end at `pin` or before it, oldest first. The version
+    # moved past them, which doesn't say the code did.
+    past: tuple[str, ...] = ()
 
 
 def _class_binds(cls: ast.ClassDef, name: str) -> bool:
@@ -578,6 +585,16 @@ def _is_past(pin: str, version: str) -> bool:
     return pin == version or (pinned is not None and date is not None and pinned >= date)
 
 
+def past_releases(pin: str, releases: Sequence[BundledRelease]) -> tuple[str, ...]:
+    """The registry ids of `releases` (one provider's) that end at `pin` or before it,
+    oldest first; none for a pin with no date."""
+    if version_date(pin) is None:
+        return ()
+    dated = [(date, r) for r in releases if (date := version_date(r.to_version)) is not None]
+    past = [(date, r.id) for date, r in dated if _is_past(pin, r.to_version)]
+    return tuple(release_id for _, release_id in sorted(past))
+
+
 def next_release(
     provider: str, pin: str, releases: Sequence[BundledRelease]
 ) -> tuple[str | None, str | None]:
@@ -627,16 +644,24 @@ def detect(
         else:
             chosen, reason = next_release(provider, pin, by_provider[provider])
         detections.append(
-            Detection(provider=provider, pins=found, pin=pin, next_release=chosen, reason=reason)
+            Detection(
+                provider=provider,
+                pins=found,
+                pin=pin,
+                next_release=chosen,
+                reason=reason,
+                past=past_releases(pin, by_provider[provider]) if pin is not None else (),
+            )
         )
     for provider in sorted(by_provider.keys() - pins.keys()):
         sdk = sdk_for(sdks, provider)
         default = _sdk_default(root, sdk, unread.get(provider)) if sdk is not None else None
         if default is None:
             continue
-        chosen, reason = None, default.reason
+        chosen, reason, past = None, default.reason, ()
         if default.api_version is not None:
             chosen, reason = next_release(provider, default.api_version, by_provider[provider])
+            past = past_releases(default.api_version, by_provider[provider])
         detections.append(
             Detection(
                 provider=provider,
@@ -645,6 +670,7 @@ def detect(
                 next_release=chosen,
                 reason=reason,
                 sdk=default,
+                past=past,
             )
         )
     return sorted(detections, key=lambda d: d.provider)

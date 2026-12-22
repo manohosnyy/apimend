@@ -19,6 +19,15 @@ def _repo(tmp_path: Path, **files: str) -> Path:
     return tmp_path
 
 
+def _past(*versions: str) -> str:
+    """The lines on the bundled Stripe releases a repo is already past."""
+    ids = ", ".join(f"stripe/stripe-{version}" for version in versions)
+    return f"  already past: {ids}\n  run with --check to see whether they still affect your code\n"
+
+
+CLOVER, DAHLIA, ENDIVE = "2025-09-30.clover", "2026-03-25.dahlia", "2026-09-30.endive"
+
+
 def test_text_names_the_pin_its_place_and_the_next_release() -> None:
     result = runner.invoke(app, ["registry", "detect", str(SAMPLE_REPO)])
 
@@ -53,7 +62,7 @@ def test_text_and_json_for_several_providers(tmp_path: Path) -> None:
         "github: pinned to 2022-11-28 at gh.py:1\n"
         "  next release: github/github-2026-03-10\n"
         "stripe: pinned to 2026-02-25.clover at pay.py:2\n"
-        "  next release: stripe/stripe-2026-03-25.dahlia\n"
+        "  next release: stripe/stripe-2026-03-25.dahlia\n" + _past(CLOVER)
     )
     assert as_json.output == '["github/github-2026-03-10", "stripe/stripe-2026-03-25.dahlia"]\n'
 
@@ -65,7 +74,7 @@ def test_a_pin_within_a_named_release_takes_the_next_one(tmp_path: Path) -> None
 
     assert result.output == (
         "stripe: pinned to 2025-11-17.clover at a.py:1\n"
-        "  next release: stripe/stripe-2026-03-25.dahlia\n"
+        "  next release: stripe/stripe-2026-03-25.dahlia\n" + _past(CLOVER)
     )
 
 
@@ -102,7 +111,23 @@ def test_no_later_release_is_bundled(tmp_path: Path) -> None:
 
     assert result.output.endswith(
         "  no next release: no later stripe release is bundled: "
-        "the newest goes to 2026-09-30.endive\n"
+        "the newest goes to 2026-09-30.endive\n" + _past(CLOVER, DAHLIA, ENDIVE)
+    )
+
+
+def test_a_repo_past_every_release_is_told_which_and_how_to_check_them(tmp_path: Path) -> None:
+    lock = "\n" * 99 + "stripe==17.1.0\n"
+    repo = _repo(tmp_path, **{"pay.py": KEY, "requirements.txt": lock})
+
+    assert _detect(repo) == (
+        "stripe: 2026-11-18.endive, pinned by SDK stripe 17.1.0 (requirements.txt:100); "
+        "the code sets none\n"
+        "  no next release: no later stripe release is bundled: the newest goes to "
+        "2026-09-30.endive\n"
+        "  already past: stripe/stripe-2025-09-30.clover, stripe/stripe-2026-03-25.dahlia, "
+        "stripe/stripe-2026-09-30.endive\n"
+        "  run with --check to see whether they still affect your code\n",
+        [],
     )
 
 
@@ -147,7 +172,7 @@ def test_no_version_in_the_code_takes_the_locked_sdks(tmp_path: Path) -> None:
     assert _detect(repo) == (
         "stripe: 2026-02-25.clover, pinned by SDK stripe 14.4.1 (requirements.txt:1); "
         "the code sets none\n"
-        "  next release: stripe/stripe-2026-03-25.dahlia\n",
+        "  next release: stripe/stripe-2026-03-25.dahlia\n" + _past(CLOVER),
         ["stripe/stripe-2026-03-25.dahlia"],
     )
 
@@ -168,7 +193,7 @@ def test_a_version_in_the_code_wins_over_the_sdks(tmp_path: Path) -> None:
 
     assert _detect(repo) == (
         "stripe: pinned to 2026-08-26.dahlia at pay.py:3\n"
-        "  next release: stripe/stripe-2026-09-30.endive\n",
+        "  next release: stripe/stripe-2026-09-30.endive\n" + _past(CLOVER, DAHLIA),
         ["stripe/stripe-2026-09-30.endive"],
     )
 

@@ -1520,6 +1520,9 @@ def _detection_lines(detection: Detection) -> list[str]:
         lines.append(f"  next release: {detection.next_release}")
     else:
         lines.append(f"  no next release: {sanitize(detection.reason or '', 1000)}")
+    if detection.past:
+        lines.append(f"  already past: {', '.join(detection.past)}")
+        lines.append("  run with --check to see whether they still affect your code")
     return lines
 
 

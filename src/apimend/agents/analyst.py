@@ -79,23 +79,34 @@ class _SdkVersion:
 
     sites: list[CallSite]  # where the code can set it
     note: str
-    unmovable: str | None  # set when there is no such place
+    unmovable: str | None  # why no edit can: no such place, or no telling what is sent
 
 
 def _sdk_version(event: ChangeEvent, root: Path) -> _SdkVersion | None:
     """For a release's version bump, the places to write the new version in a repo that
-    sets none: those where the code gives the SDK its key (`find_version_places`). None
-    when the code sets a version, the locked SDK sends another one, or nothing uses it."""
+    sets none: those where the code gives the SDK its key (`find_version_places`). When
+    its files lock several releases and only some send the version the bump moves, there is
+    none: which one runs isn't known. None when the code sets a version, the locked SDK
+    sends another one, or nothing uses it."""
     bump = next((t for t in event.transforms if isinstance(t, BumpVersionSpec) and t.header), None)
     if bump is None or bump.header is None:
         return None
     default = find_sdk_default(
         root, provider=event.provider, header=bump.header, sdks=load_sdk_pins()
     )
-    if default is None or default.api_version != bump.from_version:
+    if default is None:
+        return None
+    where = f"{default.locked.file}:{default.locked.line}"
+    by_hand = f'set `stripe.api_version = "{bump.to_version}"` by hand with the other changes'
+    if default.reason is not None and bump.from_version in default.versions:
+        place = "" if where in default.reason else f" ({where})"
+        unclear = "the code sets no API version, and which one requests send isn't clear"
+        return _SdkVersion(
+            sites=[], note="", unmovable=f"{unclear}: {default.reason}{place}: {by_hand}"
+        )
+    if default.api_version != bump.from_version:
         return None
     sdk = f"{default.package} {default.locked.version}"
-    where = f"{default.locked.file}:{default.locked.line}"
     sites = [
         CallSite(
             file=place.file,
@@ -117,8 +128,7 @@ def _sdk_version(event: ChangeEvent, root: Path) -> _SdkVersion | None:
         None
         if sites
         else f"the code sets no API version, so requests send the one {sdk} ({where}) sends, and "
-        "there is no `stripe.api_key = ...` or `StripeClient(...)` to set one next to: set "
-        f'`stripe.api_version = "{bump.to_version}"` by hand with the other changes'
+        f"there is no `stripe.api_key = ...` or `StripeClient(...)` to set one next to: {by_hand}"
     )
     return _SdkVersion(sites=sites, note=note, unmovable=unmovable)
 

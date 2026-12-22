@@ -18,7 +18,8 @@ import re
 import tomllib
 from collections import Counter
 from collections.abc import Callable, Iterable, Iterator, Sequence
-from pathlib import Path
+from dataclasses import dataclass
+from pathlib import Path, PurePosixPath
 from typing import Any, Self, cast
 
 from pydantic import BaseModel, ConfigDict, model_validator
@@ -30,6 +31,8 @@ _log = get_logger("apimend.tools.sdk_versions")
 
 # Scanned repos may be untrusted: a lock file larger than this is not read.
 MAX_LOCK_BYTES = 20 * 1024 * 1024
+# About five seconds of `tomllib` at worst; a 500 KB uv.lock is under 1% of it.
+_MAX_TOML_WORK = 20_000_000
 _RELEASE = re.compile(r"(\d{1,6})\.(\d{1,6})(?:\.(\d{1,6}))?")
 _VERSION = r"[0-9][A-Za-z0-9.!+_-]{0,63}"
 _QUOTED = re.compile(r"""\"([^"]*)"|'([^']*)'""")
@@ -110,13 +113,20 @@ def _strings(value: object) -> Iterator[str]:
         yield from (v for v in cast("list[object]", value) if isinstance(v, str))
 
 
-def _document(loads: Callable[[str], object], text: str) -> dict[str, Any]:
-    """The parsed file, empty when it can't be parsed. A hostile file makes a parser raise
-    more than its own error: deep nesting, or a number too long to convert."""
-    try:
-        return _table(loads(text))
-    except (ValueError, RecursionError):
-        return {}
+def _slow_to_parse(text: str) -> bool:
+    """Whether `tomllib` could take minutes on `text`: it copies a dotted key for each of its
+    parts, and a table's name for each line below it. Counts every dot, quoted or not, so a
+    quote can't hide one."""
+    longest = max(line.count(".") for line in text.split("\n"))
+    return longest * (text.count(".") + text.count("\n")) > _MAX_TOML_WORK
+
+
+@dataclass(frozen=True)
+class _Read:
+    """What one file says about a package. Parse errors are the caller's to report."""
+
+    versions: list[tuple[str, int]]  # version, line
+    elsewhere: bool = False  # it is installed from git, a path or a URL
 
 
 def _published(package: dict[str, Any]) -> bool:
@@ -129,10 +139,10 @@ def _published(package: dict[str, Any]) -> bool:
     return "registry" in table or table.get("type") == "legacy"
 
 
-def _toml_versions(text: str, package: str) -> Iterator[tuple[str, int]]:
-    entries: object = _document(tomllib.loads, text).get("package")
+def _read_toml_lock(text: str, package: str) -> _Read:
+    entries: object = tomllib.loads(text).get("package")
     if not isinstance(entries, list):
-        return
+        return _Read([])
     tables = [
         cast("dict[str, Any]", e) for e in cast("list[object]", entries) if isinstance(e, dict)
     ]
@@ -146,10 +156,12 @@ def _toml_versions(text: str, package: str) -> Iterator[tuple[str, int]]:
     ]
     if len(places) != len(named):  # not written by the tool itself: the file is enough
         places = [1] * len(named)
+    versions: list[tuple[str, int]] = []
     for entry, line in zip(named, places, strict=True):
         version: object = entry.get("version")
         if isinstance(version, str) and re.fullmatch(_VERSION, version) and _published(entry):
-            yield version, line
+            versions.append((version, line))
+    return _Read(versions, elsewhere=not all(_published(e) for e in named))
 
 
 def _exact(package: str) -> re.Pattern[str]:
@@ -161,21 +173,21 @@ def _exact(package: str) -> re.Pattern[str]:
     )
 
 
-def _requirement_versions(text: str, package: str) -> Iterator[tuple[str, int]]:
+def _read_requirements(text: str, package: str) -> _Read:
     exact = _exact(package)
-    for number, line in enumerate(text.splitlines(), 1):
-        if match := exact.match(line):
-            yield match.group(1), number
+    lines = enumerate(text.splitlines(), 1)
+    return _Read([(m.group(1), number) for number, line in lines if (m := exact.match(line))])
 
 
-def _pipfile_versions(text: str, package: str) -> Iterator[tuple[str, int]]:
-    data = _document(json.loads, text)
+def _read_pipfile_lock(text: str, package: str) -> _Read:
+    data = _table(json.loads(text))
     sections = [_table(data[s]) for s in data if s in ("default", "develop")]
     entries = [_table(s[package]) for s in sections if package in s]
     key = re.compile(rf'\s*"{re.escape(package)}"\s*:')
     places = [n for n, line in enumerate(text.splitlines(), 1) if key.match(line)]
     if len(places) != len(entries):  # not written by pipenv itself: the file is enough
         places = [1] * len(entries)
+    versions: list[tuple[str, int]] = []
     for entry, line in zip(entries, places, strict=True):
         version: object = entry.get("version")
         if (
@@ -183,7 +195,8 @@ def _pipfile_versions(text: str, package: str) -> Iterator[tuple[str, int]]:
             and (match := re.fullmatch(f"==({_VERSION})", version))
             and not entry.keys() & {"git", "path", "file"}
         ):
-            yield match.group(1), line
+            versions.append((match.group(1), line))
+    return _Read(versions)
 
 
 def _from_an_index(project: dict[str, Any], package: str) -> bool:
@@ -197,10 +210,8 @@ def _from_an_index(project: dict[str, Any], package: str) -> bool:
     return True
 
 
-def _pyproject_versions(text: str, package: str) -> Iterator[tuple[str, int]]:
-    data = _document(tomllib.loads, text)
-    if not _from_an_index(data, package):
-        return
+def _read_pyproject(text: str, package: str) -> _Read:
+    data = tomllib.loads(text)
     project = _table(data.get("project"))
     lists: Iterable[object] = (
         project.get("dependencies"),
@@ -221,16 +232,19 @@ def _pyproject_versions(text: str, package: str) -> Iterator[tuple[str, int]]:
         r: iter(places[r] if len(places[r]) == count else [1] * count)
         for r, count in counts.items()
     }
-    for version, requirement in found:
-        yield version, next(lines[requirement])
+    return _Read(
+        [(version, next(lines[requirement])) for version, requirement in found],
+        elsewhere=not _from_an_index(data, package),
+    )
 
 
-_READERS: dict[str, Callable[[str, str], Iterator[tuple[str, int]]]] = {
-    "uv.lock": _toml_versions,
-    "poetry.lock": _toml_versions,
-    "Pipfile.lock": _pipfile_versions,
-    "pyproject.toml": _pyproject_versions,
+_PYPROJECT = "pyproject.toml"
+_TOML_READERS: dict[str, Callable[[str, str], _Read]] = {
+    "uv.lock": _read_toml_lock,
+    "poetry.lock": _read_toml_lock,
+    _PYPROJECT: _read_pyproject,
 }
+_READERS = {**_TOML_READERS, "Pipfile.lock": _read_pipfile_lock}
 
 
 def _is_read(path: Path) -> bool:
@@ -241,26 +255,48 @@ def _is_read(path: Path) -> bool:
     return path.suffix == ".txt" and (in_directory or path.name.startswith("requirements"))
 
 
+def _read(path: Path, file: str, package: str) -> _Read | None:
+    """What `path` says about `package`; None, with a warning, when it can't be read. A
+    hostile file makes a parser raise more than its own error: `RecursionError` for deep
+    nesting, a plain `ValueError` for a number too long to convert."""
+    try:
+        if path.stat().st_size > MAX_LOCK_BYTES:
+            _log.warning("sdk_versions.skipped_file", file=file, reason="too_large")
+            return None
+        text = path.read_bytes().decode("utf-8-sig")
+        if path.name in _TOML_READERS and _slow_to_parse(text):
+            _log.warning("sdk_versions.skipped_file", file=file, reason="too_slow_to_parse")
+            return None
+        return _READERS.get(path.name, _read_requirements)(text, package)
+    except (OSError, ValueError, RecursionError) as exc:
+        _log.warning("sdk_versions.skipped_file", file=file, reason=type(exc).__name__)
+        return None
+
+
 def locked_versions(root: Path, package: str) -> list[LockedVersion]:
-    """Every exact version of `package` under `root`, sorted by file and line."""
+    """Every exact version of `package` under `root`, sorted by file and line. A
+    `pyproject.toml` pin doesn't count where its project, or one above it (a uv
+    workspace), installs the package from git, a path or a URL."""
     found: list[LockedVersion] = []
+    elsewhere: set[PurePosixPath] = set()
     for path in iter_files(root, lambda name: name in _READERS or name.endswith(".txt")):
         relative = path.relative_to(root)
         if not _is_read(relative):
             continue
         file = relative.as_posix()
-        try:
-            if path.stat().st_size > MAX_LOCK_BYTES:
-                _log.warning("sdk_versions.skipped_file", file=file, reason="too_large")
-                continue
-            text = path.read_bytes().decode("utf-8-sig")
-        except (OSError, UnicodeDecodeError) as exc:
-            _log.warning("sdk_versions.skipped_file", file=file, reason=type(exc).__name__)
+        read = _read(path, file, package)
+        if read is None:
             continue
-        read = _READERS.get(path.name, _requirement_versions)
-        versions = sorted(read(text, package), key=lambda found: found[1])
+        if read.elsewhere:
+            elsewhere.add(PurePosixPath(file).parent)
+        versions = sorted(read.versions, key=lambda version: version[1])
         found += [LockedVersion(version=v, file=file, line=n) for v, n in versions]
-    return found
+
+    def replaced(version: LockedVersion) -> bool:
+        file = PurePosixPath(version.file)
+        return file.name == _PYPROJECT and not elsewhere.isdisjoint(file.parents)
+
+    return [version for version in found if not replaced(version)]
 
 
 def sdk_for(sdks: Sequence[SdkPins], provider: str) -> SdkPins | None:

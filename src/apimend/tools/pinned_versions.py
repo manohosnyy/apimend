@@ -111,6 +111,7 @@ class SdkDefault(BaseModel):
     locked: LockedVersion
     api_version: str | None
     reason: str | None  # set exactly when `api_version` is None
+    versions: tuple[str, ...] = ()  # all that the locked releases send: several if they differ
 
 
 class BundledRelease(BaseModel):
@@ -485,15 +486,24 @@ def find_pinned_versions(root: Path, headers: Mapping[str, str]) -> list[PinnedV
 
 def _sdk_default(root: Path, sdk: SdkPins, unread: tuple[str, int] | None) -> SdkDefault | None:
     """What the locked release of `sdk` sends, for a repo with no pin this module read.
-    Lock files that don't agree on one API version give none. A locked SDK no file imports
+    Files that don't agree on one API version give none. A locked SDK no file imports
     sends nothing: None."""
     locked = locked_versions(root, sdk.package)
     if not locked or not imports_stripe(root):
         return None
 
-    def default(api_version: str | None, reason: str | None) -> SdkDefault:
+    sent = [(v, *sdk.api_version(v.version)) for v in locked]
+    versions = tuple(sorted({version for _, version, _ in sent if version is not None}))
+
+    def default(
+        api_version: str | None, reason: str | None, at: LockedVersion = locked[0]
+    ) -> SdkDefault:
         return SdkDefault(
-            package=sdk.package, locked=locked[0], api_version=api_version, reason=reason
+            package=sdk.package,
+            locked=at,
+            api_version=api_version,
+            reason=reason,
+            versions=versions,
         )
 
     if unread is not None:
@@ -501,17 +511,15 @@ def _sdk_default(root: Path, sdk: SdkPins, unread: tuple[str, int] | None) -> Sd
         return default(
             None, f"the code sets the version at {file}:{line} in a way apimend can't read"
         )
-    sent = {v.version: sdk.api_version(v.version) for v in locked}
-    for _, reason in sent.values():
+    for release, _, reason in sent:
         if reason is not None:
-            return default(None, reason)
-    versions = sorted({version for version, _ in sent.values() if version is not None})
-    if len(versions) > 1:
-        places = ", ".join(f"{v.version} at {v.file}:{v.line}" for v in locked)
-        return default(
-            None, f"the locked {sdk.package} releases send different API versions ({places})"
-        )
-    return default(versions[0], None)
+            return default(None, reason, release)
+    if len(versions) == 1:
+        return default(versions[0], None)
+    places = ", ".join(f"{v.version} at {v.file}:{v.line}" for v in locked)
+    return default(
+        None, f"the locked {sdk.package} releases send different API versions ({places})"
+    )
 
 
 def find_sdk_default(

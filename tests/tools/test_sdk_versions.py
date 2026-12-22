@@ -231,6 +231,60 @@ def test_a_broken_file_has_no_version(tmp_path: Path, name: str, text: str) -> N
     assert _locked(tmp_path, name, text) == []
 
 
+@pytest.mark.parametrize(
+    ("name", "reason"),
+    [
+        ("uv.lock", "TOMLDecodeError"),
+        ("pyproject.toml", "TOMLDecodeError"),
+        ("Pipfile.lock", "JSONDecodeError"),
+    ],
+)
+def test_a_file_that_cannot_be_parsed_is_logged(tmp_path: Path, name: str, reason: str) -> None:
+    """Such as one with a merge conflict in it: its pin is missing for a reason."""
+    with structlog.testing.capture_logs() as logs:
+        assert _locked(tmp_path, name, "<<<<<<< HEAD\n") == []
+
+    assert [(e["event"], e["file"], e["reason"]) for e in logs] == [
+        ("sdk_versions.skipped_file", name, reason)
+    ]
+
+
+LONG = ".".join("a" * 2_000)
+
+
+@pytest.mark.parametrize("name", ["uv.lock", "pyproject.toml"])
+@pytest.mark.parametrize(
+    "slow",
+    [
+        f"[{LONG}]\n" + "".join(f"b{i} = 1\n" for i in range(20_000)),
+        "[x]\n" + ".".join("a" * 20_000) + " = 1\n",
+        # A line end inside a quoted part is no line end.
+        "[x]\n" + ".".join(['"\u2028"', *("a" * 50)] * 400) + " = 1\n",
+    ],
+    ids=["header", "key", "quoted"],
+)
+def test_a_file_that_is_slow_to_parse_is_skipped(tmp_path: Path, name: str, slow: str) -> None:
+    start = time.perf_counter()
+
+    with structlog.testing.capture_logs() as logs:
+        assert _locked(tmp_path, name, (UV if name == "uv.lock" else PROJECT) + slow) == []
+    assert [(e["file"], e["reason"]) for e in logs] == [(name, "too_slow_to_parse")]
+    assert time.perf_counter() - start < 1
+
+
+def test_a_long_line_in_a_large_lock_is_read(tmp_path: Path) -> None:
+    others = "".join(
+        f'\n[[package]]\nname = "p{i}"\nversion = "1.2.{i}"\n'
+        f'wheels = [{{ url = "https://files.example.com/p{i}-1.2.{i}-py3-none-any.whl" }}]\n'
+        for i in range(2_000)
+    )
+    many = ", ".join(f"'python_version == \"3.{i}\"'" for i in range(300))
+
+    found = _locked(tmp_path, "uv.lock", f"{UV}{others}\n[tool]\nmarkers = [{many}]\n")
+
+    assert found == [("14.4.1", "uv.lock", 9)]
+
+
 def test_pipfile_lock(tmp_path: Path) -> None:
     assert _locked(tmp_path, "Pipfile.lock", PIPFILE) == [("12.5.0", "Pipfile.lock", 7)]
 
@@ -327,6 +381,40 @@ def test_a_uv_source_decides_what_is_installed(tmp_path: Path, source: str, read
     """With one, uv installs the source and not the release the pin names."""
     text = f"{PROJECT}\n[tool.uv.sources]\nstripe = {source}\n"
     assert len(_locked(tmp_path, "pyproject.toml", text)) == read
+
+
+GIT_SOURCE = '{ git = "https://github.com/acme/stripe-python" }'
+
+
+def test_a_workspace_source_covers_the_members(tmp_path: Path) -> None:
+    """uv applies the root's `[tool.uv.sources]` to every member below it."""
+    root = f'[project]\nname = "root"\n\n[tool.uv.sources]\nstripe = {GIT_SOURCE}\n'
+    assert _locked(tmp_path, "pyproject.toml", root) == []
+
+    assert _locked(tmp_path, "api/pyproject.toml", PROJECT) == []
+
+
+@pytest.mark.parametrize(
+    ("lock", "source"),
+    [
+        ("uv.lock", f"source = {GIT_SOURCE}"),
+        ("poetry.lock", '\n[package.source]\ntype = "git"\nurl = "https://example.com"'),
+    ],
+)
+def test_a_lock_that_took_the_package_from_git_covers_the_pin(
+    tmp_path: Path, lock: str, source: str
+) -> None:
+    entry = f'[[package]]\nname = "stripe"\nversion = "12.5.0"\n{source}\n'
+    assert _locked(tmp_path, lock, entry) == []
+
+    assert _locked(tmp_path, "pyproject.toml", PROJECT) == []
+
+
+def test_a_source_in_another_project_does_not_count(tmp_path: Path) -> None:
+    other = f"{PROJECT}\n[tool.uv.sources]\nstripe = {GIT_SOURCE}\n"
+    assert _locked(tmp_path, "worker/pyproject.toml", other) == []
+
+    assert _locked(tmp_path, "api/pyproject.toml", PROJECT) == [("12.5.0", "api/pyproject.toml", 5)]
 
 
 def test_a_requirements_directory(tmp_path: Path) -> None:

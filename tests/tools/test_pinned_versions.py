@@ -435,11 +435,14 @@ def test_a_pyproject_pin_and_a_lock_that_differ_choose_nothing(tmp_path: Path) -
 
 @pytest.mark.parametrize("other", ["15.0.0", "11.0.0", "14.4.0b1"])
 def test_detect_chooses_nothing_when_one_lock_is_unknown(tmp_path: Path, other: str) -> None:
-    [found] = detect(_sdk_repo(tmp_path, prod="14.4.1", dev=other), STRIPE, [SDK])
+    [found] = detect(_sdk_repo(tmp_path, dev="14.4.1", prod=other), STRIPE, [SDK])
 
     assert (found.pin, found.next_release) == (None, None)
     assert found.reason is not None
     assert f"stripe {other}" in found.reason
+    assert found.sdk is not None
+    # The place is that release's, not the first one's.
+    assert (found.sdk.locked.version, found.sdk.locked.file) == (other, "requirements-prod.txt")
 
 
 def test_detect_ignores_a_locked_sdk_no_file_imports(tmp_path: Path) -> None:

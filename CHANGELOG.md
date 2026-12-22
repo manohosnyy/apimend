@@ -8,15 +8,16 @@ All notable changes to apimend are documented here. The format follows
 
 ### Added
 
-- `registry detect` finds the exact stripe-python release in more files: `Pipfile.lock`, `stripe==X` in `pyproject.toml` (`[project]` dependencies, extras and dependency groups), and the `.txt` files in a `requirements` directory. As before, it chooses nothing when the files lead to different API versions.
+- `registry detect` finds the exact stripe-python release in more files: `Pipfile.lock`, `stripe==X` in `pyproject.toml` (`[project]` dependencies, extras and dependency groups), and the `.txt` files in a `requirements` directory.
 
 ### Changed
 
+- One of the newly read files can disagree with your lock file, such as an old pin in `examples/pyproject.toml`. `registry detect` then chooses nothing and names both places, and `fix` opens an issue that says to set `stripe.api_version` by hand. Before, when two files disagreed, it left out the version bump without saying so and could still open a PR with the release's other fixes.
 - When a repo's version is the newest one apimend bundles or later, `registry detect` says that no later release is bundled and names the newest. It used to say that no release starts at a version later than the newest one.
 
 ### Fixed
 
-- A lock file with a number of more than 4,300 digits no longer stops `registry detect`, `scan` or `fix`.
+- A lock file with a number of more than 4,300 digits no longer stops `registry detect`, `scan` or `fix`. One with extremely long dotted keys, which took minutes to parse, is skipped. A file skipped for these reasons, or because it isn't valid TOML or JSON, is named in a warning.
 
 ## [0.5.4] - 2026-12-21
 

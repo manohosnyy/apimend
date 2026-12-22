@@ -536,6 +536,48 @@ def test_with_nowhere_to_set_it_the_change_is_an_issue(tmp_path: Path) -> None:
     assert reason.endswith(f'set `stripe.api_version = "{NEW}"` by hand with the other changes')
 
 
+@pytest.mark.parametrize(
+    ("other", "why"),
+    [
+        (
+            "12.5.0",
+            "the locked stripe releases send different API versions "
+            "(12.5.0 at examples/pyproject.toml:2, 15.6.0 at requirements.txt:1)",
+        ),
+        ("99.0.0", "stripe 99.0.0 is newer than"),
+    ],
+)
+def test_files_that_disagree_make_the_change_an_issue(tmp_path: Path, other: str, why: str) -> None:
+    """No PR may fix the rest for a version the repo may not send, or drop the bump
+    without a word."""
+    repo = _repo(tmp_path, UNSET, locked=SDK)
+    (repo / "examples").mkdir()
+    (repo / "examples/pyproject.toml").write_text(
+        f'[project]\ndependencies = ["stripe=={other}"]\n', encoding="utf-8"
+    )
+
+    state, decision = _run(repo)
+
+    assert state.patch is not None
+    assert state.patch.diff == ""
+    assert decision.action == "issue"
+    [reason] = decision.reasons
+    assert why in reason
+    assert "examples/pyproject.toml:2" in reason
+    assert reason.endswith(f'set `stripe.api_version = "{NEW}"` by hand with the other changes')
+
+
+def test_files_that_disagree_on_other_versions_are_no_concern(tmp_path: Path) -> None:
+    repo = _repo(tmp_path, UNSET, locked="12.5.0")
+    (repo / "pyproject.toml").write_text(
+        '[project]\ndependencies = ["stripe==14.4.1"]\n', encoding="utf-8"
+    )
+
+    impact = _scan(repo)
+
+    assert (impact.call_sites, impact.notes, impact.unmovable_version) == ([], [], None)
+
+
 def test_a_lock_alone_is_no_use_of_stripe(tmp_path: Path) -> None:
     impact = _scan(_repo(tmp_path, "def refund(payment_intent):\n    return {}\n", locked=SDK))
 

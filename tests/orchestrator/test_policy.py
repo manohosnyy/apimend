@@ -487,6 +487,10 @@ def test_version_bump_with_no_pin_is_skipped_not_an_issue() -> None:
     [decision, other] = route_all(_bump_state("not_present", "applied"), "pr")
 
     assert (decision.action, decision.reasons) == ("skip", [NO_PIN_REASON])
+    # The code may well pin a version: one this release doesn't start from.
+    assert NO_PIN_REASON == (
+        "the code doesn't pin the version this release starts from: nothing to bump"
+    )
     assert other.action == "pr"
 
 

@@ -24,18 +24,19 @@ plan_dir_file="${RUNNER_TEMP:-}/apimend-plan/apimend-plan.json"
 
 if [[ "$cmd" == "detect" ]]; then
   # No manifest, token or model keys: it reads the checkout's Python files and the bundled
-  # registry. The readable report goes to the log; stdout is `manifests=<JSON array>` for
-  # $GITHUB_OUTPUT, and only registry ids may be in it.
-  apimend=(uv run --locked --project "$GITHUB_ACTION_PATH" apimend registry detect "$INPUT_WORKING_DIRECTORY")
-  "${apimend[@]}" >&2
-  ids="$("${apimend[@]}" --json)"
+  # registry, and downloads the public specs of the releases it checks. The readable report
+  # goes to stderr, the log; stdout is `manifests=` and `static=` for $GITHUB_OUTPUT, each
+  # a JSON array that may hold only registry ids. One run gives both: each release it
+  # checks is a scan.
+  outputs="$(uv run --locked --project "$GITHUB_ACTION_PATH" apimend registry detect "$INPUT_WORKING_DIRECTORY" --check --github-output)"
   LC_ALL=C  # byte ranges in the pattern below, whatever the runner's locale
   id='"[A-Za-z0-9._/-]+"'
-  if [[ ! "$ids" =~ ^\[($id(, $id)*)?\]$ ]]; then
-    echo "apimend: detect did not print a JSON array of manifest ids" >&2
+  ids="\\[($id(, $id)*)?\\]"
+  if [[ ! "$outputs" =~ ^manifests=$ids$'\n'static=$ids$ ]]; then
+    echo "apimend: detect did not print two JSON arrays of manifest ids" >&2
     exit 1
   fi
-  printf 'manifests=%s\n' "$ids"
+  printf '%s\n' "$outputs"
   exit 0
 fi
 
@@ -91,6 +92,9 @@ if [[ -n "${INPUT_CONFIG:-}" ]]; then
 fi
 if [[ -n "${INPUT_PYTHON:-}" ]]; then
   args+=(--python "$INPUT_PYTHON")
+fi
+if [[ "$cmd" == "prepare" && -n "${INPUT_ANALYSIS:-}" ]]; then
+  args+=(--analysis "$INPUT_ANALYSIS")
 fi
 set -f  # no globbing while splitting the pass-env names
 for name in ${INPUT_PASS_ENV:-}; do

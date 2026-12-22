@@ -4,15 +4,17 @@
 # `stripe_version=`) and picks, per provider, the bundled release that can start from that
 # version. If the code sets no Stripe version, it uses the one your exact
 # stripe-python release sends (from a lock file, pyproject.toml or a requirements file).
-# One release per provider per run: after its PR merges and the pin moves, the next run
-# picks the next one. The PR moves the pin to the release's to_version itself, or adds it
-# next to the Stripe key when the code sets none.
-# Run `apimend registry detect .` locally to see the pick.
+# One next release per provider per run: after its PR merges and the pin moves, the next
+# run picks the next one. The PR moves the pin to the release's to_version itself, or adds
+# it next to the Stripe key when the code sets none.
+# It also picks the releases your version is already past that may still affect your code: an
+# SDK upgrade moves the version, not your calls. Those run without a model Analyst.
+# Run `apimend registry detect . --check` locally to see the pick.
 # Repository setting needed for draft PRs: Settings → Actions → General →
 # "Allow GitHub Actions to create and approve pull requests".
 #
-# Three jobs. `detect` reads your files (it runs none of your code, needs no token beyond
-# the checkout and no model keys). `prepare` runs your repo's code (its tests run during
+# Three jobs. `detect` reads your files and downloads public API specs (it runs none of
+# your code, needs no token beyond the checkout and no model keys). `prepare` runs your repo's code (its tests run during
 # verification) with a read-only token and the model keys, and uploads a plan per manifest.
 # `publish` holds the write token, runs none of your code, re-checks each plan and opens
 # the PRs and issues.
@@ -38,6 +40,7 @@ jobs:
       contents: read
     outputs:
       manifests: ${{ steps.detect.outputs.manifests }}
+      static: ${{ steps.detect.outputs.static }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -79,6 +82,9 @@ jobs:
         with:
           command: prepare
           manifest: ${{ matrix.manifest }}
+          # A release your version is already past applies every day: no model looks for
+          # its calls, so a run costs almost nothing once each finding has a PR or an issue.
+          analysis: ${{ contains(fromJSON(needs.detect.outputs.static || '[]'), matrix.manifest) && 'static' || 'full' }}
           # Legs of one run share the artifact namespace: name each plan after its
           # manifest (the action turns `/` into `-`). Publish passes the same name.
           plan-name: apimend-plan-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.manifest }}

@@ -255,6 +255,24 @@ def test_action_passes_one_spec_input(tmp_path: Path) -> None:
     assert "--spec" not in argv
 
 
+def test_entrypoint_passes_the_analysis_to_prepare_only(tmp_path: Path) -> None:
+    assert _run_entrypoint(tmp_path, INPUT_ANALYSIS="static")[-2:] == ["--analysis", "static"]
+    assert "--analysis" not in _run_entrypoint(tmp_path, INPUT_ANALYSIS="")
+    respond = _run_entrypoint(
+        tmp_path, INPUT_COMMAND="respond", INPUT_ANALYSIS="static", GITHUB_EVENT_PATH="e.json"
+    )
+    assert "--analysis" not in respond
+
+
+def test_action_has_an_analysis_input_that_defaults_to_full() -> None:
+    action = _yaml(ACTION)
+    main = next(s for s in action["runs"]["steps"] if s.get("name") == MAIN_STEP)
+
+    assert action["inputs"]["analysis"]["required"] is False
+    assert action["inputs"]["analysis"]["default"] == "full"
+    assert main["env"]["INPUT_ANALYSIS"] == "${{ inputs.analysis }}"
+
+
 def test_entrypoint_passes_optional_inputs_as_separate_arguments(tmp_path: Path) -> None:
     argv = _run_entrypoint(
         tmp_path,
@@ -889,7 +907,10 @@ def test_detect_step_gets_no_token_and_no_model_keys() -> None:
         "INPUT_COMMAND": "${{ inputs.command }}",
         "INPUT_WORKING_DIRECTORY": "${{ inputs.working-directory }}",
     }
-    assert action["outputs"]["manifests"]["value"] == "${{ steps.detect.outputs.manifests }}"
+    assert {name: output["value"] for name, output in action["outputs"].items()} == {
+        "manifests": "${{ steps.detect.outputs.manifests }}",
+        "static": "${{ steps.detect.outputs.static }}",
+    }
     # Every step that holds the token, the model keys or a token file skips detect.
     secret = ("inputs.github-token", "inputs.model-env", "APIMEND_GITHUB_TOKEN_FILE")
     holders = [s for s in steps if any(m in str(s.get("env", {})) for m in secret)]
@@ -902,16 +923,16 @@ def test_detect_step_gets_no_token_and_no_model_keys() -> None:
         ), step
 
 
-def _detect_stub(tmp_path: Path, json_line: str) -> dict[str, str]:
+def _detect_stub(tmp_path: Path, output: str) -> dict[str, str]:
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir(exist_ok=True)
     stub = bin_dir / "uv"
-    # Echoes its argv to stderr; answers --json with the given line.
+    # Echoes its argv to stderr; answers --github-output with the given text.
     stub.write_text(
         "#!/bin/sh\n"
         'for a in "$@"; do printf "arg:%s\\n" "$a" >&2; done\n'
-        'for a in "$@"; do [ "$a" = --json ] && printf "%s\\n" "$STUB_JSON"; done\n'
-        "exit 0\n"
+        'for a in "$@"; do [ "$a" = --github-output ] && printf "%s\\n" "$STUB_OUT"; done\n'
+        'exit "${STUB_EXIT:-0}"\n'
     )
     stub.chmod(0o755)
     return {
@@ -919,49 +940,83 @@ def _detect_stub(tmp_path: Path, json_line: str) -> dict[str, str]:
         "GITHUB_ACTION_PATH": str(ROOT),
         "INPUT_COMMAND": "detect",
         "INPUT_WORKING_DIRECTORY": "sub dir",
-        "STUB_JSON": json_line,
+        "STUB_OUT": output,
     }
 
 
-def test_entrypoint_detect_prints_the_manifests_output(tmp_path: Path) -> None:
-    env = _detect_stub(tmp_path, '["github/github-2026-03-10", "stripe/stripe-2026-03-25.dahlia"]')
+def test_entrypoint_detect_prints_both_outputs_of_one_run(tmp_path: Path) -> None:
+    output = (
+        'manifests=["stripe/stripe-2025-09-30.clover", "stripe/stripe-2026-03-25.dahlia"]\n'
+        'static=["stripe/stripe-2025-09-30.clover"]'
+    )
+    env = _detect_stub(tmp_path, output)
 
     result = asyncio.run(run_command([str(ENTRYPOINT)], cwd=tmp_path, env=env))
 
     assert result.returncode == 0, result.stderr
-    assert result.stdout == (
-        'manifests=["github/github-2026-03-10", "stripe/stripe-2026-03-25.dahlia"]\n'
-    )
+    assert result.stdout == f"{output}\n"
     args = [line[4:] for line in result.stderr.splitlines() if line.startswith("arg:")]
     detect = ["run", "--locked", "--project", str(ROOT), "apimend", "registry", "detect"]
-    # The text report for the log, then the JSON for the output; no manifest needed.
-    assert args == [*detect, "sub dir", *detect, "sub dir", "--json"]
+    # One run (each release it checks is a scan), with its report in the log; no manifest.
+    assert args == [*detect, "sub dir", "--check", "--github-output"]
 
 
-def test_entrypoint_detect_prints_an_empty_array(tmp_path: Path) -> None:
-    env = _detect_stub(tmp_path, "[]")
+def test_entrypoint_detect_prints_empty_arrays(tmp_path: Path) -> None:
+    env = _detect_stub(tmp_path, "manifests=[]\nstatic=[]")
 
     result = asyncio.run(run_command([str(ENTRYPOINT)], cwd=tmp_path, env=env))
 
     assert result.returncode == 0, result.stderr
-    assert result.stdout == "manifests=[]\n"
+    assert result.stdout == "manifests=[]\nstatic=[]\n"
 
 
 @pytest.mark.parametrize(
-    "json_line",
-    ["", "not json", '["a b"]', '["x"]\nname=evil', '["a/b",]', '{"a": 1}'],
-    ids=["empty", "text", "space", "two-lines", "trailing-comma", "object"],
+    "output",
+    [
+        "",
+        "not json",
+        'manifests=["a b"]\nstatic=[]',
+        'manifests=["a/b"]\nstatic=["a b"]',
+        'manifests=["x"]\nstatic=[]\nname=evil',
+        'name=evil\nmanifests=["x"]\nstatic=[]',
+        'manifests=["a/b",]\nstatic=[]',
+        'manifests={"a": 1}\nstatic=[]',
+        'manifests=["a/b"]',
+        'static=[]\nmanifests=["a/b"]',
+        'manifests=["a/b"] static=[]',
+    ],
+    ids=[
+        "empty",
+        "text",
+        "space",
+        "space-in-static",
+        "extra-line",
+        "line-before",
+        "trailing-comma",
+        "object",
+        "no-static",
+        "wrong-order",
+        "one-line",
+    ],
 )
-def test_entrypoint_detect_refuses_anything_but_manifest_ids(
-    tmp_path: Path, json_line: str
+def test_entrypoint_detect_refuses_anything_but_two_arrays_of_ids(
+    tmp_path: Path, output: str
 ) -> None:
-    env = _detect_stub(tmp_path, json_line)
+    env = _detect_stub(tmp_path, output)
 
     result = asyncio.run(run_command([str(ENTRYPOINT)], cwd=tmp_path, env=env))
 
     assert result.returncode == 1
     assert result.stdout == ""
-    assert "detect did not print a JSON array of manifest ids" in result.stderr
+    assert "detect did not print two JSON arrays of manifest ids" in result.stderr
+
+
+def test_entrypoint_detect_fails_when_the_cli_does(tmp_path: Path) -> None:
+    env = {**_detect_stub(tmp_path, "manifests=[]\nstatic=[]"), "STUB_EXIT": "1"}
+
+    result = asyncio.run(run_command([str(ENTRYPOINT)], cwd=tmp_path, env=env))
+
+    assert (result.returncode, result.stdout) == (1, "")
 
 
 def test_auto_workflow_jobs_and_permissions() -> None:
@@ -977,7 +1032,10 @@ def test_auto_workflow_jobs_and_permissions() -> None:
     assert jobs["detect"]["permissions"] == {"contents": "read"}
     assert jobs["prepare"]["permissions"] == _yaml(WORKFLOW)["jobs"]["prepare"]["permissions"]
     assert jobs["publish"]["permissions"] == _yaml(WORKFLOW)["jobs"]["publish"]["permissions"]
-    assert jobs["detect"]["outputs"] == {"manifests": "${{ steps.detect.outputs.manifests }}"}
+    assert jobs["detect"]["outputs"] == {
+        "manifests": "${{ steps.detect.outputs.manifests }}",
+        "static": "${{ steps.detect.outputs.static }}",
+    }
     [checkout, detect] = jobs["detect"]["steps"]
     assert checkout["with"]["persist-credentials"] is False
     assert detect["id"] == "detect"
@@ -1005,6 +1063,12 @@ def test_auto_workflow_runs_one_manifest_per_leg() -> None:
     [publish] = jobs["publish"]["steps"]
     assert prepare["with"]["command"] == "prepare"
     assert publish["with"]["command"] == "publish"
+    # An Action version without a `static` output gives '', which fromJSON would refuse.
+    assert prepare["with"]["analysis"] == (
+        "${{ contains(fromJSON(needs.detect.outputs.static || '[]'), matrix.manifest) "
+        "&& 'static' || 'full' }}"
+    )
+    assert "analysis" not in publish["with"]
     assert "model-env" not in publish["with"]
     assert "run" not in publish
     for step in (prepare, publish):

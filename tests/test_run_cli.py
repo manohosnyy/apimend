@@ -461,6 +461,52 @@ def test_prepare_names_changes_an_open_pr_already_handles(
     assert result.stdout.strip() == "Nothing to open: 2 already handled."
 
 
+@pytest.mark.parametrize(
+    ("extra", "analysis"), [([], "full"), (["--analysis", "static"], "static")]
+)
+def test_prepare_passes_the_analysis_on(
+    sample_git_repo: Path,
+    remote: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    extra: list[str],
+    analysis: str,
+) -> None:
+    from apimend.orchestrator import github_run
+
+    seen: list[object] = []
+
+    def spy(config: ApimendConfig, **kwargs: object) -> object:
+        seen.append(kwargs["analysis"])
+        raise ConfigError("spy: stop before the run")
+
+    fake = FakeGitHub()
+    fake.refs["main"] = _head(sample_git_repo)
+    monkeypatch.setattr(cli, "_github_transport", lambda: fake.transport)
+    monkeypatch.setattr(github_run, "build_stages", spy)
+    monkeypatch.setattr(github_run, "find_python", _this_python)
+
+    by_id = [OPTIONS[0], "acmepay/acmepay-2026-11-01", *OPTIONS[2:]]
+
+    result = _prepare(
+        sample_git_repo, _prepare_env(remote), tmp_path / "plan.json", *extra, options=by_id
+    )
+
+    assert "spy: stop" in result.stderr, result.stderr
+    assert seen == [analysis]
+
+
+def test_prepare_refuses_an_unknown_analysis(
+    sample_git_repo: Path, remote: Path, tmp_path: Path
+) -> None:
+    plan = tmp_path / "plan.json"
+
+    result = _prepare(sample_git_repo, _prepare_env(remote), plan, "--analysis", "some")
+
+    assert result.exit_code == 2
+    assert not plan.exists()
+
+
 def test_prepare_in_a_subdirectory_records_paths_from_the_top_level(
     sample_git_repo: Path,
     sample_python: Path,

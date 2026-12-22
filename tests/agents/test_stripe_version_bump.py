@@ -20,9 +20,10 @@ from apimend.agents.liaison import StaticLiaison
 from apimend.agents.planner import StaticPlanner
 from apimend.agents.verifier import StaticVerifier
 from apimend.agents.watcher import StaticWatcher
-from apimend.models import ChangeEvent, Decision, ImpactReport, RunState
+from apimend.models import BumpVersionSpec, ChangeEvent, Decision, ImpactReport, RunState
 from apimend.orchestrator.policy import UNCHECKED_REASON, route_all
 from apimend.registry.loader import load_manifest
+from apimend.registry.sdk_pins import load_sdk_pins
 from apimend.tools.openapi_spec import load_spec, load_spec_document
 from apimend.tools.sandbox import run_git
 
@@ -802,3 +803,59 @@ def test_a_call_with_no_version_says_which_ones_were_looked_for(tmp_path: Path) 
             "from) pinned in the code; nothing to bump",
         )
     ]
+
+
+# --- a release the repo is already past ------------------------------------------------
+
+RELEASES = sorted(MANIFEST.parent.glob("stripe-*.yaml"))
+[STRIPE_PINS] = load_sdk_pins()
+
+
+def test_the_scan_of_a_repo_past_a_release_finds_no_version_to_move(tmp_path: Path) -> None:
+    impact = _scan(_repo(tmp_path, UNSET, locked="17.1.0"))
+
+    assert (impact.call_sites, impact.unmovable_version) == ([], None)
+    assert impact.code_versions == ["2026-11-18.endive"]
+
+
+@pytest.mark.parametrize("billing", [RAW, API_VERSION], ids=["header", "api_version"])
+@pytest.mark.parametrize("manifest", RELEASES, ids=lambda path: path.stem)
+def test_no_bump_lowers_a_version(tmp_path: Path, manifest: Path, billing: str) -> None:
+    """One file for each version stripe-python ever sent. A version's date is its order."""
+    versions = [pin.api_version for pin in STRIPE_PINS.pins]
+    repo = _repo(tmp_path, billing)
+    files = {version: repo / f"billing_{n}.py" for n, version in enumerate(versions)}
+    for version, path in files.items():
+        path.write_text(billing.replace(OLD, version), encoding="utf-8")
+    asyncio.run(run_git(["add", "-A"], cwd=repo))
+    state = RunState(repo=repo, workspace=repo)
+
+    async def fix() -> ChangeEvent:
+        event = await _bump_event(state, manifest)
+        impact = await StaticAnalyst(load_spec(SPEC)).analyze(event, state)
+        await StaticFixer().fix([await StaticPlanner().plan(event, impact, state)], state)
+        return event
+
+    event = asyncio.run(fix())
+    [bump] = event.transforms
+    assert isinstance(bump, BumpVersionSpec)
+    after = {
+        version: next(v for v in versions if v in path.read_text(encoding="utf-8"))
+        for version, path in files.items()
+    }
+
+    assert {v: new for v, new in after.items() if new != v} == dict.fromkeys(
+        bump.from_versions, event.to_version
+    )
+    assert all(new[:10] >= version[:10] for version, new in after.items())
+
+
+def test_a_newer_sdk_is_never_given_an_older_version(tmp_path: Path) -> None:
+    """With no version in the code, a bump would set one: never below what the SDK sends."""
+    repo = _repo(tmp_path, UNSET)
+    for pin in STRIPE_PINS.pins:
+        (repo / "requirements.txt").write_text(f"stripe=={pin.since}\n", encoding="utf-8")
+        for manifest in RELEASES:
+            sites = _scan(repo, manifest).call_sites
+            to_version = manifest.stem.removeprefix("stripe-")
+            assert not sites or to_version[:10] > pin.api_version[:10], (pin.since, to_version)

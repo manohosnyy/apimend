@@ -284,6 +284,38 @@ def test_next_release_from_an_older_version_it_lists(pin: str) -> None:
     assert next_release("stripe", pin, STRIPE) == ("stripe/stripe-2026-03-25.dahlia", None)
 
 
+@pytest.mark.parametrize(
+    ("pins", "past"),
+    [
+        (["2026-11-18.endive"], ["2025-09-30.clover", "2026-03-25.dahlia", "2026-09-30.endive"]),
+        (["2026-09-30.endive"], ["2025-09-30.clover", "2026-03-25.dahlia", "2026-09-30.endive"]),
+        (["2025-11-17.clover"], ["2025-09-30.clover"]),
+        (["2025-09-30.clover"], ["2025-09-30.clover"]),
+        (["2025-08-27.basil"], []),
+        (["2026-11-18.endive", "2026-03-25.dahlia"], ["2025-09-30.clover", "2026-03-25.dahlia"]),
+        (["next"], []),  # undated: nothing says what it is past
+        (["next", "2026-11-18.endive"], []),  # no oldest
+    ],
+)
+def test_past_releases_end_at_the_oldest_pin_or_before_it(
+    tmp_path: Path, pins: list[str], past: list[str]
+) -> None:
+    code = "".join(f"H{n} = {{'Stripe-Version': '{pin}'}}\n" for n, pin in enumerate(pins))
+    (tmp_path / "a.py").write_text(code, encoding="utf-8")
+
+    [found] = detect(tmp_path, [*reversed(STRIPE), *GITHUB])
+
+    assert found.past == tuple(f"stripe/stripe-{version}" for version in past)
+
+
+def test_a_repo_past_a_release_because_of_its_sdk(tmp_path: Path) -> None:
+    [found] = detect(_sdk_repo(tmp_path, prod="14.4.1"), STRIPE, [SDK])
+    assert found.past == ("stripe/stripe-2025-09-30.clover",)
+
+    [unclear] = detect(_sdk_repo(tmp_path, prod="14.4.1", dev="12.5.0"), STRIPE, [SDK])
+    assert (unclear.pin, unclear.past) == (None, ())
+
+
 def test_next_release_never_skips_a_gap() -> None:
     """Dahlia lists no such version, however near it is by name or date."""
     chosen, reason = next_release("stripe", "2025-10-29.clover", STRIPE)

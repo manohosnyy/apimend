@@ -76,7 +76,7 @@ from apimend.orchestrator.features import (
 from apimend.orchestrator.memory_run import free_branch, load_memory, plan_outcomes
 from apimend.orchestrator.pipeline import Pipeline, check_fix_inputs, commit_message
 from apimend.orchestrator.publish import PublishContext, manifest_digest, publish_plan
-from apimend.orchestrator.run_types import GitHubTarget, RunResult
+from apimend.orchestrator.run_types import AnalysisMode, GitHubTarget, RunResult
 from apimend.orchestrator.stages import Stages, build_stages
 from apimend.registry.digest import change_digest
 from apimend.registry.schema import Manifest
@@ -204,6 +204,7 @@ async def prepare_run(
     use_llm: bool = False,
     models: Mapping[ModelRole, ModelSpec] | None = None,
     memory_store: MemoryStore | None = None,
+    analysis: AnalysisMode = "full",
 ) -> Prepared:
     """Everything up to the writes: read GitHub and memory, plan outcomes, fix, verify
     and route both passes, and plan the PRs, issues, digest and memory save. Makes no
@@ -212,7 +213,9 @@ async def prepare_run(
     `manifest_ref` (a registry id, or a path relative to `<checkout>/<working_directory>`)
     and `config_path` (relative to the checkout, or None for the `.apimend.yml` lookup)
     tell publish where to load the same manifest and config. `working_directory` is
-    `repo` relative to its git root. The plan is based on the checkout's HEAD."""
+    `repo` relative to its git root. The plan is based on the checkout's HEAD.
+    `analysis="static"` finds call sites without a model: a release the repo is already
+    past runs every day, and once its findings have a PR or an issue no model analyses it."""
     return await _prepare(
         repo,
         manifest,
@@ -232,6 +235,7 @@ async def prepare_run(
         use_llm=use_llm,
         models=models,
         memory_store=memory_store,
+        analysis=analysis,
     )
 
 
@@ -255,6 +259,7 @@ async def _prepare(
     use_llm: bool,
     models: Mapping[ModelRole, ModelSpec] | None,
     memory_store: MemoryStore | None,
+    analysis: AnalysisMode = "full",
 ) -> Prepared:
     """`prepare_run`; a None `working_directory` is `repo`'s place in its checkout
     (`run_github`). The checkout is read only once the stages are built, as before the
@@ -347,6 +352,7 @@ async def _prepare(
         from_document=from_document,
         use_llm=use_llm,
         models=models,
+        analysis=analysis,
     )
     directory, base_sha = await checkout()
     notes: list[str] = []
@@ -479,7 +485,7 @@ async def _prepare(
                         pr=pr,
                         patch=patch,
                         report=state.verification,
-                        message=partial(commit_message, to_migrate),
+                        message=partial(commit_message, to_migrate, state),
                         decisions=state.decisions,
                     )
         issues = _planned_issues(state.deliveries)

@@ -8,7 +8,7 @@ import os
 import re
 import tempfile
 from collections import Counter
-from collections.abc import Generator
+from collections.abc import Generator, Mapping, Sequence
 from contextlib import contextmanager, suppress
 from datetime import date
 from pathlib import Path
@@ -49,9 +49,11 @@ from apimend.orchestrator.pipeline import fix as run_fix
 from apimend.orchestrator.pipeline import scan as run_scan
 from apimend.orchestrator.policy import unfollowed_in
 from apimend.orchestrator.publish import PublishContext, publish_plan
+from apimend.orchestrator.release_check import affected_sites
 from apimend.orchestrator.respond import no_reply_plan, prepare_respond, respond_github
 from apimend.orchestrator.respond_checks import RespondResult, screen_event
 from apimend.orchestrator.respond_publish import RespondContext, publish_respond
+from apimend.orchestrator.run_types import AnalysisMode
 from apimend.orchestrator.stages import build_stages
 from apimend.registry.ci import check_registry
 from apimend.registry.json_schema import schema_text
@@ -911,6 +913,13 @@ def prepare(
     python: PythonOpt = None,
     pass_env: PassEnvOpt = None,
     summary: SummaryOpt = None,
+    analysis: Annotated[
+        AnalysisMode,
+        typer.Option(
+            help="static: find call sites without a model. The Planner, Fixer and Critic "
+            "still use theirs.",
+        ),
+    ] = "full",
 ) -> None:
     """Two-job mode, first job: fix and verify, then write the plan for `publish`.
 
@@ -948,6 +957,7 @@ def prepare(
                 test_env=test_env,
                 from_document=from_document,
                 use_llm=True,
+                analysis=analysis,
             )
         )
         _write_plan(prepared.plan, plan_out)
@@ -1500,7 +1510,46 @@ def _bundled_header_releases() -> list[BundledRelease]:
     return releases
 
 
-def _detection_lines(detection: Detection) -> list[str]:
+def _check_past(repo: Path, detections: Sequence[Detection]) -> dict[str, int | None]:
+    """For each release a provider is past, how many places in `repo` it may still affect, or
+    None when that can't be told: a warning says why, and the others are still checked."""
+    paths = registry_ids()
+    found: dict[str, int | None] = {}
+    for release_id in (r for d in detections for r in d.past):
+        try:
+            manifest = load_manifest(paths[release_id])
+            spec = SpecIndex.from_document(_spec_document(manifest, None, "from"))
+            found[release_id] = asyncio.run(affected_sites(repo, manifest, spec))
+        except Exception as exc:
+            # Whatever stops one check (a bad certificate path or cache directory raises no
+            # `ApimendError`) must not hide the releases that need none.
+            found[release_id] = None
+            why = str(exc) if isinstance(exc, ApimendError) else f"{type(exc).__name__}: {exc}"
+            typer.echo(f"warning: cannot check {release_id}: {sanitize(why, 1000)}", err=True)
+    return found
+
+
+def _past_lines(past: Sequence[str], checked: Mapping[str, int | None] | None) -> list[str]:
+    """What `detect` says of the releases a provider is past. `checked`: `_check_past`'s
+    answer, None without `--check`."""
+    if not past:
+        return []
+    lines = [f"  already past: {', '.join(past)}"]
+    if checked is None:
+        return [*lines, "  run with --check to see whether they still affect your code"]
+    affected = [(r, n) for r in past if (n := checked[r])]
+    unknown = [r for r in past if checked[r] is None]
+    lines += [f"  affects your code: {r} ({_plural(n, 'call site')})" for r, n in affected]
+    if unknown:
+        lines.append(f"  not checked: {', '.join(unknown)}")
+    if not affected and len(unknown) < len(past):
+        lines.append(f"  none of {'the others' if unknown else 'them'} affects your code")
+    return lines
+
+
+def _detection_lines(
+    detection: Detection, checked: Mapping[str, int | None] | None = None
+) -> list[str]:
     where = [f"{sanitize(p.file, 200)}:{p.line}" for p in detection.pins]
     versions = sorted({p.version for p in detection.pins})
     if (sdk := detection.sdk) is not None:
@@ -1520,7 +1569,7 @@ def _detection_lines(detection: Detection) -> list[str]:
         lines.append(f"  next release: {detection.next_release}")
     else:
         lines.append(f"  no next release: {sanitize(detection.reason or '', 1000)}")
-    return lines
+    return [*lines, *_past_lines(detection.past, checked)]
 
 
 @registry_app.command("detect")
@@ -1539,6 +1588,22 @@ def registry_detect(
         bool,
         typer.Option("--json", help="Print only a JSON array of the manifest ids to run."),
     ] = False,
+    check: Annotated[
+        bool,
+        typer.Option(
+            "--check",
+            help="Also scan the code for the bundled releases it is already past, and pick "
+            "those that may still affect it. Downloads their specs; uses no model.",
+        ),
+    ] = False,
+    github_output: Annotated[
+        bool,
+        typer.Option(
+            "--github-output",
+            help="With --check: print `manifests=` (all ids to run) and `static=` (those the "
+            "scan picked) for $GITHUB_OUTPUT, and the report on stderr.",
+        ),
+    ] = False,
 ) -> None:
     """Find the API versions a repo pins and the bundled release that comes next for each.
 
@@ -1546,26 +1611,43 @@ def registry_detect(
     the exact stripe-python release in a lock file, pyproject.toml or a requirements file,
     and takes the version that release sends. One release per provider: the one that starts
     at the pinned version or lists it in its `also_from`, or none.
+
+    A version can move without the code, for example with an SDK upgrade. --check runs the
+    static scan for every bundled release the version is already past, and also picks those
+    with an affected call. Only --check uses the network.
     """
     with _user_errors():
+        if github_output and (json_output or not check):
+            raise ConfigError("--github-output needs --check, and can't be used with --json")
         releases = _bundled_header_releases()
         detections = detect_releases(repo, releases, load_sdk_pins())
+        checked = _check_past(repo, detections) if check else None
+        static: list[str] = []
+        ids: list[str] = []
+        for detection in detections:
+            affected = [r for r in detection.past if checked is not None and checked[r]]
+            static += affected
+            ids += affected  # before the provider's next release: they are older
+            if detection.next_release is not None:
+                ids.append(detection.next_release)
         if json_output:
-            ids = [d.next_release for d in detections if d.next_release is not None]
             typer.echo(json.dumps(ids))
             return
+        if github_output:
+            typer.echo(f"manifests={json.dumps(ids)}\nstatic={json.dumps(static)}")
         if not detections:
             headers = ", ".join(sorted({r.header for r in releases}))
             typer.echo(
                 f"no pinned API version found (looked for {headers}, "
                 "stripe.api_version, stripe_version, and a stripe release in uv.lock, "
                 "poetry.lock, Pipfile.lock, pyproject.toml, requirements*.txt or "
-                "requirements/*.txt)"
+                "requirements/*.txt)",
+                err=github_output,
             )
             return
         for detection in detections:
-            for line in _detection_lines(detection):
-                typer.echo(line)
+            for line in _detection_lines(detection, checked):
+                typer.echo(line, err=github_output)
 
 
 @registry_app.command("schema")

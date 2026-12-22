@@ -29,7 +29,7 @@ the security model, [SECURITY.md](../SECURITY.md).
 | `apimend respond` | Answers a collaborator's comment on an apimend PR with one verified revision and one reply. |
 | `apimend registry list [PROVIDER]` | Lists bundled manifests and counts changes by fixability. To filter by provider, use its exact, case-sensitive id (e.g. `stripe`). Use `--json` for a JSON array of summaries with each manifest's total change count and a `fixability` object counting its `auto`, `assisted` and `report_only` changes (all three keys, including zero counts). Each manifest id works as `--manifest <id>`. |
 | `apimend registry show <id>` | Lists each change's id, operation and fixability, followed by the total count. |
-| `apimend registry detect [REPO]` | Finds the API versions a repository pins and, per provider, the bundled release that comes next (see [Let apimend pick the manifest](#let-apimend-pick-the-manifest)). `--json` prints only a JSON array of those manifest ids. |
+| `apimend registry detect [REPO]` | Finds the API versions a repository pins and, per provider, the bundled release that comes next (see [Let apimend pick the manifest](#let-apimend-pick-the-manifest)). `--check` also scans your code for the releases its version is already past. `--json` prints only a JSON array of the manifest ids to run. |
 | `apimend registry draft` | Drafts a `generated` manifest from two real spec versions. |
 | `apimend registry check` | Runs registry CI (manifest spec §9) on manifests. |
 | `apimend registry schema` | Prints the manifest JSON Schema. |
@@ -214,9 +214,13 @@ finds no plan for the new attempt and fails. `command: run` is gone from the Act
 | `pass-env` | `prepare`, `respond` | Space-separated names of environment variables the repo's tests need. |
 | `github-token` | all | Read-only in `prepare`/`respond`, the write token in `publish` (default `github.token`). See [SECURITY.md](../SECURITY.md). |
 | `model-env` | `prepare`, `respond` | Model keys, one `NAME=value` per line (below). `publish` and `detect` refuse any. |
+| `analysis` | `prepare` | `full` (default): your Analyst model, if you set one, also looks for affected calls. `static`: only the deterministic analysis does; the Planner, Fixer and Critic still use their models. |
 
-The Action has one output, `manifests`, set by `command: detect`: a JSON array of bundled
-manifest ids (`[]` if none).
+`command: detect` sets two outputs, each a JSON array of bundled manifest ids (`[]` if none):
+
+- `manifests`: every id to run;
+- `static`: those of them to run with `analysis: static` (see
+  [Releases your version is already past](#releases-your-version-is-already-past)).
 
 ## Let apimend pick the manifest
 
@@ -266,7 +270,7 @@ If these files disagree and you give `fix` a manifest yourself, the release beco
 names both places and says to set `stripe.api_version` by hand: apimend can't tell which version
 your code sends.
 
-From the pin it chooses at most one release per provider:
+From the pin it chooses at most one next release per provider:
 
 - the bundled release whose `from_version` is the pin, or that lists the pin in its `also_from`.
   For Stripe, those are the earlier versions of the same named release, between which Stripe
@@ -281,9 +285,47 @@ From the pin it chooses at most one release per provider:
 - nothing pinned for a provider: nothing for it, no default version is assumed. OpenAI's API
   has no version to pin, so it is never detected.
 
-One release per run, like Dependabot's one bump at a time: once the pin in your code moves to
-that release's `to_version`, the next run picks the release after it. `--json` prints only the
+One next release per run, like Dependabot's one bump at a time: once the pin in your code moves
+to that release's `to_version`, the next run picks the release after it. `--json` prints only the
 ids, such as `["acmepay/acmepay-2026-11-01"]`, or `[]`.
+
+### Releases your version is already past
+
+Your version can move without your code. Upgrading stripe-python (a Dependabot PR, say) changes
+the API version it sends, but not the parameters you pass. `detect` lists the bundled releases that
+end at your version or before it, and `--check` tells you which of them may still affect your code:
+
+```text
+$ apimend registry detect . --check
+stripe: 2026-11-18.endive, pinned by SDK stripe 17.1.0 (requirements.txt:100); the code sets none
+  no next release: no later stripe release is bundled: the newest goes to 2026-09-30.endive
+  already past: stripe/stripe-2025-09-30.clover, stripe/stripe-2026-03-25.dahlia, stripe/stripe-2026-09-30.endive
+  affects your code: stripe/stripe-2026-09-30.endive (1 call site)
+```
+
+`--check` runs the same deterministic scan as `apimend scan --static` for each of those releases,
+and drops one where only the version bump has something to do. It downloads their OpenAPI specs
+(cached afterwards) and uses no model; on a large repository a Stripe release takes 10 to 40
+seconds. Without `--check`, `detect` never uses the network. With `--json`, the ids of the releases
+that affect your code come before the provider's next one. If a release can't be checked (its spec
+can't be downloaded, say), `detect` warns, says `not checked` for it and still prints the rest.
+
+`fix` and the Action then work as for any release, except that no version moves: the PR is titled
+`fix(stripe): update code for API 2026-09-30.endive` and says which version your code already
+sends. Four limits:
+
+- A call that is already right can still be listed. The scan sees that you send `ui_mode`, or read a
+  promotion code, not whether you use the new value or field. If no fix is needed you get an issue
+  that says your code may be right already: check the calls it lists, and close it if they are. A
+  closed issue isn't opened again.
+- Two past releases can change the same call. Each is fixed and checked on its own, so when one
+  removed a value the call still sends, the check of the other fails and it becomes an issue. That
+  issue isn't retried once the first PR is merged: run `apimend fix . --manifest <id>` yourself then.
+- A call only a model can find is not found here. Run
+  `apimend scan . --manifest <id> --model <provider:model>` once for a release you are past, to
+  look for those.
+- The fix is checked against the spec of that release, not of the later version you send. If your
+  code needs a field that only the later version has, the check fails and you get an issue, not a PR.
 
 **The PR moves the pin.** A migration PR also changes the version string your code sends to
 the release's `to_version` (for `github/github-2026-03-10`, `X-GitHub-Api-Version: 2026-03-10`),
@@ -306,7 +348,8 @@ object a Stripe call returned in the same function or module, are scanned like a
 
 For any provider, the PR is also a draft when you use a model and its check of another change of
 the release failed, because the service was down or the budget ran out. The PR names those changes:
-check your code for them before you merge, since `detect` moves past the release once the pin does.
+check your code for them before you merge, since once the pin moves past the release, `detect` finds
+only the calls the deterministic scan can.
 
 **When the code sets no version**, the PR adds one: `stripe.api_version = "..."` after each
 `stripe.api_key = ...`, and `stripe_version="..."` on each `StripeClient(...)`. From then on,
@@ -316,9 +359,15 @@ the release gets an issue that names the line to write, not a PR.
 
 In the Action, copy
 [`examples/workflows/apimend-auto.yml`](../examples/workflows/apimend-auto.yml) instead of
-`apimend.yml`. A `detect` job (`contents: read`, no model keys) sets the `manifests` output, and
-`prepare` and `publish` run once per id through a matrix, with the same permissions as in
-[Two jobs](#two-jobs). When `detect` finds nothing, both are skipped.
+`apimend.yml`. A `detect` job (`contents: read`, no model keys) runs `registry detect --check` and
+sets the `manifests` and `static` outputs, and `prepare` and `publish` run once per id through a
+matrix, with the same permissions as in [Two jobs](#two-jobs). When `detect` finds nothing, both are
+skipped.
+
+- `prepare` runs the ids in `static` with `analysis: static`. You never stop being past a release,
+  so with `full` your Analyst model would be asked about its other changes every day. With `static`,
+  a run calls no model once every finding has a PR or an issue, except once after you close a PR
+  with a comment, to learn from it.
 
 - Legs run one at a time (`max-parallel: 1`). Each `publish` leg saves to the same
   `apimend/state` memory branch and may create or update the same digest issue, so two at
@@ -328,8 +377,8 @@ In the Action, copy
 - `fail-fast: false` lets the other `prepare` legs finish when one fails, but GitHub skips the
   whole `publish` job when any job it needs failed. Fix the cause, then *Re-run all jobs*.
 
-Not yet: several releases per provider in one run, and repositories in languages other than
-Python.
+Not yet: moving a version through several releases in one run, and repositories in languages other
+than Python.
 
 ## Model keys in the Action (`model-env`)
 

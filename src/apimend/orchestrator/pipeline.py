@@ -24,6 +24,7 @@ from typing import Any
 
 from apimend.agents.analyst import StaticAnalyst
 from apimend.agents.fixer import StaticFixer
+from apimend.agents.liaison import migration_title, versions_past
 from apimend.agents.planner import StaticPlanner
 from apimend.agents.watcher import StaticWatcher
 from apimend.config import ApimendConfig
@@ -380,12 +381,14 @@ def _removal(change: Change, to_version: str) -> Change:
     return Change.model_validate(data)
 
 
-def commit_message(manifest: Manifest, patch: Patch) -> str:
+def commit_message(manifest: Manifest, state: RunState, patch: Patch) -> str:
+    """The migration PR's title, then the ids of the changes `patch` fixes. `state`: the
+    run's, for whether the code is already past the release."""
     fixed = sorted({o.change_id for o in patch.outcomes if o.status == "applied"})
-    return (
-        f"fix({manifest.provider.id}): migrate to API {manifest.release.to_version}\n\n"
-        + "\n".join(fixed)
-    )
+    release = manifest.release
+    past = bool(versions_past(state, release.id))
+    title = migration_title(manifest.provider.id, release.to_version, past=past)
+    return f"{title}\n\n" + "\n".join(fixed)
 
 
 async def scan(
@@ -458,7 +461,7 @@ async def fix(
         )
         patch, report = state.patch, state.verification
         if patch is not None and patch.files and report is not None and report.passed:
-            message = commit_message(manifest, patch)
+            message = commit_message(manifest, state, patch)
             try:
                 commit = await sandbox.commit_branch(
                     wt,

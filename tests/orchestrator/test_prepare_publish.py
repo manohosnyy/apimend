@@ -31,8 +31,9 @@ from apimend.orchestrator.github_run import (
     prepare_run,
     run_github,
 )
-from apimend.orchestrator.pipeline import Pipeline
+from apimend.orchestrator.pipeline import Pipeline, fix
 from apimend.orchestrator.publish import PublishContext, manifest_digest, publish_plan
+from apimend.orchestrator.run_types import AnalysisMode
 from apimend.registry.digest import change_digest
 from apimend.registry.loader import load_manifest
 from apimend.registry.schema import Manifest
@@ -226,6 +227,131 @@ def test_prepare_run_makes_no_write_request(
         (CHANGE, "draft_pr"),
         (WEBHOOK_CHANGE, "draft_pr"),
     ]
+
+
+def test_static_analysis_calls_no_model_once_every_finding_is_handled(
+    sample_git_repo: Path, sample_python: Path, remote: Path
+) -> None:
+    """A release the repo is already past runs every day. Its findings have a PR, and its
+    other changes affect nothing: with a model Analyst each of those would be asked about
+    again, forever."""
+    manifest = load_manifest(MANIFEST)
+    other: dict[str, Any] = manifest.changes[0].model_dump(by_alias=True)
+    other["id"] = "acmepay/2026-11-01/payment-methods-reason-removed"
+    other["target"].update(
+        operation="POST /v1/payment_methods",
+        operation_id="CreatePaymentMethod",
+        pointer="/reason",
+        sdk_symbols={"python": ["acmepay.PaymentMethod.create"]},
+    )
+    changes = [*manifest.changes, type(manifest.changes[0]).model_validate(other)]
+    manifest = manifest.model_copy(update={"changes": changes})
+    fake = FakeGitHub()
+    first = asyncio.run(
+        run_github(
+            sample_git_repo,
+            manifest,
+            load_spec(OLD_SPEC),
+            load_spec_document(NEW_SPEC),
+            config=ApimendConfig(),
+            target=_target(fake, remote),
+            python=sample_python,
+        )
+    )
+    assert [d.kind for d, _ in first.opened] == ["pull_request"]
+    calls: list[str] = []
+
+    def refuse(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        calls.append("model")
+        raise AssertionError("no model may run")
+
+    def again(analysis: AnalysisMode) -> Prepared:
+        return asyncio.run(
+            prepare_run(
+                sample_git_repo,
+                manifest,
+                load_spec(OLD_SPEC),
+                load_spec_document(NEW_SPEC),
+                config=ApimendConfig(),
+                target=_target(fake, remote),
+                manifest_ref=MANIFEST_ID,
+                config_path=None,
+                working_directory=".",
+                python=sample_python,
+                models={"default": FunctionModel(refuse)},
+                use_llm=True,
+                analysis=analysis,
+            )
+        )
+
+    prepared = again("static")
+
+    assert calls == []
+    assert (prepared.plan.pull_requests, prepared.plan.issues) == ([], [])
+    assert set(prepared.duplicates) == {CHANGE, WEBHOOK_CHANGE}
+    with pytest.raises(AssertionError, match="no model may run"):
+        again("full")
+    assert calls
+
+
+def _with_bump(manifest: Manifest) -> Manifest:
+    """`manifest` with the version bump a bundled header-versioned release has."""
+    bump: dict[str, Any] = manifest.changes[0].model_dump(by_alias=True)
+    old, new = manifest.release.from_version, manifest.release.to_version
+    bump |= {
+        "id": f"acmepay/{new}/api-version-bump",
+        "kind": "api-version-released",
+        "summary": f"Send `Acme-Version: {new}`.",
+        "target": {
+            "type": "operation",
+            "operation": "*",
+            "location": "request.header",
+            "pointer": "Acme-Version",
+        },
+        "migration": {
+            "transforms": [{"bump_version": {"header": "Acme-Version", "from": old, "to": new}}]
+        },
+    }
+    changes = [*manifest.changes, type(manifest.changes[0]).model_validate(bump)]
+    return manifest.model_copy(update={"changes": changes})
+
+
+@pytest.mark.parametrize(
+    ("sent", "subject"),
+    [
+        ("2026-05-01", "fix(acmepay): migrate to API 2026-11-01"),
+        ("2027-03-01", "fix(acmepay): update code for API 2026-11-01"),
+    ],
+)
+def test_a_past_release_fixes_the_code_and_leaves_the_version(
+    sample_git_repo: Path, sample_python: Path, remote: Path, sent: str, subject: str
+) -> None:
+    for name in ("acme_shop/acmepay.py", "tests/test_billing.py"):
+        path = sample_git_repo / name
+        path.write_text(path.read_text(encoding="utf-8").replace("2026-05-01", sent), "utf-8")
+    identity = ["-c", "user.name=t", "-c", "user.email=t@example.com"]
+    _git(sample_git_repo, *identity, "commit", "-q", "--allow-empty", "-am", "set the version")
+    manifest = _with_bump(load_manifest(MANIFEST))
+
+    prepared = _prepare(sample_git_repo, sample_python, FakeGitHub(), remote, manifest=manifest)
+    fixed = asyncio.run(
+        fix(
+            sample_git_repo,
+            manifest,
+            load_spec(OLD_SPEC),
+            load_spec_document(NEW_SPEC),
+            python=sample_python,
+        )
+    )
+
+    [pr] = prepared.plan.pull_requests
+    assert (pr.title, pr.commit_message.splitlines()[0]) == (subject, subject)
+    assert "payment_method" in pr.diff
+    moved = sent == "2026-05-01"
+    assert ('+ACME_VERSION = "2026-11-01"' in pr.diff) is moved
+    assert ("ACME_VERSION" in pr.diff) is moved
+    assert fixed.commit is not None
+    assert _git(sample_git_repo, "log", "-1", "--format=%s", fixed.commit).strip() == subject
 
 
 @pytest.mark.parametrize("case", ["too-many-issues", "long-issue-body"])

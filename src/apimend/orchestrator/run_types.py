@@ -1,9 +1,10 @@
-"""The GitHub run's target and result, shared by prepare (`github_run.py`) and publish
-(`publish.py`) without either importing the other."""
+"""The GitHub run's target, result and options, shared by prepare (`github_run.py`),
+publish (`publish.py`) and the stages without any importing another."""
 
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from typing import Literal
 
 import httpx
 
@@ -11,6 +12,10 @@ from apimend.agents.base import RunBudget
 from apimend.models import Decision, Delivery, RunState
 from apimend.models.memory import DigestIssue
 from apimend.tools.github import CreatedItem
+
+# Who finds the call sites: `static` never asks a model, whatever models are configured.
+# The Planner, Fixer and Critic use theirs either way.
+AnalysisMode = Literal["full", "static"]
 
 
 @dataclass(frozen=True)

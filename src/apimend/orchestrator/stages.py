@@ -4,6 +4,7 @@ A role gets an LLM agent only when a model resolves for it (`agents/base.py`
 `resolve_model`: the CLI override, else `models.<role>`, else `models.default`).
 Without a fixer model the run is the deterministic pipeline; a fixer without a critic
 model still runs, but its edits fail the `critic` check, so they become issues.
+`analysis="static"` runs the deterministic Analyst whatever model resolves for it.
 """
 
 from __future__ import annotations
@@ -22,6 +23,7 @@ from apimend.agents.responder import CommentClassifier
 from apimend.agents.verifier import CriticVerifier, LLMCritic, StaticVerifier
 from apimend.config import ApimendConfig, ModelRole
 from apimend.orchestrator.interface import Analyst, Fixer, Planner, Verifier
+from apimend.orchestrator.run_types import AnalysisMode
 from apimend.tools.openapi_spec import SpecIndex
 
 
@@ -49,6 +51,7 @@ def build_stages(
     max_cost: float | None = None,
     use_llm: bool = True,
     models: Mapping[ModelRole, ModelSpec] | None = None,
+    analysis: AnalysisMode = "full",
 ) -> Stages:
     """`models` replaces config resolution (tests pass model objects)."""
 
@@ -60,7 +63,8 @@ def build_stages(
         chosen = resolve_model(role, config, override=model_override)
         return build_model(chosen) if chosen is not None else None
 
-    analyst_model, planner_model = model("analyst"), model("planner")
+    analyst_model = model("analyst") if analysis == "full" else None
+    planner_model = model("planner")
     fixer_model, critic_model = model("fixer"), model("critic")
     liaison_model = model("liaison")
     static = StaticVerifier(

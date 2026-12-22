@@ -1,13 +1,14 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import re
 from pathlib import Path
 
 from apimend.agents.watcher import StaticWatcher
 from apimend.models import RunState
 from apimend.registry.digest import change_digest
-from apimend.registry.loader import load_manifest
+from apimend.registry.loader import load_manifest, registry_ids
 from apimend.registry.schema import Change, Verification
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -40,6 +41,20 @@ def test_digest_golden_value_of_a_real_stripe_change() -> None:
         "stripe/2026-09-30.endive/request-property-became-enum-v1-accounts-account-reject"
     )
     assert change_digest(change) == "978f0dfcc9b29055"  # since its sdk_symbols were added
+
+
+def test_published_changes_keep_the_digest_of_0_5_4() -> None:
+    """A changed digest makes every repo that handled the change get it proposed again."""
+    snapshot = ROOT / "tests/fixtures/manifests/change-digests-0.5.4.json"
+    published = json.loads(snapshot.read_text(encoding="utf-8"))
+    bundled = {
+        change.id: change_digest(change)
+        for path in registry_ids().values()
+        for change in load_manifest(path).changes
+    }
+
+    assert len(published) > 50
+    assert {i: bundled.get(i) for i in published} == published
 
 
 class _FutureChange(Change):

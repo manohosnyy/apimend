@@ -158,6 +158,17 @@ def test_unquoted_yaml_versions_become_strings() -> None:
     assert manifest.release.to_version == "2026-11-01"
 
 
+def test_unquoted_yaml_versions_in_also_from_become_strings() -> None:
+    data = _valid()
+    data["release"].update(yaml.safe_load("also_from: [2026-03-01, '2026-04-01.acme']\n"))
+
+    assert Manifest.model_validate(data).release.also_from == ["2026-03-01", "2026-04-01.acme"]
+
+
+def test_also_from_is_empty_by_default() -> None:
+    assert Manifest.model_validate(_valid()).release.also_from == []
+
+
 def test_header_versioning_requires_a_header_name() -> None:
     data = _valid()
     data["provider"]["versioning"] = {"scheme": "header"}

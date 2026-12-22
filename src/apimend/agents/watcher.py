@@ -224,7 +224,7 @@ def _json_pointer(pointer: str) -> str:
 
 MAX_DRAFT_CHANGES = 200
 SUMMARY_CHARS = 300
-MANIFEST_VERSION = "0.3.1"
+MANIFEST_VERSION = "0.3.2"
 _SLUG_CHARS = 60
 
 

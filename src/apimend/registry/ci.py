@@ -11,10 +11,15 @@ from pathlib import Path
 
 from apimend.errors import ApimendError, ManifestError
 from apimend.registry.kinds import load_kinds
-from apimend.registry.loader import load_manifest
+from apimend.registry.loader import load_manifest, registry_ids
 from apimend.registry.loader import registry_manifests as registry_manifests  # re-export
 from apimend.registry.schema import Manifest, SpecPin
-from apimend.registry.validation import SpecPair, layout_problems, validate_manifest
+from apimend.registry.validation import (
+    SpecPair,
+    layout_problems,
+    release_problems,
+    validate_manifest,
+)
 from apimend.tools.openapi_spec import load_spec_document
 from apimend.tools.sources import Fetcher, fetch_pinned_spec
 
@@ -60,8 +65,10 @@ async def check_registry(
             problems.append(str(exc))
     known = {change.id for _, manifest in manifests for change in manifest.changes}
     kinds = load_kinds()
+    releases = [m for _, m in manifests] + [load_manifest(p) for p in registry_ids().values()]
     for path, manifest in manifests:
         problems += layout_problems(path, manifest)
+        problems += release_problems(manifest, releases)
         try:
             specs = await _specs(manifest, fetcher=fetcher, spec_dir=spec_dir, refresh=refresh)
         except ApimendError as exc:

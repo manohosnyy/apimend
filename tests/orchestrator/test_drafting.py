@@ -201,6 +201,20 @@ def test_check_registry_no_spec(tmp_path: Path) -> None:
     assert _check([path], spec_dir=FIXTURES) == []
 
 
+def test_check_registry_compares_also_from_with_the_bundled_releases(tmp_path: Path) -> None:
+    """Also when only the one new manifest is checked."""
+    source = registry_manifests()[0].parent / "acmepay-2027-03-01.yaml"
+    data = yaml.safe_load(source.read_text(encoding="utf-8"))
+    data["release"]["also_from"] = ["2026-05-01"]
+    path = tmp_path / "acmepay" / "acmepay-2027-03-01.yaml"
+    path.parent.mkdir()
+    path.write_text(yaml.safe_dump(data, sort_keys=False))
+
+    assert _check([path], spec_dir=FIXTURES) == [
+        "acmepay-2027-03-01: also_from 2026-05-01 would skip acmepay-2026-11-01"
+    ]
+
+
 def test_check_registry_reports_load_errors(tmp_path: Path) -> None:
     bad = tmp_path / "acmepay" / "bad.yaml"
     bad.parent.mkdir()

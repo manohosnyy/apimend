@@ -64,6 +64,21 @@ def test_every_bundled_stripe_release_starts_where_some_sdk_does() -> None:
     assert starts <= sent
 
 
+def test_also_from_is_every_other_version_of_the_starting_named_release() -> None:
+    [stripe] = load_sdk_pins()
+    releases = [
+        manifest.release
+        for path in registry_ids().values()
+        if (manifest := load_manifest(path)).provider.id == "stripe"
+    ]
+
+    for release in releases:
+        name = release.from_version.partition(".")[2]
+        same = [p.api_version for p in stripe.pins if p.api_version.endswith(f".{name}")]
+        assert [*release.also_from, release.from_version] == same
+    assert [len(r.also_from) for r in releases] == [5, 5, 5]
+
+
 def test_the_script_writes_the_file_it_would_read() -> None:
     [stripe] = load_sdk_pins()
     assert _script().render(stripe) == DATA.read_text(encoding="utf-8")

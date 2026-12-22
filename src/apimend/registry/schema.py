@@ -16,7 +16,7 @@ from __future__ import annotations
 
 import keyword
 from datetime import date
-from typing import Annotated, Literal, Self
+from typing import Annotated, Literal, Self, cast
 
 from pydantic import (
     BaseModel,
@@ -89,6 +89,9 @@ class SpecPin(_Strict):
 class Release(_Strict):
     id: str = Field(min_length=1)
     from_version: str = Field(min_length=1)
+    # Older versions with no breaking change between them and `from_version`: a repo on one
+    # of them can take this release too. Listed, not derived from the version's name.
+    also_from: list[Annotated[str, Field(min_length=1)]] = Field(default_factory=list[str])
     to_version: str = Field(min_length=1)
     published: date
     provenance: Provenance
@@ -102,6 +105,14 @@ class Release(_Strict):
     def _unquoted_yaml_dates_are_versions(cls, value: object) -> object:
         # YAML reads an unquoted 2026-05-01 as a date; date-versioned APIs mean the string.
         return value.isoformat() if isinstance(value, date) else value
+
+    @field_validator("also_from", mode="before")
+    @classmethod
+    def _unquoted_yaml_dates_in_a_list_are_versions(cls, value: object) -> object:
+        if not isinstance(value, list):
+            return value
+        entries = cast("list[object]", value)
+        return [v.isoformat() if isinstance(v, date) else v for v in entries]
 
 
 def _operation_ref(operation: str) -> OperationRef:

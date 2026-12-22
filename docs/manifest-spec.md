@@ -3,6 +3,7 @@
 *A machine-readable description of one API release's changes, written so an agent can find affected consumer code and fix it. Consumed by the Watcher and Planner; stored in `registry/providers/<provider>/`.*
 
 **Changelog**
+- v0.4 (`also_from`): `release.also_from` lists the older versions a repo can also start from (§5), a `"*"` `bump_version` moves them too (§6), and registry CI checks them (§9). Manifest version `0.3.2` (the field is optional; older `0.3.x` files stay valid).
 - v0.4 (version bump): §6 `bump_version` rules (the forms the codemod rewrites, Stripe's SDK pins, test expectations, a release-wide bump with no pin is `not_present`); §9 `"*"` targets also for `api-version-released`, as a header bump of the release's own versions.
 - v0.4 (S9 PR 3): §4.3 `sdk` target; §6 `rename_symbol` (import rule, depth rule); §9 sdk-kind rules (an sdk target only for `sdk` kinds and every `sdk` kind uses one; `rename_symbol.from` must be one of the target's symbols).
 - v0.4 (S9 PR 2): §6 `change_auth_header` operational rules (credential untouched, shared helper or client guard, the letters-only scheme check limit); §9 `"*"` targets (auth kinds, `request.header` only, existence check skipped).
@@ -112,6 +113,10 @@ provider:
 release:
   id: acmepay-2026-11-01
   from_version: "2026-05-01"
+  # Optional: older versions with no breaking change between them and from_version, so a
+  # repo on one of them can take this release too. For Stripe, the earlier versions of the
+  # named release that from_version belongs to.
+  # also_from: ["2026-02-01", "2026-03-01"]
   to_version: "2026-11-01"
   published: 2026-10-15
   provenance: community       # provider | community | generated
@@ -285,7 +290,7 @@ changes:
   - When the codemod refuses a raw HTTP site, the LLM Fixer is not given it either; the site stays `unresolved` for a human.
   - `from_scheme` / `to_scheme` are RFC 7235 tokens (`^[A-Za-z][A-Za-z0-9._~+-]*$`, at most 40 characters); `header` / `to_header` match `^[A-Za-z0-9-]+$` (at most 100). The schema and the codemod both check them.
   - Known limit: the Verifier checks that no request still sends the old scheme, but the recorder keeps only a letters-only scheme word. A scheme with digits or dots is recorded fully redacted, so a stale one can't be detected.
-- `bump_version` with `header` (`tools/operation_transforms.py`) rewrites the old version where the code writes it: a literal in a dict entry or a `headers[...] =` store keyed by the header (annotated stores too), or the module constant such an entry uses (followed through one `from m import NAME`). For `Stripe-Version` it also rewrites `stripe.api_version = ...` (through `import stripe [as s]`), a `stripe_version=...` argument and a `"stripe_version"` key (`options={...}`): every form `apimend registry detect` reads. After a bump, test assertions that compare the header's value (`X[<header>]`, `X.get(<header>)`) with `==` to the old version literal are updated, in test files only (never `conftest.py`, never `!=`); the PR lists the files.
+- `bump_version` with `header` (`tools/operation_transforms.py`) rewrites the old version where the code writes it: a literal in a dict entry or a `headers[...] =` store keyed by the header (annotated stores too), or the module constant such an entry uses (followed through one `from m import NAME`). For `Stripe-Version` it also rewrites `stripe.api_version = ...` (through `import stripe [as s]`), a `stripe_version=...` argument and a `"stripe_version"` key (`options={...}`): every form `apimend registry detect` reads. After a bump, test assertions that compare the header's value (`X[<header>]`, `X.get(<header>)`) with `==` to the old version literal are updated, in test files only (never `conftest.py`, never `!=`); the PR lists the files. The old version of a `"*"` bump is the release's `from_version` or any version in its `also_from`; a bump of one operation moves only its own `from`.
   - A release-wide bump (`operation: "*"`, one per release) runs once over the repo; its sites are every resolved provider call. When the code pins no such version (the account's default, another version, or a form the codemod doesn't read) its sites are `not_present` and the change is skipped. A bump on one operation that finds nothing stays `unresolved`. Either way the Verifier fails a recorded request that still sends the old version.
   - A PR may hold only the bump (the rest of the release was merged earlier). While another change of the release is not in the code (sent to an issue, left with `unresolved` sites, or handled by an open PR, an issue or a declined PR), the bump stays in the PR but makes it a draft whose routing reason names those changes: merge it only once they are fixed.
   - The places that set the old version through stripe-python are its sites too, so a repo with no raw HTTP call to Stripe is reached. The PR is at most a draft when no recorded request sends the new version, or when a call another change of the release may break looks made on a `StripeClient` or a Stripe object the scan can't follow.
@@ -340,6 +345,7 @@ Config (see design doc §8): `adoption: off | digest | pr`.
   - field level (S9): a `change_default`'s, `change_enum`'s and `change_type`'s `pointer` is a request field in both `from_version` and `to_version`; a `remove_field`'s `pointer` is one in `from_version`; a `move_field`'s `from` is a request field at its own location in `from_version` and its `to` one at its own location in `to_version`; an `add_optional_header`'s `name` is a request header in `to_version` (header names compared case-insensitively). A `response.*` target skips these field checks;
   - every `webhook` target exists under the spec's `webhooks` object, or has `evidence` (and `fixability` at most `assisted`) if the spec has none (decided by the object, not the OpenAPI version string); a `payload_shape_change`'s `pointer` + `from` is a field of the event's payload in `from_version` and `pointer` + `to` one in `to_version`;
   - sdk targets (S9 PR 3): an `sdk` target is allowed only for kinds whose registry group is `sdk` (`{id}: an sdk target is only for sdk kinds`), and every `sdk`-group kind must use one (`{id}: sdk kinds need an sdk target`); an sdk target takes only `rename_symbol` and `manual` transforms, and a `rename_symbol`'s `from` is one of the target's symbols;
+  - each `also_from` version starts with a `YYYY-MM-DD` date and is older than `from_version`; there are no duplicates; and no bundled release of the provider has a `to_version` later than the entry and up to `from_version`, or a repo on that entry would skip its breaking changes;
   - `report_only` changes contain only `manual` transforms;
   - `fixability` doesn't exceed the kind's `max_fixability` (§10);
   - `adoption` appears only on `category: feature`; `adoption.replaces` must reference an existing change id; a kind whose `max_fixability` is null (adoption only) appears only with `category: feature` and `adoption`;

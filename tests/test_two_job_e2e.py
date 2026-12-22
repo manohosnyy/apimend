@@ -56,6 +56,7 @@ INPUTS = {
     "python": "",
     "working-directory": ".",
     "pass-env": "",
+    "analysis": "full",
 }
 _EXPRESSION = re.compile(r"\$\{\{\s*(runner\.temp|inputs\.[A-Za-z0-9_-]+)\s*\}\}")
 

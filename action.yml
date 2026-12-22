@@ -7,7 +7,9 @@ inputs:
   command:
     description: >
       detect: find the API versions the repository pins and set the `manifests` output to
-      a JSON array of the bundled manifest ids that come next (no token, no model keys).
+      a JSON array of the bundled manifest ids to run: the release that comes next, and
+      the ones the version is already past that still affect the code (no token, no model
+      keys; it downloads the public API specs those need).
       prepare: fix and verify in a job with a read-only token and the model keys, and
       upload the plan. respond: the same for a comment or review on an apimend PR (use
       with issue_comment and pull_request_review events): revise and verify, and upload
@@ -78,12 +80,26 @@ inputs:
       GITHUB_TOKEN and APIMEND_* are refused; docs/guide.md lists every refused name.
     required: false
     default: ""
+  analysis:
+    description: >
+      For prepare. full: a model also looks for affected calls, when `.apimend.yml` names
+      one for it. static: only the deterministic analysis does, while the Planner, Fixer
+      and Critic still use their models. Use static for the ids in detect's `static`
+      output: their releases never stop applying, so a model would be asked every run.
+    required: false
+    default: full
 outputs:
   manifests:
     description: >
-      detect only: a JSON array of bundled manifest ids, at most one per provider the
-      repository pins (`[]` if none), for a matrix over prepare and publish.
+      detect only: a JSON array of the bundled manifest ids to run (`[]` if none), for a
+      matrix over prepare and publish. Per provider the repository pins: the releases its
+      version is already past that still affect the code, oldest first, then the next one.
     value: ${{ steps.detect.outputs.manifests }}
+  static:
+    description: >
+      detect only: the ids of `manifests` that are there because the static scan found
+      affected code (`[]` if none). Run prepare with `analysis: static` for them.
+    value: ${{ steps.detect.outputs.static }}
 runs:
   using: composite
   steps:
@@ -112,8 +128,9 @@ runs:
       run: umask 077 && printf '%s' "$APIMEND_MODEL_ENV" > "$RUNNER_TEMP/apimend-model-env"
       env:
         APIMEND_MODEL_ENV: ${{ inputs.model-env }}
-    # Detect reads the checkout's Python files and the bundled registry: no token, no model
-    # keys, no manifest. The entrypoint prints `manifests=<JSON array>`.
+    # Detect reads the checkout's Python files and the bundled registry, and downloads the
+    # public specs of the releases it checks: no token, no model keys, no manifest. The
+    # entrypoint prints `manifests=<JSON array>` and `static=<JSON array>`.
     - name: apimend detect
       id: detect
       if: inputs.command == 'detect'
@@ -196,6 +213,7 @@ runs:
         INPUT_PYTHON: ${{ inputs.python }}
         INPUT_WORKING_DIRECTORY: ${{ inputs.working-directory }}
         INPUT_PASS_ENV: ${{ inputs.pass-env }}
+        INPUT_ANALYSIS: ${{ inputs.analysis }}
     - name: Upload the plan
       if: inputs.command == 'prepare' || inputs.command == 'respond'
       uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2

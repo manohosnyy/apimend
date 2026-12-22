@@ -73,6 +73,24 @@ def test_use_llm_false_ignores_models() -> None:
     assert stages.budget is None
 
 
+def test_static_analysis_keeps_the_other_models() -> None:
+    stages = _build(models={"default": TestModel()}, analysis="static")
+
+    assert isinstance(stages.analyst, StaticAnalyst)
+    assert isinstance(stages.planner, LLMPlanner)
+    assert isinstance(stages.fixer, LLMFixer)
+    assert isinstance(stages.verifier, CriticVerifier)
+    assert isinstance(stages.verifier.critic, LLMCritic)
+    assert stages.budget is not None
+
+
+def test_static_analysis_needs_no_budget_for_an_analyst_model() -> None:
+    models = {"analyst": TestModel()}
+
+    assert _build(models=models).budget is not None
+    assert _build(models=models, analysis="static").budget is None
+
+
 def test_budget_comes_from_max_cost_then_config() -> None:
     config = ApimendConfig.model_validate({"budget": {"max_llm_cost_per_run": 0.5}})
 

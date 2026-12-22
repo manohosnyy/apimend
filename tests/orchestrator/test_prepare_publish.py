@@ -33,6 +33,7 @@ from apimend.orchestrator.github_run import (
 )
 from apimend.orchestrator.pipeline import Pipeline
 from apimend.orchestrator.publish import PublishContext, manifest_digest, publish_plan
+from apimend.orchestrator.run_types import AnalysisMode
 from apimend.registry.digest import change_digest
 from apimend.registry.loader import load_manifest
 from apimend.registry.schema import Manifest
@@ -226,6 +227,71 @@ def test_prepare_run_makes_no_write_request(
         (CHANGE, "draft_pr"),
         (WEBHOOK_CHANGE, "draft_pr"),
     ]
+
+
+def test_static_analysis_calls_no_model_once_every_finding_is_handled(
+    sample_git_repo: Path, sample_python: Path, remote: Path
+) -> None:
+    """A release the repo is already past runs every day. Its findings have a PR, and its
+    other changes affect nothing: with a model Analyst each of those would be asked about
+    again, forever."""
+    manifest = load_manifest(MANIFEST)
+    other: dict[str, Any] = manifest.changes[0].model_dump(by_alias=True)
+    other["id"] = "acmepay/2026-11-01/payment-methods-reason-removed"
+    other["target"].update(
+        operation="POST /v1/payment_methods",
+        operation_id="CreatePaymentMethod",
+        pointer="/reason",
+        sdk_symbols={"python": ["acmepay.PaymentMethod.create"]},
+    )
+    changes = [*manifest.changes, type(manifest.changes[0]).model_validate(other)]
+    manifest = manifest.model_copy(update={"changes": changes})
+    fake = FakeGitHub()
+    first = asyncio.run(
+        run_github(
+            sample_git_repo,
+            manifest,
+            load_spec(OLD_SPEC),
+            load_spec_document(NEW_SPEC),
+            config=ApimendConfig(),
+            target=_target(fake, remote),
+            python=sample_python,
+        )
+    )
+    assert [d.kind for d, _ in first.opened] == ["pull_request"]
+    calls: list[str] = []
+
+    def refuse(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        calls.append("model")
+        raise AssertionError("no model may run")
+
+    def again(analysis: AnalysisMode) -> Prepared:
+        return asyncio.run(
+            prepare_run(
+                sample_git_repo,
+                manifest,
+                load_spec(OLD_SPEC),
+                load_spec_document(NEW_SPEC),
+                config=ApimendConfig(),
+                target=_target(fake, remote),
+                manifest_ref=MANIFEST_ID,
+                config_path=None,
+                working_directory=".",
+                python=sample_python,
+                models={"default": FunctionModel(refuse)},
+                use_llm=True,
+                analysis=analysis,
+            )
+        )
+
+    prepared = again("static")
+
+    assert calls == []
+    assert (prepared.plan.pull_requests, prepared.plan.issues) == ([], [])
+    assert set(prepared.duplicates) == {CHANGE, WEBHOOK_CHANGE}
+    with pytest.raises(AssertionError, match="no model may run"):
+        again("full")
+    assert calls
 
 
 @pytest.mark.parametrize("case", ["too-many-issues", "long-issue-body"])

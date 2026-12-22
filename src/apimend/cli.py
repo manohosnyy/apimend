@@ -53,6 +53,7 @@ from apimend.orchestrator.release_check import affected_sites
 from apimend.orchestrator.respond import no_reply_plan, prepare_respond, respond_github
 from apimend.orchestrator.respond_checks import RespondResult, screen_event
 from apimend.orchestrator.respond_publish import RespondContext, publish_respond
+from apimend.orchestrator.run_types import AnalysisMode
 from apimend.orchestrator.stages import build_stages
 from apimend.registry.ci import check_registry
 from apimend.registry.json_schema import schema_text
@@ -912,6 +913,13 @@ def prepare(
     python: PythonOpt = None,
     pass_env: PassEnvOpt = None,
     summary: SummaryOpt = None,
+    analysis: Annotated[
+        AnalysisMode,
+        typer.Option(
+            help="static: find call sites without a model. The Planner, Fixer and Critic "
+            "still use theirs.",
+        ),
+    ] = "full",
 ) -> None:
     """Two-job mode, first job: fix and verify, then write the plan for `publish`.
 
@@ -949,6 +957,7 @@ def prepare(
                 test_env=test_env,
                 from_document=from_document,
                 use_llm=True,
+                analysis=analysis,
             )
         )
         _write_plan(prepared.plan, plan_out)

@@ -6,7 +6,13 @@ import pytest
 
 from apimend.models import OperationRef
 from apimend.tools.code_search import HttpCall
-from apimend.tools.http_resolver import match_path, resolve_call, strip_server, url_template
+from apimend.tools.http_resolver import (
+    match_path,
+    resolve_call,
+    strip_server,
+    url_host_and_path,
+    url_template,
+)
 from apimend.tools.openapi_spec import load_spec
 
 SERVERS = ("https://api.acmepay.example",)
@@ -124,3 +130,24 @@ def test_resolve_call_uses_the_variable_value(fixtures_dir: Path) -> None:
 
     assert resolved is not None
     assert resolved.operation == OperationRef(method="POST", path="/v1/charges")
+
+
+@pytest.mark.parametrize(
+    ("source", "expected"),
+    [
+        ('"https://API.GitHub.com:443/User?x=1#y"', ("api.github.com", "/User")),
+        ('"http://me:secret@api.github.com/user"', ("api.github.com", "/user")),
+        ('"https://api.github.com"', ("api.github.com", "/")),
+        ('"https://api.github.com?x=1"', ("api.github.com", "/")),
+        ('f"https://api.github.com/repos/{o}/{r}"', ("api.github.com", "/repos/{}/{}")),
+        ('f"https://api.github.com{path}"', ("api.github.com{}", "/")),
+        ('"https://api.github.com@evil.test/user"', ("evil.test", "/user")),
+        ('"/user"', None),
+        ('"ftp://api.github.com/user"', None),
+        ('"https://[bad/user"', None),
+        ('"https:///user"', None),
+        ('API + "/user"', None),
+    ],
+)
+def test_url_host_and_path(source: str, expected: tuple[str, str] | None) -> None:
+    assert url_host_and_path(source) == expected

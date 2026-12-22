@@ -28,6 +28,13 @@ counts as set. `find_version_places` gives where the code could set one: next to
 `stripe.api_key = ...`, without which no module-level call works, and on each
 `StripeClient(...)`.
 
+A provider may document the version it uses for a request that sends none
+(`versioning.default_version` of its manifests: GitHub does, Stripe's depends on the
+account). `find_assumed_version` takes it when a `requests` or `httpx` call goes to one of
+the provider's `hosts` and no file names the version header, which would mean the code
+sets a version, read or not. That is weaker evidence than a pin: the release after it is
+in `Detection.unsure`.
+
 `detect` then chooses at most one release per provider: the bundled release whose
 `from_version` is the pin, or that lists the pin in its `also_from` (an earlier version of
 the same named release). Several versions pinned: the oldest is the pin. No match: nothing
@@ -50,7 +57,8 @@ from typing import cast
 
 from pydantic import BaseModel, ConfigDict
 
-from apimend.tools.code_search import iter_python_sources
+from apimend.tools.code_search import find_http_calls_in_source, iter_python_sources
+from apimend.tools.http_resolver import url_host_and_path
 from apimend.tools.sdk_versions import LockedVersion, SdkPins, locked_versions, sdk_for
 from apimend.tools.url_values import FunctionNames, Scope, module_constants
 
@@ -66,6 +74,8 @@ SDK_PLACES = frozenset({"stripe.api_key", "stripe.StripeClient"})
 # What a pinned version may look like: `2026-05-01`, `2025-08-27.basil`. Anything else
 # found under a version header is ignored, so no odd text reaches the output.
 VERSION_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
+# On the host of a REST API, but no part of it: its requests have no version.
+_GRAPHQL_PATH = "/graphql"
 _DATE_PREFIX = re.compile(r"^(\d{4}-\d{2}-\d{2})")
 _FUNCTIONS = (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)
 _SCOPES = (*_FUNCTIONS, ast.ClassDef)
@@ -119,6 +129,17 @@ class SdkDefault(BaseModel):
     versions: tuple[str, ...] = ()  # all that the locked releases send: several if they differ
 
 
+class AssumedVersion(BaseModel):
+    """The version a provider uses for the requests of a repo that names none, and the
+    first call it is assumed for."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    version: str
+    file: str  # POSIX path relative to the scanned root
+    line: int  # 1-based
+
+
 class BundledRelease(BaseModel):
     """What `detect` needs to know of one bundled manifest."""
 
@@ -126,10 +147,13 @@ class BundledRelease(BaseModel):
 
     id: str  # registry id, `<provider dir>/<file stem>`
     provider: str
+    provider_name: str
     header: str  # the provider's `versioning.header`
     from_version: str
     also_from: tuple[str, ...] = ()  # older versions the release can start from too
     to_version: str
+    default_version: str | None = None  # the provider's `versioning.default_version`
+    hosts: tuple[str, ...] = ()  # and `versioning.hosts`
 
 
 class Detection(BaseModel):
@@ -146,6 +170,20 @@ class Detection(BaseModel):
     # Registry ids of the releases that end at `pin` or before it, oldest first. The version
     # moved past them, which doesn't say the code did.
     past: tuple[str, ...] = ()
+    assumed: AssumedVersion | None = None  # set when `pin` is the provider's default
+
+    @property
+    def certain(self) -> str | None:
+        """The next release, unless the version it starts from is only assumed."""
+        return None if self.assumed is not None else self.next_release
+
+    @property
+    def unsure(self) -> tuple[str, ...]:
+        """The releases that may not matter to the code, oldest first: the past ones, and the
+        next one when the version is assumed. A scan can tell."""
+        if self.assumed is None or self.next_release is None:
+            return self.past
+        return (*self.past, self.next_release)
 
 
 def _class_binds(cls: ast.ClassDef, name: str) -> bool:
@@ -548,6 +586,50 @@ def find_sent_versions(
     return [default.api_version], default
 
 
+def _names_header(source: str, header: str) -> bool:
+    """Whether a string in `source` is the name `header`, in any case; also when the text has
+    it and the file can't be parsed."""
+    if header not in source.lower():
+        return False
+    module = _parse(source)
+    if module is None:
+        return True
+    names = (header, header.encode())
+    return any(
+        isinstance(node, ast.Constant)
+        and isinstance(node.value, (str, bytes))
+        and node.value.lower() in names
+        for node in ast.walk(module)
+    )
+
+
+def _default_version_call(source: str, file: str, hosts: Collection[str]) -> int | None:
+    """The line of the first call in `source` to a REST path on one of `hosts`."""
+    if not any(host in source.lower() for host in hosts):
+        return None
+    for call in sorted(find_http_calls_in_source(source, file), key=lambda c: c.line):
+        url = url_host_and_path(call.url_value or call.url_source or "")
+        if url is not None and url[0] in hosts and url[1].rstrip("/") != _GRAPHQL_PATH:
+            return call.line
+    return None
+
+
+def find_assumed_version(
+    root: Path, *, header: str, version: str, hosts: Collection[str]
+) -> AssumedVersion | None:
+    """`version`, the default of the provider that serves `hosts`, with the first call under
+    `root` it is assumed for. None when no `requests` or `httpx` call is known to go there,
+    or when any file names `header`: the code then sets a version, readable or not."""
+    found: AssumedVersion | None = None
+    for rel, source in iter_python_sources(root):
+        if _names_header(source, header.lower()):
+            return None
+        line = _default_version_call(source, rel, hosts)
+        if line is not None and (found is None or rel < found.file):
+            found = AssumedVersion(version=version, file=rel, line=line)
+    return found
+
+
 def version_date(version: str) -> str | None:
     """The `YYYY-MM-DD` a version starts with; two of them compare as strings."""
     match = _DATE_PREFIX.match(version)
@@ -617,12 +699,36 @@ def next_release(
     )
 
 
+def _assumed_detection(
+    root: Path, provider: str, releases: Sequence[BundledRelease]
+) -> Detection | None:
+    # Registry CI holds the manifests of a provider to one default.
+    default = next((r for r in releases if r.default_version is not None), None)
+    if default is None or default.default_version is None:
+        return None
+    assumed = find_assumed_version(
+        root, header=default.header, version=default.default_version, hosts=default.hosts
+    )
+    if assumed is None:
+        return None
+    chosen, reason = next_release(provider, assumed.version, releases)
+    return Detection(
+        provider=provider,
+        pins=(),
+        pin=assumed.version,
+        next_release=chosen,
+        reason=reason,
+        past=past_releases(assumed.version, releases),
+        assumed=assumed,
+    )
+
+
 def detect(
     root: Path, releases: Sequence[BundledRelease], sdks: Sequence[SdkPins] = ()
 ) -> list[Detection]:
     """One `Detection` per provider pinned in `root`, sorted by provider. A provider with no
-    pin gets the version its locked SDK release sends (`sdks`); with neither it is left
-    out: no version is assumed."""
+    pin gets the version its locked SDK release sends (`sdks`), or else its documented
+    default (`find_assumed_version`); with none of them it is left out."""
     by_provider: dict[str, list[BundledRelease]] = defaultdict(list)
     for release in releases:
         by_provider[release.provider].append(release)
@@ -657,6 +763,9 @@ def detect(
         sdk = sdk_for(sdks, provider)
         default = _sdk_default(root, sdk, unread.get(provider)) if sdk is not None else None
         if default is None:
+            assumed = _assumed_detection(root, provider, by_provider[provider])
+            if assumed is not None:
+                detections.append(assumed)
             continue
         chosen, reason, past = None, default.reason, ()
         if default.api_version is not None:

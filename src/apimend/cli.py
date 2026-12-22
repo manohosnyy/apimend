@@ -1501,21 +1501,25 @@ def _bundled_header_releases() -> list[BundledRelease]:
             BundledRelease(
                 id=manifest_id,
                 provider=manifest.provider.id,
+                provider_name=manifest.provider.name,
                 header=versioning.header,
                 from_version=manifest.release.from_version,
                 also_from=tuple(manifest.release.also_from),
                 to_version=manifest.release.to_version,
+                default_version=versioning.default_version,
+                hosts=tuple(versioning.hosts),
             )
         )
     return releases
 
 
-def _check_past(repo: Path, detections: Sequence[Detection]) -> dict[str, int | None]:
-    """For each release a provider is past, how many places in `repo` it may still affect, or
-    None when that can't be told: a warning says why, and the others are still checked."""
+def _check_unsure(repo: Path, detections: Sequence[Detection]) -> dict[str, int | None]:
+    """For each release that may not matter (`Detection.unsure`), how many places in `repo` it
+    may affect, or None when that can't be told: a warning says why, and the others are still
+    checked."""
     paths = registry_ids()
     found: dict[str, int | None] = {}
-    for release_id in (r for d in detections for r in d.past):
+    for release_id in (r for d in detections for r in d.unsure):
         try:
             manifest = load_manifest(paths[release_id])
             spec = SpecIndex.from_document(_spec_document(manifest, None, "from"))
@@ -1529,27 +1533,37 @@ def _check_past(repo: Path, detections: Sequence[Detection]) -> dict[str, int | 
     return found
 
 
-def _past_lines(past: Sequence[str], checked: Mapping[str, int | None] | None) -> list[str]:
-    """What `detect` says of the releases a provider is past. `checked`: `_check_past`'s
+def _unsure_lines(detection: Detection, checked: Mapping[str, int | None] | None) -> list[str]:
+    """What `detect` says of the releases that may not matter. `checked`: `_check_unsure`'s
     answer, None without `--check`."""
-    if not past:
+    past, unsure = detection.past, detection.unsure
+    if not unsure:
         return []
-    lines = [f"  already past: {', '.join(past)}"]
+    lines = [f"  already past: {', '.join(past)}"] if past else []
     if checked is None:
-        return [*lines, "  run with --check to see whether they still affect your code"]
-    affected = [(r, n) for r in past if (n := checked[r])]
-    unknown = [r for r in past if checked[r] is None]
+        whether = "they still affect" if past else "it affects"
+        return [*lines, f"  run with --check to see whether {whether} your code"]
+    affected = [(r, n) for r in unsure if (n := checked[r])]
+    unknown = [r for r in unsure if checked[r] is None]
     lines += [f"  affects your code: {r} ({_plural(n, 'call site')})" for r, n in affected]
     if unknown:
         lines.append(f"  not checked: {', '.join(unknown)}")
-    if not affected and len(unknown) < len(past):
-        lines.append(f"  none of {'the others' if unknown else 'them'} affects your code")
+    if not affected and len(unknown) < len(unsure):
+        none = (
+            f"none of {'the others' if unknown else 'them'} affects"
+            if past
+            else "it doesn't affect"
+        )
+        lines.append(f"  {none} your code")
     return lines
 
 
 def _detection_lines(
-    detection: Detection, checked: Mapping[str, int | None] | None = None
+    detection: Detection,
+    provider: BundledRelease,
+    checked: Mapping[str, int | None] | None = None,
 ) -> list[str]:
+    """What `detect` says of one provider. `provider`: any bundled release of it."""
     where = [f"{sanitize(p.file, 200)}:{p.line}" for p in detection.pins]
     versions = sorted({p.version for p in detection.pins})
     if (sdk := detection.sdk) is not None:
@@ -1560,6 +1574,12 @@ def _detection_lines(
             if sdk.api_version is not None
             else [f"{detection.provider}: {locked}"]
         )
+    elif (assumed := detection.assumed) is not None:
+        lines = [
+            f"{detection.provider}: {assumed.version}, {provider.provider_name}'s default; "
+            f"the code sends no {provider.header} "
+            f"({sanitize(assumed.file, 200)}:{assumed.line})"
+        ]
     elif len(versions) == 1:
         lines = [f"{detection.provider}: pinned to {versions[0]} at {', '.join(where)}"]
     else:
@@ -1569,7 +1589,7 @@ def _detection_lines(
         lines.append(f"  next release: {detection.next_release}")
     else:
         lines.append(f"  no next release: {sanitize(detection.reason or '', 1000)}")
-    return [*lines, *_past_lines(detection.past, checked)]
+    return [*lines, *_unsure_lines(detection, checked)]
 
 
 @registry_app.command("detect")
@@ -1592,8 +1612,9 @@ def registry_detect(
         bool,
         typer.Option(
             "--check",
-            help="Also scan the code for the bundled releases it is already past, and pick "
-            "those that may still affect it. Downloads their specs; uses no model.",
+            help="Also scan the code for the bundled releases it is already past, and for the "
+            "one after a provider's default version, and pick those that may affect it. "
+            "Downloads their specs; uses no model.",
         ),
     ] = False,
     github_output: Annotated[
@@ -1609,27 +1630,29 @@ def registry_detect(
 
     Reads the repo's Python files (never runs them). When they set no Stripe version, reads
     the exact stripe-python release in a lock file, pyproject.toml or a requirements file,
-    and takes the version that release sends. One release per provider: the one that starts
-    at the pinned version or lists it in its `also_from`, or none.
+    and takes the version that release sends. When they call GitHub and never name its
+    version header, takes the version GitHub uses then. One release per provider: the one
+    that starts at that version or lists it in its `also_from`, or none.
 
     A version can move without the code, for example with an SDK upgrade. --check runs the
-    static scan for every bundled release the version is already past, and also picks those
-    with an affected call. Only --check uses the network.
+    static scan for every bundled release the version is already past, and picks those with
+    an affected call. It does the same for the release that comes after a version the code
+    doesn't name. Only --check uses the network.
     """
     with _user_errors():
         if github_output and (json_output or not check):
             raise ConfigError("--github-output needs --check, and can't be used with --json")
         releases = _bundled_header_releases()
         detections = detect_releases(repo, releases, load_sdk_pins())
-        checked = _check_past(repo, detections) if check else None
+        checked = _check_unsure(repo, detections) if check else None
         static: list[str] = []
         ids: list[str] = []
         for detection in detections:
-            affected = [r for r in detection.past if checked is not None and checked[r]]
+            affected = [r for r in detection.unsure if checked is not None and checked[r]]
             static += affected
             ids += affected  # before the provider's next release: they are older
-            if detection.next_release is not None:
-                ids.append(detection.next_release)
+            if detection.certain is not None:
+                ids.append(detection.certain)
         if json_output:
             typer.echo(json.dumps(ids))
             return
@@ -1645,8 +1668,9 @@ def registry_detect(
                 err=github_output,
             )
             return
+        providers = {r.provider: r for r in releases}
         for detection in detections:
-            for line in _detection_lines(detection, checked):
+            for line in _detection_lines(detection, providers[detection.provider], checked):
                 typer.echo(line, err=github_output)
 
 

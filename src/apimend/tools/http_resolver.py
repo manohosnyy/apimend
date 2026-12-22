@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import ast
 from collections.abc import Iterable, Sequence
+from urllib.parse import urlsplit
 
 from pydantic import BaseModel, ConfigDict
 
@@ -51,6 +52,22 @@ def url_template(url_source: str) -> str | None:
                 parts.append(PLACEHOLDER)
         return "".join(parts)
     return None
+
+
+def url_host_and_path(url_source: str) -> tuple[str, str] | None:
+    """The host (lower case, no port or user) and path of an absolute http(s) URL argument,
+    `{}` per interpolation; None when it isn't one, or not a URL the source shows."""
+    template = url_template(url_source)
+    if template is None:
+        return None
+    try:
+        parts = urlsplit(template)
+        host = parts.hostname
+    except ValueError:  # an unclosed `[`
+        return None
+    if parts.scheme not in ("http", "https") or not host:
+        return None
+    return host, parts.path or "/"
 
 
 def _split_origin(url: str) -> tuple[str, str] | None:

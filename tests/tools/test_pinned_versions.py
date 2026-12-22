@@ -9,9 +9,11 @@ import pytest
 from apimend.tools.pinned_versions import (
     SDK_PINS,
     SDK_PLACES,
+    AssumedVersion,
     BundledRelease,
     PinnedVersion,
     detect,
+    find_assumed_version,
     find_pinned_versions,
     find_sdk_pins,
     find_sent_versions,
@@ -33,6 +35,7 @@ STRIPE = [
     BundledRelease(
         id="stripe/stripe-2025-09-30.clover",
         provider="stripe",
+        provider_name="Stripe",
         header="Stripe-Version",
         from_version="2025-08-27.basil",
         to_version="2025-09-30.clover",
@@ -40,6 +43,7 @@ STRIPE = [
     BundledRelease(
         id="stripe/stripe-2026-03-25.dahlia",
         provider="stripe",
+        provider_name="Stripe",
         header="Stripe-Version",
         from_version="2026-02-25.clover",
         also_from=("2025-09-30.clover", "2025-11-17.clover"),
@@ -48,6 +52,7 @@ STRIPE = [
     BundledRelease(
         id="stripe/stripe-2026-09-30.endive",
         provider="stripe",
+        provider_name="Stripe",
         header="Stripe-Version",
         from_version="2026-08-26.dahlia",
         to_version="2026-09-30.endive",
@@ -57,9 +62,12 @@ GITHUB = [
     BundledRelease(
         id="github/github-2026-03-10",
         provider="github",
+        provider_name="GitHub",
         header="X-GitHub-Api-Version",
         from_version="2022-11-28",
         to_version="2026-03-10",
+        default_version="2022-11-28",
+        hosts=("api.github.com",),
     )
 ]
 
@@ -395,6 +403,7 @@ def test_detect_unordered_pins_choose_nothing(tmp_path: Path) -> None:
         BundledRelease(
             id="acmepay/acmepay-2026-11-01",
             provider="acmepay",
+            provider_name="AcmePay",
             header="Acme-Version",
             from_version="2026-05-01",
             to_version="2026-11-01",
@@ -576,3 +585,146 @@ def test_version_places_are_the_key_and_the_clients(tmp_path: Path) -> None:
 )
 def test_imports_stripe(tmp_path: Path, code: str, uses: bool) -> None:
     assert imports_stripe(_sdk_repo(tmp_path, code)) is uses
+
+
+# --- a provider's default version, when the code sends none -----------------------------
+
+CREATE_ISSUE = (
+    "import requests\n"
+    'requests.post("https://api.github.com/repos/o/r/issues", json={"assignee": "x"})\n'
+)
+
+
+def _assumed(root: Path) -> AssumedVersion | None:
+    return find_assumed_version(
+        root, header="X-GitHub-Api-Version", version="2022-11-28", hosts=["api.github.com"]
+    )
+
+
+def test_a_call_with_no_version_header_gets_the_providers_default(tmp_path: Path) -> None:
+    _write(tmp_path, "z.py", CREATE_ISSUE)
+    _write(tmp_path, "bot.py", "\n\n" + CREATE_ISSUE)
+
+    assert _assumed(tmp_path) == AssumedVersion(version="2022-11-28", file="bot.py", line=4)
+
+
+@pytest.mark.parametrize(
+    "call",
+    [
+        'requests.get(f"https://api.github.com/repos/{o}/{r}")',
+        'API = "https://api.github.com"\nrequests.get(f"{API}/user")',
+        'requests.get("HTTPS://API.GitHub.com:443/user")',
+        'requests.request("GET", "https://api.github.com/user")',
+        'import httpx\nhttpx.get("https://api.github.com/user")',
+        # one REST call is enough, whatever the others are
+        'requests.post("https://api.github.com/graphql")\n'
+        'requests.get("https://api.github.com/user")',
+        'requests.get("https://api.github.com/graphql/schema")',
+    ],
+)
+def test_calls_a_default_version_is_assumed_for(tmp_path: Path, call: str) -> None:
+    _write(tmp_path, "bot.py", f"import requests\n{call}\n")
+
+    assert _assumed(tmp_path) is not None
+
+
+@pytest.mark.parametrize(
+    "call",
+    [
+        # GraphQL isn't part of the versioned REST API
+        'requests.post("https://api.github.com/graphql")',
+        'requests.post("https://api.github.com/graphql/")',
+        'requests.post("https://api.github.com/graphql?x=1")',
+        'requests.post("https://api.github.com/graphql#x")',
+        # another host
+        'requests.get("https://api.github.com.evil.test/user")',
+        'requests.get("https://api.github.com@evil.test/user")',
+        'requests.get("https://github.com/o/r")',
+        'requests.get("https://ghe.example/api/v3/user")',
+        # a URL the scan can't resolve
+        'requests.get(f"https://{host}/user")',
+        'requests.get(f"https://api.github.com{path}")',
+        "requests.get(url)",
+        # no call at all
+        'URL = "https://api.github.com/user"',
+        'print("https://api.github.com/user")',
+    ],
+)
+def test_calls_no_default_version_is_assumed_for(tmp_path: Path, call: str) -> None:
+    _write(tmp_path, "bot.py", f"import requests\n{call}\n")
+
+    assert _assumed(tmp_path) is None
+
+
+@pytest.mark.parametrize(
+    "setting",
+    [
+        'H = {"X-GitHub-Api-Version": "2022-11-28"}',
+        'H = {"X-GitHub-Api-Version": settings.VERSION}',
+        'session.headers["x-github-api-version"] = version',
+        'API_HEADER = "X-GitHub-Api-Version"\nH = {API_HEADER: "2022-11-28"}',
+        'H = [("X-GitHub-Api-Version", "2022-11-28")]',
+        'H = [(b"X-GitHub-Api-Version", b"2022-11-28")]',
+        'session.headers.setdefault("X-GitHub-Api-Version", version)',
+        'print "X-GitHub-Api-Version"',  # Python 2: a file that can't be read may set it
+    ],
+)
+def test_nothing_is_assumed_when_the_code_names_the_header(tmp_path: Path, setting: str) -> None:
+    """Wherever it is, and whether or not the value can be read."""
+    _write(tmp_path, "bot.py", CREATE_ISSUE)
+    _write(tmp_path, "sub/settings.py", f"{setting}\n")
+
+    assert _assumed(tmp_path) is None
+
+
+def test_a_header_only_named_in_prose_is_not_sent(tmp_path: Path) -> None:
+    _write(tmp_path, "bot.py", '"""We send no X-GitHub-Api-Version."""\n' + CREATE_ISSUE)
+    _write(tmp_path, "notes.py", "# X-GitHub-Api-Version: 2022-11-28\n")
+
+    assert _assumed(tmp_path) == AssumedVersion(version="2022-11-28", file="bot.py", line=3)
+
+
+def test_an_assumed_version_is_no_certain_next_release(tmp_path: Path) -> None:
+    _write(tmp_path, "bot.py", CREATE_ISSUE)
+
+    [detection] = detect(tmp_path, STRIPE + GITHUB)
+
+    assert (detection.provider, detection.pins, detection.pin) == ("github", (), "2022-11-28")
+    assert detection.assumed == AssumedVersion(version="2022-11-28", file="bot.py", line=2)
+    assert (detection.next_release, detection.reason) == ("github/github-2026-03-10", None)
+    assert (detection.certain, detection.unsure) == (None, ("github/github-2026-03-10",))
+
+
+def test_a_pinned_version_makes_the_next_release_certain(tmp_path: Path) -> None:
+    _write(tmp_path, "bot.py", CREATE_ISSUE)
+    _write(tmp_path, "h.py", "H = {'X-GitHub-Api-Version': '2022-11-28'}\n")
+    _write(tmp_path, "pay.py", "H = {'Stripe-Version': '2026-02-25.clover'}\n")
+
+    github, stripe = detect(tmp_path, STRIPE + GITHUB)
+
+    assert github.assumed is None
+    assert (github.certain, github.unsure) == ("github/github-2026-03-10", ())
+    assert (stripe.certain, stripe.unsure) == (
+        "stripe/stripe-2026-03-25.dahlia",
+        ("stripe/stripe-2025-09-30.clover",),
+    )
+
+
+def test_past_releases_come_before_an_assumed_next_one(tmp_path: Path) -> None:
+    earlier = GITHUB[0].model_copy(
+        update={"id": "github/earlier", "from_version": "v0", "to_version": "2022-11-28"}
+    )
+    _write(tmp_path, "bot.py", CREATE_ISSUE)
+
+    [detection] = detect(tmp_path, [*GITHUB, earlier])
+
+    assert detection.unsure == ("github/earlier", "github/github-2026-03-10")
+
+
+def test_no_default_version_is_assumed_for_a_provider_without_one(tmp_path: Path) -> None:
+    """Stripe's depends on the account."""
+    _write(
+        tmp_path, "a.py", 'import requests\nrequests.post("https://api.stripe.com/v1/refunds")\n'
+    )
+
+    assert detect(tmp_path, STRIPE + GITHUB) == []

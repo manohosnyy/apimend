@@ -1511,7 +1511,7 @@ def _bundled_header_releases() -> list[BundledRelease]:
 
 
 def _check_past(repo: Path, detections: Sequence[Detection]) -> dict[str, int | None]:
-    """For each release a provider is past, how many places in `repo` it still affects, or
+    """For each release a provider is past, how many places in `repo` it may still affect, or
     None when that can't be told: a warning says why, and the others are still checked."""
     paths = registry_ids()
     found: dict[str, int | None] = {}
@@ -1520,9 +1520,12 @@ def _check_past(repo: Path, detections: Sequence[Detection]) -> dict[str, int | 
             manifest = load_manifest(paths[release_id])
             spec = SpecIndex.from_document(_spec_document(manifest, None, "from"))
             found[release_id] = asyncio.run(affected_sites(repo, manifest, spec))
-        except ApimendError as exc:
+        except Exception as exc:
+            # Whatever stops one check (a bad certificate path or cache directory raises no
+            # `ApimendError`) must not hide the releases that need none.
             found[release_id] = None
-            typer.echo(f"warning: cannot check {release_id}: {sanitize(str(exc), 1000)}", err=True)
+            why = str(exc) if isinstance(exc, ApimendError) else f"{type(exc).__name__}: {exc}"
+            typer.echo(f"warning: cannot check {release_id}: {sanitize(why, 1000)}", err=True)
     return found
 
 
@@ -1590,7 +1593,7 @@ def registry_detect(
         typer.Option(
             "--check",
             help="Also scan the code for the bundled releases it is already past, and pick "
-            "those that still affect it. Downloads their specs; uses no model.",
+            "those that may still affect it. Downloads their specs; uses no model.",
         ),
     ] = False,
     github_output: Annotated[

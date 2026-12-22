@@ -707,6 +707,24 @@ def test_an_issue_for_a_release_the_code_is_past_keeps_its_title() -> None:
     (issue,) = _compose(state.model_copy(update={"decisions": [decision]}))
 
     assert issue.title == "acmepay API 2026-11-01: action needed"
+    # The scan finds the calls a change touches, not whether they are already right.
+    assert issue.body.startswith(
+        "1 change in acmepay API 2026-11-01 may affect this repo and could not be fixed and "
+        "verified automatically. The code already sends 2027-02-01, so it may be right "
+        "already: check the calls below, and close this issue if it is.\n"
+    )
+
+
+def test_an_issue_for_a_release_the_code_is_not_past_says_it_affects_the_repo() -> None:
+    state = _sending(["2026-05-01"])
+    decision = Decision(change_id=state.events[0].change_id, action="issue", reasons=["x"])
+
+    (issue,) = _compose(state.model_copy(update={"decisions": [decision]}))
+
+    assert issue.body.startswith(
+        "1 change in acmepay API 2026-11-01 affect this repo and could not be fixed and "
+        "verified automatically.\n"
+    )
 
 
 def test_report_only_kind_gets_the_admin_block_whatever_the_manifest_says() -> None:

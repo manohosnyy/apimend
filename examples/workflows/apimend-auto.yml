@@ -7,7 +7,7 @@
 # One next release per provider per run: after its PR merges and the pin moves, the next
 # run picks the next one. The PR moves the pin to the release's to_version itself, or adds
 # it next to the Stripe key when the code sets none.
-# It also picks the releases your version is already past that still affect your code: an
+# It also picks the releases your version is already past that may still affect your code: an
 # SDK upgrade moves the version, not your calls. Those run without a model Analyst.
 # Run `apimend registry detect . --check` locally to see the pick.
 # Repository setting needed for draft PRs: Settings → Actions → General →
@@ -83,7 +83,7 @@ jobs:
           command: prepare
           manifest: ${{ matrix.manifest }}
           # A release your version is already past applies every day: no model looks for
-          # its calls, so a run costs nothing once each finding has a PR or an issue.
+          # its calls, so a run costs almost nothing once each finding has a PR or an issue.
           analysis: ${{ contains(fromJSON(needs.detect.outputs.static || '[]'), matrix.manifest) && 'static' || 'full' }}
           # Legs of one run share the artifact namespace: name each plan after its
           # manifest (the action turns `/` into `-`). Publish passes the same name.

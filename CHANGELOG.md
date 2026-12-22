@@ -10,7 +10,7 @@ All notable changes to apimend are documented here. The format follows
 
 - `registry detect` finds the exact stripe-python release in more files: `Pipfile.lock`, `stripe==X` in `pyproject.toml` (`[project]` dependencies, extras and dependency groups), and the `.txt` files in a `requirements` directory.
 - A repo on any version of a named Stripe release gets the next one. From `2025-09-30.clover`, for example, `registry detect` now picks `stripe/stripe-2026-03-25.dahlia`, and the PR moves every `clover` version in the code. Before, it picked a release only from the version right before it, so most versions got nothing until you moved the pin yourself. Manifests list these versions in the new optional field `release.also_from` (manifest version `0.3.2`).
-- `registry detect` lists the bundled releases your version is already past, and `registry detect --check` scans your code for each of them and picks those that still affect it. An SDK upgrade moves the version your code sends, not your calls. `--check` downloads the releases' specs and uses no model; plain `detect` still works offline.
+- `registry detect` lists the bundled releases your version is already past, and `registry detect --check` scans your code for each of them and picks those that may still affect it. An SDK upgrade moves the version your code sends, not your calls. `--check` downloads the releases' specs and uses no model; plain `detect` still works offline.
 - `apimend prepare --analysis static`, and the Action input `analysis`, look for affected calls without a model. The Planner, Fixer and Critic still use theirs.
 - The Action's `command: detect` has a second output, `static`: the ids to run with `analysis: static`.
 

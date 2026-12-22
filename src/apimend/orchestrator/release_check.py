@@ -1,9 +1,11 @@
-"""Whether a bundled release still affects a repo's code (`registry detect --check`).
+"""Whether a bundled release may still affect a repo's code (`registry detect --check`).
 
 `tools/pinned_versions.py` lists the releases a repo's version is already past. The version
 says nothing of the code: an SDK upgrade moves it without touching a call. So the static
-scan runs on each of them, and one that finds a call is a release to run. No model: a past
-release never stops being past, so a model would be asked about it on every run.
+scan runs on each of them, and one that finds a call is a release to run. The scan can't
+always tell a call that is already right (it sends the new enum value, or reads the new
+response field). No model: a past release never stops being past, so a model would be asked
+about it on every run.
 """
 
 from __future__ import annotations

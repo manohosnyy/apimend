@@ -293,7 +293,7 @@ ids, such as `["acmepay/acmepay-2026-11-01"]`, or `[]`.
 
 Your version can move without your code. Upgrading stripe-python (a Dependabot PR, say) changes
 the API version it sends, but not the parameters you pass. `detect` lists the bundled releases that
-end at your version or before it, and `--check` tells you which of them still affect your code:
+end at your version or before it, and `--check` tells you which of them may still affect your code:
 
 ```text
 $ apimend registry detect . --check
@@ -307,13 +307,20 @@ stripe: 2026-11-18.endive, pinned by SDK stripe 17.1.0 (requirements.txt:100); t
 and drops one where only the version bump has something to do. It downloads their OpenAPI specs
 (cached afterwards) and uses no model; on a large repository a Stripe release takes 10 to 40
 seconds. Without `--check`, `detect` never uses the network. With `--json`, the ids of the releases
-that affect your code come before the provider's next one. If a spec can't be downloaded, `detect`
-warns, says `not checked` for that release and still prints the rest.
+that affect your code come before the provider's next one. If a release can't be checked (its spec
+can't be downloaded, say), `detect` warns, says `not checked` for it and still prints the rest.
 
 `fix` and the Action then work as for any release, except that no version moves: the PR is titled
 `fix(stripe): update code for API 2026-09-30.endive` and says which version your code already
-sends. Two limits:
+sends. Four limits:
 
+- A call that is already right can still be listed. The scan sees that you send `ui_mode`, or read a
+  promotion code, not whether you use the new value or field. If no fix is needed you get an issue
+  that says your code may be right already: check the calls it lists, and close it if they are. A
+  closed issue isn't opened again.
+- Two past releases can change the same call. Each is fixed and checked on its own, so when one
+  removed a value the call still sends, the check of the other fails and it becomes an issue. That
+  issue isn't retried once the first PR is merged: run `apimend fix . --manifest <id>` yourself then.
 - A call only a model can find is not found here. Run
   `apimend scan . --manifest <id> --model <provider:model>` once for a release you are past, to
   look for those.
@@ -359,7 +366,8 @@ skipped.
 
 - `prepare` runs the ids in `static` with `analysis: static`. You never stop being past a release,
   so with `full` your Analyst model would be asked about its other changes every day. With `static`,
-  a run calls no model once every finding has a PR or an issue.
+  a run calls no model once every finding has a PR or an issue, except once after you close a PR
+  with a comment, to learn from it.
 
 - Legs run one at a time (`max-parallel: 1`). Each `publish` leg saves to the same
   `apimend/state` memory branch and may create or update the same digest issue, so two at

@@ -337,6 +337,25 @@ def test_a_spec_that_cannot_be_fetched_hides_nothing_else(
     assert "none of them" not in text.stdout
 
 
+def test_a_broken_setup_hides_no_release_that_needs_no_download(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The real download path: httpx fails before any request, with no error of ours."""
+    repo = _repo(
+        tmp_path,
+        **{"pay.py": OLD_SCHEDULE, "gh.py": "H = {'X-GitHub-Api-Version': '2022-11-28'}\n"},
+    )
+    monkeypatch.setenv("SSL_CERT_FILE", str(tmp_path / "missing.pem"))
+    monkeypatch.setenv("APIMEND_CACHE_DIR", str(tmp_path / "empty-cache"))
+
+    result = runner.invoke(app, ["registry", "detect", str(repo), "--check", "--json"])
+
+    assert result.exit_code == 0, result.output
+    assert json.loads(result.stdout) == ["github/github-2026-03-10", f"stripe/stripe-{DAHLIA}"]
+    [warning] = result.stderr.splitlines()
+    assert warning.startswith(f"warning: cannot check stripe/stripe-{CLOVER}: FileNotFoundError: ")
+
+
 def test_one_release_that_cannot_be_checked_leaves_the_others(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

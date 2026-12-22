@@ -542,6 +542,7 @@ class StaticLiaison:
         first = events[decisions[0].change_id]
         provider, new = _text(first.provider), _text(first.to_version)
         old = _joined([_text(v) for v in _old_versions(state, first)])
+        past = _joined([_text(v) for v in versions_past(state, first.release)])
         ids = [d.change_id for d in decisions]
         n = len(ids)
         noun = "change" if n == 1 else "changes"
@@ -554,7 +555,6 @@ class StaticLiaison:
                     f"the {new} spec, not just the repo's tests."
                 )
             else:
-                past = _joined([_text(v) for v in versions_past(state, first.release)])
                 title = migration_title(provider, new, past=bool(past))
                 what = (
                     f"Updates the code for {n} {noun} in {provider} API {new}. The code "
@@ -576,9 +576,15 @@ class StaticLiaison:
                 )
             else:
                 intro = (
-                    f"{n} {noun} in {provider} API {new} affect this repo "
-                    "and could not be fixed and verified automatically."
+                    f"{n} {noun} in {provider} API {new} {'may ' if past else ''}affect this "
+                    "repo and could not be fixed and verified automatically."
                 )
+                if past:
+                    # The scan finds the calls a change touches, not whether they are right.
+                    intro += (
+                        f" The code already sends {past}, so it may be right already: check "
+                        "the calls below, and close this issue if it is."
+                    )
             action = "issue"
         lines = [intro, "", "## Changes", ""]
         for decision in decisions:

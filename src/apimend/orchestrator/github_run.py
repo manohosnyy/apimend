@@ -215,7 +215,7 @@ async def prepare_run(
     tell publish where to load the same manifest and config. `working_directory` is
     `repo` relative to its git root. The plan is based on the checkout's HEAD.
     `analysis="static"` finds call sites without a model: a release the repo is already
-    past runs every day, and once its findings have a PR or an issue it costs nothing."""
+    past runs every day, and once its findings have a PR or an issue no model analyses it."""
     return await _prepare(
         repo,
         manifest,

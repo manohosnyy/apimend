@@ -5,7 +5,8 @@ says nothing of the code: an SDK upgrade moves it without touching a call. So th
 scan runs on each of them, and one that finds a call is a release to run. The scan can't
 always tell a call that is already right (it sends the new enum value, or reads the new
 response field). No model: a past release never stops being past, so a model would be asked
-about it on every run.
+about it on every run. The release after a version the code doesn't send (the provider's
+default) is checked the same way.
 """
 
 from __future__ import annotations

@@ -408,3 +408,96 @@ def test_github_output_needs_check_and_no_json(options: list[str]) -> None:
     assert result.exit_code == 1
     assert result.stdout == ""
     assert "--github-output" in result.stderr
+
+
+# --- a provider's default version -------------------------------------------------------
+
+GITHUB = "github/github-2026-03-10"
+CREATE_ISSUE = (
+    "import requests\n\n\n"
+    'requests.post("https://api.github.com/repos/o/r/issues", json={"title": "t"%s})\n'
+)
+ASSIGNEE = CREATE_ISSUE % ', "assignee": "x"'
+DEFAULT = "github: 2022-11-28, GitHub's default; the code sends no X-GitHub-Api-Version (bot.py:4)"
+
+
+def test_a_default_version_is_named_and_its_release_is_not_certain(
+    tmp_path: Path, specs: list[str]
+) -> None:
+    repo = _repo(tmp_path, **{"bot.py": ASSIGNEE})
+
+    text = runner.invoke(app, ["registry", "detect", str(repo)])
+    as_json = runner.invoke(app, ["registry", "detect", str(repo), "--json"])
+
+    assert text.stdout.splitlines() == [
+        DEFAULT,
+        f"  next release: {GITHUB}",
+        "  run with --check to see whether it affects your code",
+    ]
+    assert (as_json.stdout, specs) == ("[]\n", [])
+
+
+def test_check_takes_the_release_after_a_default_version_when_a_call_is_affected(
+    tmp_path: Path, specs: list[str]
+) -> None:
+    repo = _repo(tmp_path, **{"bot.py": ASSIGNEE})
+
+    output = runner.invoke(app, ["registry", "detect", str(repo), "--check", "--github-output"])
+
+    assert _check_json(repo) == [GITHUB]
+    assert _check_text(repo) == [
+        DEFAULT,
+        f"  next release: {GITHUB}",
+        f"  affects your code: {GITHUB} (1 call site)",
+    ]
+    assert output.stdout == f'manifests=["{GITHUB}"]\nstatic=["{GITHUB}"]\n'
+
+
+def test_check_leaves_the_release_after_a_default_version_out_when_no_call_is_affected(
+    tmp_path: Path, specs: list[str]
+) -> None:
+    repo = _repo(tmp_path, **{"bot.py": CREATE_ISSUE % ""})
+
+    assert _check_json(repo) == []
+    assert _check_text(repo) == [
+        DEFAULT,
+        f"  next release: {GITHUB}",
+        "  the scan found no call it affects",
+    ]
+
+
+def test_a_release_after_a_default_version_that_cannot_be_checked(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _serve_specs(monkeypatch, fail=None)
+    repo = _repo(tmp_path, **{"bot.py": ASSIGNEE})
+
+    assert _check_json(repo) == []
+    assert _check_text(repo) == [
+        DEFAULT,
+        f"  next release: {GITHUB}",
+        f"  not checked: {GITHUB}",
+    ]
+
+
+def test_the_same_version_in_the_code_needs_no_check(tmp_path: Path, specs: list[str]) -> None:
+    repo = _repo(
+        tmp_path, **{"bot.py": ASSIGNEE, "h.py": "H = {'X-GitHub-Api-Version': '2022-11-28'}\n"}
+    )
+
+    output = runner.invoke(app, ["registry", "detect", str(repo), "--check", "--github-output"])
+
+    assert output.stdout == f'manifests=["{GITHUB}"]\nstatic=[]\n'
+    assert output.stderr.splitlines() == [
+        "github: pinned to 2022-11-28 at h.py:1",
+        f"  next release: {GITHUB}",
+    ]
+    assert specs == []
+
+
+def test_a_version_from_a_variable_is_not_the_default(tmp_path: Path, specs: list[str]) -> None:
+    header = "H = {'X-GitHub-Api-Version': settings.VERSION}\n"
+    repo = _repo(tmp_path, **{"bot.py": ASSIGNEE, "h.py": header})
+
+    assert _check_json(repo) == []
+    assert _check_text(repo)[0].startswith("no pinned API version found")

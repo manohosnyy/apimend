@@ -32,7 +32,9 @@ from apimend.errors import BudgetExceededError, ManifestError, SandboxError, Too
 from apimend.log import get_logger
 from apimend.models import (
     Autonomy,
+    ChangeEvent,
     Decision,
+    ImpactReport,
     LearnedRule,
     MigrationPlan,
     Patch,
@@ -145,6 +147,8 @@ class Pipeline:
         # The report and the Liaison render run notes: an analysis note (a handler the
         # resolver could not follow, an LLM pass that stopped) must reach them too.
         notes = [*state.notes, *(f"{r.change_id}: {note}" for r in impacts for note in r.notes)]
+        if (assumed := _assumed_note(state.events, impacts)) is not None:
+            notes.append(assumed)
         return state.model_copy(
             update={"stage": Stage.ANALYZED, "impacts": impacts, "notes": notes}
         )
@@ -270,6 +274,21 @@ _DROPPED = "LLM edits dropped; codemod changes verified on their own"
 
 def _budget_note(stage: str) -> str:
     return f"LLM budget used up during {stage}; LLM work stopped"
+
+
+def _assumed_note(events: list[ChangeEvent], impacts: list[ImpactReport]) -> str | None:
+    """That the code sends no version and what to send, once per run. Only a PR's routing
+    says it otherwise: a local fix isn't routed, and an issue has no fix to merge."""
+    found = {r.change_id for r in impacts if r.assumed_version is not None and r.call_sites}
+    for event in events:
+        default = event.default_version
+        if default is not None and event.change_id in found:
+            return (
+                f"your code sends no {default.header}, so {default.provider_name} uses "
+                f"{default.version}: these changes apply once it sends {event.to_version}, "
+                "so send that together with the fix"
+            )
+    return None
 
 
 def _noted(state: RunState, note: str) -> RunState:

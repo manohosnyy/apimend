@@ -5,6 +5,7 @@ from datetime import date
 from pathlib import Path
 
 import pytest
+from release_specs import spec_for
 
 from apimend.agents.analyst import StaticAnalyst
 from apimend.agents.watcher import StaticWatcher
@@ -13,6 +14,8 @@ from apimend.models import (
     AnyOperation,
     BumpVersionSpec,
     ChangeEvent,
+    DefaultVersion,
+    ImpactReport,
     ManualSpec,
     OperationRef,
     RenameFieldSpec,
@@ -22,7 +25,7 @@ from apimend.models import (
 )
 from apimend.registry.loader import load_manifest
 from apimend.registry.schema import Manifest
-from apimend.tools.openapi_spec import load_spec
+from apimend.tools.openapi_spec import SpecIndex, load_spec
 
 ROOT = Path(__file__).resolve().parents[2]
 MANIFEST = ROOT / "src/apimend/registry/providers/acmepay/acmepay-2026-11-01.yaml"
@@ -420,3 +423,72 @@ def test_a_body_dict_built_up_by_key_counts_its_added_keys_as_maybe_sent(tmp_pat
     assert _sites(tmp_path, code, kind="new-required-request-property", pointer="/source/type") == [
         7
     ]
+
+
+# --- a repo that sends no version, to a provider with a documented default ---------------
+
+GITHUB = ROOT / "src/apimend/registry/providers/github/github-2026-03-10.yaml"
+CREATE_ISSUE = (
+    "import requests\n"
+    'requests.post("https://api.github.com/repos/o/r/issues", json={"assignee": "x"})\n'
+)
+SEND_IT = (
+    "your code sends no X-GitHub-Api-Version, so GitHub uses 2022-11-28: "
+    "send 2026-03-10 when you merge this"
+)
+
+
+def _github_reports(tmp_path: Path, **files: str) -> list[ImpactReport]:
+    for name, source in files.items():
+        (tmp_path / f"{name}.py").write_text(source, encoding="utf-8")
+    manifest = load_manifest(GITHUB)
+    analyst = StaticAnalyst(SpecIndex.from_document(spec_for(manifest)))
+    state = RunState(repo=tmp_path)
+
+    async def analyze() -> list[ImpactReport]:
+        events = await StaticWatcher(manifest).watch(state)
+        return [await analyst.analyze(event, state) for event in events]
+
+    return asyncio.run(analyze())
+
+
+def test_every_event_carries_the_providers_default_version(tmp_path: Path) -> None:
+    state = RunState(repo=tmp_path)
+
+    github = asyncio.run(StaticWatcher(load_manifest(GITHUB)).watch(state))
+    acmepay = asyncio.run(StaticWatcher(load_manifest(MANIFEST)).watch(state))
+
+    assert {e.default_version for e in github} == {
+        DefaultVersion(
+            provider_name="GitHub",
+            header="X-GitHub-Api-Version",
+            version="2022-11-28",
+            hosts=("api.github.com",),
+        )
+    }
+    assert {e.default_version for e in acmepay} == {None}
+
+
+def test_every_report_says_the_version_is_assumed(tmp_path: Path) -> None:
+    """Not only the bump's: a bump that is already handled has no report."""
+    reports = _github_reports(tmp_path, bot=CREATE_ISSUE)
+
+    assert [r.assumed_version for r in reports] == [SEND_IT] * 3
+    assert [len(r.call_sites) for r in reports] == [1, 0, 1]
+
+
+@pytest.mark.parametrize(
+    "header",
+    [
+        "H = {'X-GitHub-Api-Version': '2022-11-28'}\n",
+        "H = {'X-GitHub-Api-Version': settings.VERSION}\n",
+    ],
+)
+def test_no_version_is_assumed_when_the_code_names_the_header(tmp_path: Path, header: str) -> None:
+    reports = _github_reports(tmp_path, bot=CREATE_ISSUE, headers=header)
+
+    assert [r.assumed_version for r in reports] == [None] * 3
+
+
+def test_no_version_is_assumed_for_a_repo_that_does_not_call_the_provider(tmp_path: Path) -> None:
+    assert [r.assumed_version for r in _github_reports(tmp_path)] == [None] * 3

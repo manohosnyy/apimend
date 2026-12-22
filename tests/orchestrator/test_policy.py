@@ -589,3 +589,74 @@ def test_an_unaffected_change_stays_skipped_when_the_version_cannot_move() -> No
     decisions = route_all(state.model_copy(update={"impacts": impacts}), "pr")
 
     assert _actions(decisions) == {BUMP: "issue", CHANGE: "skip"}
+
+
+# --- a version the code doesn't send ----------------------------------------------------
+
+SEND_IT = "your code sends no Acme-Version: send 2026-11-01 when you merge this"
+
+
+def _assumed_state(state: RunState) -> RunState:
+    impacts = [i.model_copy(update={"assumed_version": SEND_IT}) for i in state.impacts]
+    return state.model_copy(update={"impacts": impacts})
+
+
+def test_a_fix_for_a_version_the_code_does_not_send_is_at_most_a_draft() -> None:
+    state = _bump_state("not_present", "applied")
+    assert _actions(route_all(state, "pr")) == {BUMP: "skip", CHANGE: "pr"}
+
+    [bump, change] = route_all(_assumed_state(state), "pr")
+
+    assert (bump.action, bump.reasons) == ("skip", [NO_PIN_REASON])
+    assert (change.action, change.reasons) == ("draft_pr", [SEND_IT])
+
+
+def test_a_feature_for_a_version_the_code_does_not_send_is_at_most_a_draft() -> None:
+    state = _bump_state("not_present", "applied")
+    feature = state.events[1].model_copy(update={"category": "feature"})
+    state = state.model_copy(update={"events": [state.events[0], feature]})
+    assert _actions(route_all(state, "pr"))[CHANGE] == "pr"
+
+    [_, change] = route_all(_assumed_state(state), "pr")
+
+    assert (change.action, change.reasons) == ("draft_pr", [SEND_IT])
+
+
+def test_it_stays_a_draft_when_the_bump_is_already_handled() -> None:
+    state = _assumed_state(_bump_state("applied", "applied"))
+    state = state.model_copy(update={"events": state.events[1:], "impacts": state.impacts[1:]})
+
+    [change] = route_all(state, "pr", pending={BUMP: "https://github.com/o/r/issues/1"})
+
+    assert (change.action, change.reasons) == ("draft_pr", [SEND_IT])
+
+
+def test_one_report_is_enough_for_every_change_of_the_release() -> None:
+    state = _bump_state("not_present", "applied")
+    [bump, change] = state.impacts
+    state = state.model_copy(
+        update={"impacts": [bump.model_copy(update={"assumed_version": SEND_IT}), change]}
+    )
+
+    assert _actions(route_all(state, "pr")) == {BUMP: "skip", CHANGE: "draft_pr"}
+
+
+@pytest.mark.parametrize(
+    ("autonomy", "passed", "action"),
+    [("draft_pr", True, "draft_pr"), ("issue", True, "issue"), ("pr", False, "issue")],
+)
+def test_an_assumed_version_never_raises_the_action(
+    autonomy: Autonomy, passed: bool, action: Action
+) -> None:
+    state = _assumed_state(_bump_state("not_present", "applied", passed=passed))
+
+    assert _actions(route_all(state, autonomy))[CHANGE] == action
+
+
+def test_an_unaffected_change_stays_skipped_when_the_version_is_assumed() -> None:
+    state = _bump_state("not_present", "applied")
+    impacts = [ImpactReport(change_id=i.change_id, assumed_version=SEND_IT) for i in state.impacts]
+
+    decisions = route_all(state.model_copy(update={"impacts": impacts}), "pr")
+
+    assert {d.action for d in decisions} == {"skip"}

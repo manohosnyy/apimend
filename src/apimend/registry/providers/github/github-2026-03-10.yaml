@@ -1,4 +1,4 @@
-manifest: 0.3.1
+manifest: 0.3.2
 provider:
   id: github
   name: GitHub
@@ -6,6 +6,9 @@ provider:
   versioning:
     scheme: header
     header: X-GitHub-Api-Version
+    default_version: '2022-11-28'
+    hosts:
+    - api.github.com
 release:
   id: github-2026-03-10
   from_version: '2022-11-28'

@@ -415,20 +415,27 @@ def validate_manifest(
     return problems
 
 
+def _default_version(manifest: Manifest) -> tuple[str | None, frozenset[str]]:
+    versioning = manifest.provider.versioning
+    return versioning.default_version, frozenset(versioning.hosts)
+
+
 def release_problems(manifest: Manifest, bundled: Sequence[Manifest]) -> list[str]:
-    """The `also_from` entries that would skip a release: one in `bundled`, of the same
-    provider, that ends between the entry and `from_version`. A repo on that entry would
-    miss its breaking changes. (`Release` itself refuses entries that aren't older.)"""
+    """What is wrong with `manifest` beside the others of its provider in `bundled`: a
+    default version (`provider.versioning`) that isn't theirs, since `detect` reads one per
+    provider; and the `also_from` entries that would skip a release, one that ends between
+    the entry and `from_version`. A repo on that entry would miss its breaking changes.
+    (`Release` itself refuses entries that aren't older.)"""
     release = manifest.release
+    same_provider = [other for other in bundled if other.provider.id == manifest.provider.id]
+    default = _default_version(manifest)
+    differ = sorted({o.release.id for o in same_provider if _default_version(o) != default})
+    problems = [f"{release.id}: default_version or hosts differ from {o}'s" for o in differ]
     start = version_date(release.from_version)
     if start is None:
-        return []
-    ends = [
-        (version_date(other.release.to_version), other.release.id)
-        for other in bundled
-        if other.provider.id == manifest.provider.id
-    ]
-    return [
+        return problems
+    ends = [(version_date(o.release.to_version), o.release.id) for o in same_provider]
+    return problems + [
         f"{release.id}: also_from {entry} would skip {other}"
         for entry in release.also_from
         if (date := version_date(entry)) is not None

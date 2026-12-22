@@ -7,6 +7,7 @@ from pathlib import Path
 
 import pytest
 
+from apimend.agents.watcher import versioning_of
 from apimend.errors import ManifestError
 from apimend.models import OperationRef
 from apimend.registry.kinds import load_kinds
@@ -19,6 +20,7 @@ from apimend.registry.validation import (
     validate_manifest,
 )
 from apimend.tools.openapi_spec import load_spec_document
+from apimend.tools.sources import PROVIDERS as PROVIDER_SOURCES
 
 PROVIDERS = Path(__file__).resolve().parents[2] / "src" / "apimend" / "registry" / "providers"
 MANIFESTS = sorted(PROVIDERS.rglob("*.yaml"))
@@ -200,6 +202,30 @@ def test_stripe_releases_chain_without_a_gap() -> None:
             earlier.id,
             later.id,
         )
+
+
+def test_only_github_has_a_default_version() -> None:
+    """Stripe's depends on the account, so none may ever be assumed for it."""
+    defaults = {
+        manifest.provider.id: (versioning.default_version, versioning.hosts)
+        for path in MANIFESTS
+        if (manifest := load_manifest(path))
+        and (versioning := manifest.provider.versioning).default_version is not None
+    }
+
+    assert defaults == {"github": ("2022-11-28", ["api.github.com"])}
+
+
+@pytest.mark.parametrize("path", MANIFESTS, ids=lambda p: p.name)
+def test_a_draft_versions_its_provider_as_the_bundled_manifests_do(path: Path) -> None:
+    """Registry CI compares the default version of a provider's manifests, a new draft's too."""
+    provider = load_manifest(path).provider
+    source = PROVIDER_SOURCES.get(provider.id)
+    if source is None:
+        assert provider.id == "acmepay"  # the sample provider: nothing to draft from
+        return
+
+    assert versioning_of(source) == provider.versioning
 
 
 OPENAI = PROVIDERS / "openai" / "openai-2026-12-01.yaml"

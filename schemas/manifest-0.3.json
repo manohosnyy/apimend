@@ -1248,6 +1248,28 @@
           ],
           "default": null,
           "title": "Header"
+        },
+        "default_version": {
+          "anyOf": [
+            {
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Default Version"
+        },
+        "hosts": {
+          "items": {
+            "maxLength": 253,
+            "pattern": "^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$",
+            "type": "string"
+          },
+          "title": "Hosts",
+          "type": "array"
         }
       },
       "required": [

@@ -16,6 +16,7 @@ from apimend.models import (
     CallSite,
     ChangeEvent,
     CheckResult,
+    DefaultVersion,
     ImpactReport,
     MigrationPlan,
     OperationRef,
@@ -98,6 +99,54 @@ def test_analysis_notes_become_run_notes(tmp_path: Path) -> None:
         "acmepay/2026-11-01/change-1: hooks.py:1: routing table maps an imported name",
         "acmepay/2026-11-01/change-2: hooks.py:2: routing table maps an imported name",
     ]
+
+
+class DefaultVersionWatcher:
+    async def watch(self, state: RunState) -> list[ChangeEvent]:
+        default = DefaultVersion(
+            provider_name="AcmePay",
+            header="Acme-Version",
+            version="2026-05-01",
+            hosts=("api.acmepay.example",),
+        )
+        return [_event(n).model_copy(update={"default_version": default}) for n in (1, 2)]
+
+
+class AssumingAnalyst:
+    def __init__(self, sites: int, assumed: str | None = "the reason") -> None:
+        self._sites, self._assumed = sites, assumed
+
+    async def analyze(self, event: ChangeEvent, state: RunState) -> ImpactReport:
+        site = CallSite(
+            file="app.py",
+            line=1,
+            column=1,
+            client="requests",
+            operation=OperationRef(method="POST", path="/v1/charges"),
+        )
+        return ImpactReport(
+            change_id=event.change_id,
+            call_sites=[site] * self._sites,
+            assumed_version=self._assumed,
+        )
+
+
+@pytest.mark.parametrize(
+    ("sites", "assumed", "noted"),
+    [(1, "the reason", True), (0, "the reason", False), (1, None, False)],
+)
+def test_a_run_says_once_that_the_code_sends_no_version(
+    tmp_path: Path, sites: int, assumed: str | None, noted: bool
+) -> None:
+    pipeline = Pipeline(watcher=DefaultVersionWatcher(), analyst=AssumingAnalyst(sites, assumed))
+
+    final = asyncio.run(pipeline.run(RunState(repo=tmp_path, notes=["earlier"])))
+
+    note = (
+        "your code sends no Acme-Version, so AcmePay uses 2026-05-01: these changes apply once "
+        "it sends 2026-11-01, so send that together with the fix"
+    )
+    assert final.notes == ["earlier", *([note] if noted else [])]
 
 
 def test_stop_after_watched_skips_analysis(tmp_path: Path) -> None:

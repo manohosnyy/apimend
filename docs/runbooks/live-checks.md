@@ -26,7 +26,7 @@ Outcome learning in a scheduled run reads only comments from writers, with the s
 
 1. Clone `DRYTRIX/TimeTracker` outside this repo and check out `894aa9b5`. Only read it: never install or run its code.
 2. Run `uv run apimend registry detect <clone> --check --json`. Expected: `["stripe/stripe-2026-09-30.endive"]`.
-3. Run it again without `--json`. Expected: three releases under `already past`, and one call site for endive.
+3. Run it again without `--json`. Expected: three releases under `already past`, and one call site for endive. The repo also calls `GET https://api.github.com/user` with no version header, so `github` is on `GitHub's default`, and for its next release `the scan found no call it affects`.
 
 ## Results
 
@@ -42,3 +42,5 @@ So the default token can read permissions: `respond` acts on writers' comments a
 The end-to-end steps above (a real `/apimend fix` comment and a closed PR with a reason) still make a good demo, but they no longer gate anything.
 
 **2026-12-22, releases a repo is already past: passes.** On TimeTracker at `894aa9b5`, `detect --check --json` printed `["stripe/stripe-2026-09-30.endive"]`, and the text report `affects your code: stripe/stripe-2026-09-30.endive (1 call site)` with the clover and dahlia releases only under `already past`. The three scans took 70 seconds together, with the specs already downloaded. The Action's `entrypoint.sh`, run by hand with `INPUT_COMMAND=detect` on `tests/fixtures/repos/stripe_past`, printed that id in both `manifests` and `static`. The workflow itself has not run on GitHub yet: that needs a released version to pin.
+
+**2026-12-22, a repo that sends GitHub no version: passes.** On the same TimeTracker commit, `detect --check` printed `github: 2022-11-28, GitHub's default; the code sends no X-GitHub-Api-Version (app/integrations/github.py:83)` and `the scan found no call it affects`, and the picked ids stayed the same. A one-file repo that posts an issue with `assignee` got `["github/github-2026-03-10"]`, and `[]` once it sent only `title`, both with GitHub's pinned spec.

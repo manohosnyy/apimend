@@ -6,10 +6,11 @@ branding:
 inputs:
   command:
     description: >
-      detect: find the API versions the repository pins and set the `manifests` output to
+      detect: find the API versions the repository sends and set the `manifests` output to
       a JSON array of the bundled manifest ids to run: the release that comes next, and
-      the ones the version is already past that may still affect the code (no token, no
-      model keys; it downloads the public API specs those need).
+      the ones the version is already past that may still affect the code. When the
+      version is only a provider's default, the next one too must affect the code. (No
+      token, no model keys; it downloads the public API specs those checks need.)
       prepare: fix and verify in a job with a read-only token and the model keys, and
       upload the plan. respond: the same for a comment or review on an apimend PR (use
       with issue_comment and pull_request_review events): revise and verify, and upload
@@ -92,8 +93,9 @@ outputs:
   manifests:
     description: >
       detect only: a JSON array of the bundled manifest ids to run (`[]` if none), for a
-      matrix over prepare and publish. Per provider the repository pins: the releases its
-      version is already past that may still affect the code, oldest first, then the next.
+      matrix over prepare and publish. Per provider the repository sends a version to: the
+      releases that version is already past that may still affect the code, oldest first,
+      then the next.
     value: ${{ steps.detect.outputs.manifests }}
   static:
     description: >

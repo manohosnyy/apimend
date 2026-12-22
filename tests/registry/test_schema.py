@@ -206,6 +206,71 @@ def test_header_versioning_requires_a_header_name() -> None:
         Manifest.model_validate(data)
 
 
+def _versioning(text: str) -> dict[str, Any]:
+    data = _valid()
+    data["provider"]["versioning"] = yaml.safe_load(text)
+    return data
+
+
+def test_a_provider_can_have_a_default_version() -> None:
+    data = _versioning(
+        "{scheme: header, header: Acme-Version, default_version: 2026-05-01,"
+        " hosts: [api.acmepay.example]}"
+    )
+
+    versioning = Manifest.model_validate(data).provider.versioning
+
+    assert versioning.default_version == "2026-05-01"  # unquoted in the YAML
+    assert versioning.hosts == ["api.acmepay.example"]
+
+
+def test_a_provider_has_no_default_version_unless_it_says_so() -> None:
+    versioning = Manifest.model_validate(_valid()).provider.versioning
+
+    assert (versioning.default_version, versioning.hosts) == (None, [])
+
+
+@pytest.mark.parametrize(
+    ("versioning", "problem"),
+    [
+        (
+            "{scheme: header, header: Acme-Version, default_version: '2026-05-01'}",
+            "default_version and hosts go together",
+        ),
+        (
+            "{scheme: header, header: Acme-Version, hosts: [api.acmepay.example]}",
+            "default_version and hosts go together",
+        ),
+        (
+            "{scheme: path, default_version: '2026-05-01', hosts: [api.acmepay.example]}",
+            "default_version needs the versioning scheme `header`",
+        ),
+        (
+            "{scheme: header, header: Acme-Version, default_version: 'a b', hosts: [a.example]}",
+            r"default_version\n  String should match pattern",
+        ),
+        *(
+            (
+                "{scheme: header, header: Acme-Version, default_version: '2026-05-01',"
+                f" hosts: ['{host}']}}",
+                r"hosts\.0\n  String should match pattern",
+            )
+            for host in (
+                "https://api.acmepay.example",
+                "api.acmepay.example/v1",
+                "api.acmepay.example:443",
+                "API.acmepay.example",
+                "localhost",
+                "",
+            )
+        ),
+    ],
+)
+def test_default_version_fields_that_make_no_sense(versioning: str, problem: str) -> None:
+    with pytest.raises(ValidationError, match=problem):
+        Manifest.model_validate(_versioning(versioning))
+
+
 def _is_valid(validator: Draft202012Validator, data: dict[str, Any]) -> bool:
     # jsonschema's stubs leave one overload of is_valid partially Unknown.
     valid: bool = validator.is_valid(data)  # pyright: ignore[reportUnknownMemberType]

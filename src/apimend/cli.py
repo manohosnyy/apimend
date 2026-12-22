@@ -1549,12 +1549,12 @@ def _unsure_lines(detection: Detection, checked: Mapping[str, int | None] | None
     if unknown:
         lines.append(f"  not checked: {', '.join(unknown)}")
     if not affected and len(unknown) < len(unsure):
-        none = (
-            f"none of {'the others' if unknown else 'them'} affects"
+        # A call the scan can't follow is not ruled out, and a default version is a guess.
+        lines.append(
+            f"  none of {'the others' if unknown else 'them'} affects your code"
             if past
-            else "it doesn't affect"
+            else "  the scan found no call it affects"
         )
-        lines.append(f"  {none} your code")
     return lines
 
 

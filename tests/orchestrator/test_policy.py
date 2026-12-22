@@ -611,6 +611,17 @@ def test_a_fix_for_a_version_the_code_does_not_send_is_at_most_a_draft() -> None
     assert (change.action, change.reasons) == ("draft_pr", [SEND_IT])
 
 
+def test_a_feature_for_a_version_the_code_does_not_send_is_at_most_a_draft() -> None:
+    state = _bump_state("not_present", "applied")
+    feature = state.events[1].model_copy(update={"category": "feature"})
+    state = state.model_copy(update={"events": [state.events[0], feature]})
+    assert _actions(route_all(state, "pr"))[CHANGE] == "pr"
+
+    [_, change] = route_all(_assumed_state(state), "pr")
+
+    assert (change.action, change.reasons) == ("draft_pr", [SEND_IT])
+
+
 def test_it_stays_a_draft_when_the_bump_is_already_handled() -> None:
     state = _assumed_state(_bump_state("applied", "applied"))
     state = state.model_copy(update={"events": state.events[1:], "impacts": state.impacts[1:]})

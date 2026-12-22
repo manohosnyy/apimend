@@ -94,7 +94,7 @@ code needs to adopt.
    - The example sets `manifest:` in both jobs to the bundled Stripe release
      `stripe/stripe-2026-09-30.endive`. Change both to the release you need: a bundled id (from
      `apimend registry list`) or a manifest file in your repository.
-   - Or let apimend pick: copy `examples/workflows/apimend-auto.yml` instead, which runs the next bundled release for each API version your code pins, or, for Stripe, the version your locked stripe-python release sends, and any release that version is already past but your code isn't ready for ([guide](https://github.com/manohosnyy/apimend/blob/main/docs/guide.md#let-apimend-pick-the-manifest)).
+   - Or let apimend pick: copy `examples/workflows/apimend-auto.yml` instead, which runs the next bundled release for each API version your code pins, or, for Stripe, the version your locked stripe-python release sends, and any release that version is already past but your code isn't ready for. If your code sends GitHub no version, it runs the release after GitHub's default when that affects your code ([guide](https://github.com/manohosnyy/apimend/blob/main/docs/guide.md#let-apimend-pick-the-manifest)).
    - Bundled Stripe, GitHub and OpenAI manifests pin their OpenAPI specs. For a manifest that
      doesn't (your own, or the AcmePay sample), add the `spec` and `to-spec` inputs.
    - The `prepare` job installs your repository with `uv sync --locked`, so its tests run in

@@ -462,7 +462,7 @@ def test_check_leaves_the_release_after_a_default_version_out_when_no_call_is_af
     assert _check_text(repo) == [
         DEFAULT,
         f"  next release: {GITHUB}",
-        "  it doesn't affect your code",
+        "  the scan found no call it affects",
     ]
 
 

@@ -29,7 +29,7 @@ the security model, [SECURITY.md](../SECURITY.md).
 | `apimend respond` | Answers a collaborator's comment on an apimend PR with one verified revision and one reply. |
 | `apimend registry list [PROVIDER]` | Lists bundled manifests and counts changes by fixability. To filter by provider, use its exact, case-sensitive id (e.g. `stripe`). Use `--json` for a JSON array of summaries with each manifest's total change count and a `fixability` object counting its `auto`, `assisted` and `report_only` changes (all three keys, including zero counts). Each manifest id works as `--manifest <id>`. |
 | `apimend registry show <id>` | Lists each change's id, operation and fixability, followed by the total count. |
-| `apimend registry detect [REPO]` | Finds the API versions a repository pins and, per provider, the bundled release that comes next (see [Let apimend pick the manifest](#let-apimend-pick-the-manifest)). `--check` also scans your code for the releases its version is already past. `--json` prints only a JSON array of the manifest ids to run. |
+| `apimend registry detect [REPO]` | Finds the API versions a repository pins and, per provider, the bundled release that comes next (see [Let apimend pick the manifest](#let-apimend-pick-the-manifest)). `--check` also scans your code for the releases its version is already past, and for the next one when the version is only GitHub's default. `--json` prints only a JSON array of the manifest ids to run. |
 | `apimend registry draft` | Drafts a `generated` manifest from two real spec versions. |
 | `apimend registry check` | Runs registry CI (manifest spec §9) on manifests. |
 | `apimend registry schema` | Prints the manifest JSON Schema. |
@@ -310,14 +310,20 @@ That is weaker evidence than a version in your code, so `detect` picks the relea
 
 - a string in any of your Python files is the header's name, even if apimend can't read the
   version sent with it;
-- every call goes to `/graphql`, to another host (GitHub Enterprise Server, say) or to a URL the
-  scan can't read, such as one built from a client's `base_url`.
+- every call goes to `/graphql` or to another host (GitHub Enterprise Server, say), or is one the
+  scan can't follow: a client with a `base_url`, a session kept on `self`, or PyGithub.
+
+For the same reason, "the scan found no call it affects" is no proof that none is. Run
+`apimend scan . --manifest github/github-2026-03-10 --model <provider:model>` once to look for
+the calls only a model can find.
 
 The PR is at most a draft, whatever your `autonomy`: the fix is checked against the new version,
 which your code doesn't ask for yet. The PR says what to do: "your code sends no
-X-GitHub-Api-Version, so GitHub uses 2022-11-28: send 2026-03-10 when you merge this". apimend
-doesn't add the header for you, and it can't see one that is set outside your Python files, in a
-config file or a proxy. Nothing is assumed for Stripe, whose default depends on your account.
+X-GitHub-Api-Version, so GitHub uses 2022-11-28: send 2026-03-10 when you merge this". An issue,
+and the report of a local `fix`, say the same in their notes. apimend doesn't add the header for
+you, and it can't see one that is set outside the Python files it reads: in a config file, a proxy
+or a package outside this folder. Nothing is assumed for Stripe, whose default depends on your
+account.
 
 ### Releases your version is already past
 

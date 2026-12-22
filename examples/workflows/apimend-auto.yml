@@ -84,8 +84,9 @@ jobs:
         with:
           command: prepare
           manifest: ${{ matrix.manifest }}
-          # A release your version is already past applies every day: no model looks for
-          # its calls, so a run costs almost nothing once each finding has a PR or an issue.
+          # A release your version is already past, or the one after GitHub's default version,
+          # applies every day: no model looks for its calls, so a run costs almost nothing
+          # once each finding has a PR or an issue.
           analysis: ${{ contains(fromJSON(needs.detect.outputs.static || '[]'), matrix.manifest) && 'static' || 'full' }}
           # Legs of one run share the artifact namespace: name each plan after its
           # manifest (the action turns `/` into `-`). Publish passes the same name.

@@ -123,6 +123,7 @@ class BundledRelease(BaseModel):
     provider: str
     header: str  # the provider's `versioning.header`
     from_version: str
+    also_from: tuple[str, ...] = ()  # older versions the release can start from too
     to_version: str
 
 
@@ -574,9 +575,10 @@ def _is_past(pin: str, version: str) -> bool:
 def next_release(
     provider: str, pin: str, releases: Sequence[BundledRelease]
 ) -> tuple[str | None, str | None]:
-    """(registry id, None) for the one bundled release of `provider` that starts at `pin`,
-    else (None, why not). `releases`: that provider's bundled releases."""
-    starting = sorted(r.id for r in releases if r.from_version == pin)
+    """(registry id, None) for the one bundled release of `provider` that starts at `pin`
+    (its `from_version`, or a version in its `also_from`), else (None, why not).
+    `releases`: that provider's bundled releases."""
+    starting = sorted(r.id for r in releases if pin in (r.from_version, *r.also_from))
     if len(starting) == 1:
         return starting[0], None
     if starting:

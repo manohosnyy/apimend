@@ -1493,6 +1493,7 @@ def _bundled_header_releases() -> list[BundledRelease]:
                 provider=manifest.provider.id,
                 header=versioning.header,
                 from_version=manifest.release.from_version,
+                also_from=tuple(manifest.release.also_from),
                 to_version=manifest.release.to_version,
             )
         )
@@ -1544,7 +1545,7 @@ def registry_detect(
     Reads the repo's Python files (never runs them). When they set no Stripe version, reads
     the exact stripe-python release in a lock file, pyproject.toml or a requirements file,
     and takes the version that release sends. One release per provider: the one that starts
-    at the pinned version exactly, or none.
+    at the pinned version or lists it in its `also_from`, or none.
     """
     with _user_errors():
         releases = _bundled_header_releases()

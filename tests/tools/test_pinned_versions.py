@@ -42,6 +42,7 @@ STRIPE = [
         provider="stripe",
         header="Stripe-Version",
         from_version="2026-02-25.clover",
+        also_from=("2025-09-30.clover", "2025-11-17.clover"),
         to_version="2026-03-25.dahlia",
     ),
     BundledRelease(
@@ -274,13 +275,18 @@ def test_next_release_is_the_exact_match() -> None:
     )
 
 
+@pytest.mark.parametrize("pin", ["2025-09-30.clover", "2025-11-17.clover"])
+def test_next_release_from_an_older_version_it_lists(pin: str) -> None:
+    assert next_release("stripe", pin, STRIPE) == ("stripe/stripe-2026-03-25.dahlia", None)
+
+
 def test_next_release_never_skips_a_gap() -> None:
-    # 2025-09-30.clover is clover's to_version, but dahlia starts at 2026-02-25.clover.
-    chosen, reason = next_release("stripe", "2025-09-30.clover", STRIPE)
+    """Dahlia lists no such version, however near it is by name or date."""
+    chosen, reason = next_release("stripe", "2025-10-29.clover", STRIPE)
 
     assert chosen is None
     assert reason == (
-        "no bundled stripe release starts at 2025-09-30.clover (bundled stripe releases "
+        "no bundled stripe release starts at 2025-10-29.clover (bundled stripe releases "
         "start at 2025-08-27.basil, 2026-02-25.clover, 2026-08-26.dahlia)"
     )
 

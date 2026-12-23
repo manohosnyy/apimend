@@ -79,6 +79,14 @@ def test_readme_quickstart_output_lists_every_change_of_the_release() -> None:
     assert shown == [(c.id, c.fixability) for c in manifest.changes]
 
 
+def test_readme_quickstart_checks_the_release_it_scans_for() -> None:
+    text = README.read_text(encoding="utf-8")
+    assert re.search(r"^apimend registry detect \. --check\b", text, re.M)
+    [release] = re.findall(r"apimend scan \S+ --manifest (\S+)", text)
+
+    assert re.findall(r"^  affects your code: (\S+) \(\d+ call sites?\)$", text, re.M) == [release]
+
+
 def test_readme_names_the_bundled_stripe_steps() -> None:
     manifests = [load_manifest(p) for i, p in registry_ids().items() if i.startswith("stripe/")]
     steps = {(m.release.from_version, m.release.to_version) for m in manifests}

@@ -6,6 +6,8 @@ All notable changes to apimend are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-23
+
 ### Added
 
 - `registry detect` finds the exact stripe-python release in more files: `Pipfile.lock`, `stripe==X` in `pyproject.toml` (`[project]` dependencies, extras and dependency groups), and the `.txt` files in a `requirements` directory.
@@ -17,11 +19,13 @@ All notable changes to apimend are documented here. The format follows
 
 ### Changed
 
-- **`apimend-auto.yml` can now open PRs and issues for releases your version is already past**, since `command: detect` always uses `--check`. It takes longer (10 to 40 seconds for each past Stripe release on a large repository) and downloads public specs, still without a token or model keys. Copy the new `apimend-auto.yml` too: the old one works, but asks your Analyst model about those releases on every run.
+- **`apimend-auto.yml` can now open PRs and issues for releases your version is already past**, since `command: detect` always uses `--check`. It takes longer (about 45 seconds for each past Stripe release on a repository with 1,300 Python files) and downloads public specs, still without a token or model keys. Copy the new `apimend-auto.yml` too: the old one works, but asks your Analyst model about those releases on every run.
 - The PR for a release your version is already past is titled `fix(stripe): update code for API <version>` and says that no version moves. When the code sends another version than the one a release starts from, the skipped version bump says so; it used to say that no version is pinned.
 - A migration PR's first sentence names the version your code had, not the one the release starts from.
 - One of the newly read files can disagree with your lock file, such as an old pin in `examples/pyproject.toml`. `registry detect` then chooses nothing and names both places, and `fix` opens an issue that says to set `stripe.api_version` by hand. Before, when two files disagreed, it left out the version bump without saying so and could still open a PR with the release's other fixes.
 - When a provider answers a model request with HTTP 400 or 413 because the model is down, the account has no credit or reached a spend or token limit, or the API key is wrong, the report says which. It used to say only the status.
+- The example workflows and the README pin `manohosnyy/apimend@v0.6.0`. The README's Quickstart uses `registry detect --check`.
+- `docs/models.md` says that no backup for the Fixer model has been measured, and that Nemotron Ultra, down on 2026-12-20, answered again on 2026-12-23.
 - When a repo's version is the newest one apimend bundles or later, `registry detect` says that no later release is bundled and names the newest. It used to say that no release starts at a version later than the newest one.
 
 ### Fixed

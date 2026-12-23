@@ -153,7 +153,7 @@ Copy [`examples/workflows/apimend.yml`](../examples/workflows/apimend.yml) to
 `.github/workflows/` in the repository to keep current. Put the manifest in the repository (or
 use a bundled id), plus both specs unless the manifest pins them (`spec` / `to-spec` inputs).
 Enable *Settings → Actions → General → Allow GitHub Actions to create and approve pull
-requests*. The example pins `manohosnyy/apimend@v0.5.4`. Pin a release tag, or better its
+requests*. The example pins `manohosnyy/apimend@v0.6.0`. Pin a release tag, or better its
 commit SHA.
 
 ### Two jobs
@@ -226,13 +226,18 @@ finds no plan for the new attempt and fails. `command: run` is gone from the Act
 ## Let apimend pick the manifest
 
 `apimend registry detect` finds the API version your code pins for each provider and names the
-bundled release that starts there, so you don't have to pick a manifest id:
+bundled release that comes next, so you don't have to pick a manifest id:
 
 ```text
 $ apimend registry detect examples/sample-repo
 acmepay: pinned to 2026-05-01 at acme_shop/acmepay.py:7
   next release: acmepay/acmepay-2026-11-01
 ```
+
+With `--check` it also scans your code for
+[releases your version is already past](#releases-your-version-is-already-past), and for the one
+after GitHub's default version [when your code names none](#when-your-code-names-no-github-version).
+The Action always uses `--check` ([below](#pick-the-manifest-in-the-action)).
 
 It reads your Python files with Python's own parser and never runs them, so a version in a
 comment or a docstring is not a pin. It reads the files `scan` reads (it skips virtualenvs,
@@ -341,8 +346,8 @@ stripe: 2026-11-18.endive, pinned by SDK stripe 17.1.0 (requirements.txt:100); t
 
 `--check` runs the same deterministic scan as `apimend scan --static` for each of those releases,
 and drops one where only the version bump has something to do. It downloads their OpenAPI specs
-(cached afterwards) and uses no model; on a large repository a Stripe release takes 10 to 40
-seconds. Without `--check`, `detect` never uses the network. With `--json`, the ids of the releases
+(cached afterwards) and uses no model. Each Stripe release took about 45 seconds on a repository
+with 1,300 Python files. Without `--check`, `detect` never uses the network. With `--json`, the ids of the releases
 that affect your code come before the provider's next one. If a release can't be checked (its spec
 can't be downloaded, say), `detect` warns, says `not checked` for it and still prints the rest.
 
@@ -363,13 +368,13 @@ sends. Four limits:
 - The fix is checked against the spec of that release, not of the later version you send. If your
   code needs a field that only the later version has, the check fails and you get an issue, not a PR.
 
-**The PR moves the pin.** A migration PR also changes the version string your code sends to
+### What the PR does to your version
+
+A migration PR also changes the version string your code sends to
 the release's `to_version` (for `github/github-2026-03-10`, `X-GitHub-Api-Version: 2026-03-10`),
 so once it merges `detect` picks the next release. It moves every version the release can start
 from, so two files on two different `clover` versions both end on `2026-03-25.dahlia`, test files
-included. A PR may
-hold only that bump, when the rest of
-the release needs nothing in your code. While other changes of the release are not fixed (sent to
+included. A PR may hold only that bump, when the rest of the release needs nothing in your code. While other changes of the release are not fixed (sent to
 an issue, or an earlier apimend PR not merged), the PR is a draft that names them: merge it
 after them.
 
@@ -393,7 +398,9 @@ upgrading stripe-python no longer changes the API version your code uses: apimen
 If the code has neither (the key is passed on each call, say), there is nowhere safe to add it, so
 the release gets an issue that names the line to write, not a PR.
 
-In the Action, copy
+### Pick the manifest in the Action
+
+Copy
 [`examples/workflows/apimend-auto.yml`](../examples/workflows/apimend-auto.yml) instead of
 `apimend.yml`. A `detect` job (`contents: read`, no model keys) runs `registry detect --check` and
 sets the `manifests` and `static` outputs, and `prepare` and `publish` run once per id through a
@@ -404,7 +411,6 @@ skipped.
   so with `full` your Analyst model would be asked about its other changes every day. With `static`,
   a run calls no model once every finding has a PR or an issue, except once after you close a PR
   with a comment, to learn from it.
-
 - Legs run one at a time (`max-parallel: 1`). Each `publish` leg saves to the same
   `apimend/state` memory branch and may create or update the same digest issue, so two at
   once could conflict or open two digest issues. `prepare` legs share the model keys.

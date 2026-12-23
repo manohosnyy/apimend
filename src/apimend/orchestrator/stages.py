@@ -74,7 +74,10 @@ def build_stages(
         m is not None for m in (analyst_model, planner_model, fixer_model, liaison_model)
     )
     budget = (
-        RunBudget(config.budget.max_llm_cost_per_run if max_cost is None else max_cost)
+        RunBudget(
+            config.budget.max_llm_cost_per_run if max_cost is None else max_cost,
+            config.budget.max_llm_minutes_per_run,
+        )
         if any_model
         else None
     )

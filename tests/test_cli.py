@@ -217,15 +217,16 @@ def test_scan_table_shows_llm_confidence_and_reason(
     assert "note:" not in result.stderr
 
 
-def _spy_budget(monkeypatch: pytest.MonkeyPatch) -> list[float]:
+def _spy_budget(monkeypatch: pytest.MonkeyPatch) -> list[tuple[float, float | None]]:
+    """The (USD, minutes) each `RunBudget` was made with."""
     import apimend.cli
     from apimend.agents.base import RunBudget
 
-    limits: list[float] = []
+    limits: list[tuple[float, float | None]] = []
 
-    def spy(max_cost_usd: float) -> RunBudget:
-        limits.append(max_cost_usd)
-        return RunBudget(max_cost_usd)
+    def spy(max_cost_usd: float, max_minutes: float | None = None) -> RunBudget:
+        limits.append((max_cost_usd, max_minutes))
+        return RunBudget(max_cost_usd, max_minutes)
 
     monkeypatch.setattr(apimend.cli, "RunBudget", spy)
     return limits
@@ -270,14 +271,15 @@ def test_repo_config_budget_is_ignored_with_model_flag(
     built = _no_model(monkeypatch)
     limits = _spy_budget(monkeypatch)
     (tmp_path / ".apimend.yml").write_text(
-        "budget:\n  max_llm_cost_per_run: 1000\n", encoding="utf-8"
+        "budget:\n  max_llm_cost_per_run: 1000\n  max_llm_minutes_per_run: 1000\n",
+        encoding="utf-8",
     )
 
     result = runner.invoke(app, ["scan", str(tmp_path), "--model", "openai:x", *SCAN_OPTIONS])
 
     assert result.exit_code == 0, result.stderr
     assert built == ["openai:x"]
-    assert limits == [2.0]
+    assert limits == [(2.0, 30.0)]
 
 
 def test_explicit_config_budget_and_max_cost(
@@ -287,7 +289,8 @@ def test_explicit_config_budget_and_max_cost(
     limits = _spy_budget(monkeypatch)
     config = tmp_path / "mine.yml"
     config.write_text(
-        "models:\n  analyst: openai:x\nbudget:\n  max_llm_cost_per_run: 0.5\n",
+        "models:\n  analyst: openai:x\n"
+        "budget:\n  max_llm_cost_per_run: 0.5\n  max_llm_minutes_per_run: 5\n",
         encoding="utf-8",
     )
     repo = tmp_path / "repo"
@@ -299,7 +302,7 @@ def test_explicit_config_budget_and_max_cost(
         ["scan", str(repo), "--config", str(config), "--max-cost", "0.1", *SCAN_OPTIONS],
     )
 
-    assert limits == [0.5, 0.1]
+    assert limits == [(0.5, 5.0), (0.1, 5.0)]
 
 
 def _spy_stages(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, object]]:

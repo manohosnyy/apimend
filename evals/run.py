@@ -35,7 +35,7 @@ from apimend.agents.analyst import LLMAnalyst
 from apimend.agents.base import ModelSpec, RunBudget, build_model
 from apimend.agents.liaison import OutcomeLearner
 from apimend.agents.responder import Classification, CommentClassifier
-from apimend.config import ApimendConfig
+from apimend.config import ApimendConfig, Budget
 from apimend.errors import ApimendError
 from apimend.log import configure_logging
 from apimend.models import Decision, RunState
@@ -74,6 +74,10 @@ _Case = TypeVar("_Case", EvalCase, FixCase, OutcomeCase, ClassifyCase)
 def _not_measured(case: str, interruptions: Sequence[str]) -> list[str]:
     """One note for each different thing that stopped `case`."""
     return [f"{case}: not measured: {reason}" for reason in dict.fromkeys(interruptions)]
+
+
+# A day for each fix case: the suite measures whether a model is right, not how fast it is.
+_CONFIG = ApimendConfig(budget=Budget(max_llm_minutes_per_run=24 * 60))
 
 
 @dataclass(frozen=True)
@@ -235,7 +239,7 @@ async def _fix_run(
             from_spec = SpecIndex.from_document(from_document)
             to_spec = load_spec_document(case.to_spec)
             stages = build_stages(
-                ApimendConfig(),
+                _CONFIG,
                 from_spec=from_spec,
                 to_spec=to_spec,
                 python=case.python,

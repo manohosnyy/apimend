@@ -301,7 +301,7 @@ def scan(
                 typer.echo(_llm_off_note(repo), err=True)
             else:
                 limit = settings.budget.max_llm_cost_per_run if max_cost is None else max_cost
-                budget = RunBudget(limit)
+                budget = RunBudget(limit, settings.budget.max_llm_minutes_per_run)
                 analyst = LLMAnalyst(spec_index, model=build_model(chosen), budget=budget)
         state = asyncio.run(run_scan(repo, manifest_doc, spec_index, analyst=analyst))
         if json_output:
@@ -1364,7 +1364,7 @@ def registry_draft(
         watcher: LLMWatcher | None = None
         if chosen is not None:
             limit = settings.budget.max_llm_cost_per_run if max_cost is None else max_cost
-            budget = RunBudget(limit)
+            budget = RunBudget(limit, settings.budget.max_llm_minutes_per_run)
             watcher = LLMWatcher(model=build_model(chosen), budget=budget, kinds=kinds)
         hosts = source.changelog_hosts | {httpx.URL(url).host for url in extra}
         fetcher = Fetcher(extra_hosts=hosts, transport=_sources_transport())

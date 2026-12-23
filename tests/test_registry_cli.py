@@ -12,6 +12,7 @@ from watcher_fakes import ACMEPAY, FIXTURES, github_routes, oasdiff_entries
 
 from apimend import cli
 from apimend.cli import app
+from apimend.errors import ConfigError
 from apimend.orchestrator import drafting
 from apimend.registry.ci import registry_manifests
 from apimend.registry.loader import registry_ids
@@ -52,6 +53,29 @@ def test_registry_draft_writes_file(tmp_path: Path) -> None:
     data = yaml.safe_load(path.read_text(encoding="utf-8"))
     assert data["release"]["provenance"] == "generated"
     assert str(data["release"]["published"]) == "2026-10-15"
+
+
+def test_registry_draft_takes_its_limits_from_the_config(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    limits: list[tuple[float, float | None]] = []
+
+    def spy(max_cost_usd: float, max_minutes: float | None = None) -> None:
+        limits.append((max_cost_usd, max_minutes))
+        raise ConfigError("spy: stop before the draft")
+
+    monkeypatch.setattr(cli, "RunBudget", spy)
+    config = tmp_path / "mine.yml"
+    config.write_text(
+        "models:\n  watcher: openai:x\nbudget:\n  max_llm_minutes_per_run: 5\n", encoding="utf-8"
+    )
+
+    result = runner.invoke(
+        app, [*DRAFT, "--out", str(tmp_path / "drafts"), "--config", str(config)]
+    )
+
+    assert "spy: stop" in result.stderr
+    assert limits == [(2.0, 5.0)]
 
 
 def test_registry_draft_refuses_existing_output_before_drafting(

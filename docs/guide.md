@@ -393,9 +393,9 @@ calls: check them before you merge. Calls on a client created in the same module
 object a Stripe call returned in the same function or module, are scanned like any other.
 
 For any provider, the PR is also a draft when you use a model and its check of another change of
-the release failed, because the service was down or the budget ran out. The PR names those changes:
-check your code for them before you merge, since once the pin moves past the release, `detect` finds
-only the calls the deterministic scan can.
+the release didn't finish, because the service was down or the run's money or time for models ran
+out. The PR names those changes: check your code for them before you merge, since once the pin moves
+past the release, `detect` finds only the calls the deterministic scan can.
 
 **When the code sets no Stripe version**, the PR adds one: `stripe.api_version = "..."` after each
 `stripe.api_key = ...`, and `stripe_version="..."` on each `StripeClient(...)`. From then on,
@@ -545,7 +545,8 @@ schedule: daily         # hourly | daily | weekly | manual; accepted but not use
 models:
   default: openai:<model>   # or per role: analyst, planner, fixer, critic, liaison, watcher
 budget:
-  max_llm_cost_per_run: 2.0
+  max_llm_cost_per_run: 2.0      # USD
+  max_llm_minutes_per_run: 30    # minutes of waiting for model answers
   max_repair_rounds: 3
 conventions:            # shown to the Planner and Fixer
   http_client: httpx    # the client your code uses
@@ -558,6 +559,14 @@ tests:                  # how the Verifier runs your tests (default: the whole s
   args: ["-n", "auto"]              # extra pytest arguments (here pytest-xdist)
   timeout: 600                      # seconds, 60 to 3600
 ```
+
+**A slow model.** `max_llm_minutes_per_run` is how long one run waits for model answers in all, for
+every role together. It also stops a model that the cost limit can't, because its price isn't known.
+Setup and your tests don't count, so a job can take longer than this. When the time is up, apimend
+asks no model again and finishes with what it has: fixes that need no model still ship, and changes
+that need one become an issue. A PR that moves a version is then a draft that names the changes the
+model didn't finish checking; any other PR lists them under Notes. If this happens often, raise the
+limit or choose a faster model. apimend before 0.6.1 refuses a config that has this key.
 
 Unknown keys are refused. With `tests.paths` or `tests.args` set, the report's `tests` line names
 them, so a reviewer can see what ran. A narrow selection can't pass an HTTP fix on its own: a

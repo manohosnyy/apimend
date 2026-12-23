@@ -441,6 +441,39 @@ def test_a_model_service_that_is_down_makes_the_bump_a_draft(tmp_path: Path) -> 
     assert (bump.action, bump.reasons[-1]) == ("draft_pr", UNCHECKED_REASON + ", ".join(failed))
 
 
+def test_a_slow_model_is_asked_until_the_time_is_up_and_the_bump_is_a_draft(
+    tmp_path: Path,
+) -> None:
+    """As in the live run of 2026-12-23, which waited two hours and opened nothing."""
+    calls = 0
+
+    async def slow(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        nonlocal calls
+        calls += 1
+        await asyncio.sleep(30)
+        raise AssertionError("the request was not cut")
+
+    state, _ = _run(repo := _repo(tmp_path))
+    analyst = LLMAnalyst(
+        load_spec(SPEC), model=FunctionModel(slow), budget=RunBudget(1, max_minutes=0.001)
+    )
+
+    async def scenario() -> RunState:
+        fresh = RunState(repo=repo, workspace=repo)
+        events = await _events(fresh)
+        impacts = [await analyst.analyze(e, fresh) for e in events if e.change_id != BUMP]
+        return state.model_copy(update={"events": events, "impacts": [*state.impacts, *impacts]})
+
+    state = asyncio.run(scenario())
+    others = [e.change_id for e in state.events if e.change_id != BUMP]
+    [bump] = [d for d in route_all(state, "pr") if d.change_id == BUMP]
+
+    assert calls == 1
+    assert len(others) > 1
+    assert (bump.action, bump.reasons[-1]) == ("draft_pr", UNCHECKED_REASON + ", ".join(others))
+    assert "did not finish checking" in bump.reasons[-1]
+
+
 # --- no version in the code: the locked stripe-python's --------------------------------
 
 SDK = "15.6.0"  # sends OLD

@@ -102,6 +102,17 @@ def test_budget_comes_from_max_cost_then_config() -> None:
     assert (float(from_config.budget.remaining()), float(explicit.budget.remaining())) == (0.5, 0.1)
 
 
+def test_the_time_limit_comes_from_the_config() -> None:
+    config = ApimendConfig.model_validate({"budget": {"max_llm_minutes_per_run": 5}})
+
+    default = _build(models={"default": TestModel()})
+    chosen = _build(config, models={"default": TestModel()}, max_cost=0.1)
+
+    assert default.budget is not None
+    assert chosen.budget is not None
+    assert (default.budget.seconds_left(), chosen.budget.seconds_left()) == (1800, 300)
+
+
 def test_stages_build_outcome_learner_only_with_a_liaison_model_and_learning_on() -> None:
     liaison_only = _build(models={"liaison": TestModel()})
     assert isinstance(liaison_only.outcome_learner, OutcomeLearner)

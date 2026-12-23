@@ -26,6 +26,7 @@ class _Strict(BaseModel):
 
 class Budget(_Strict):
     max_llm_cost_per_run: float = Field(default=2.0, ge=0)
+    max_llm_minutes_per_run: float = Field(default=30.0, gt=0, allow_inf_nan=False)
     max_repair_rounds: int = Field(default=3, ge=0)
 
 

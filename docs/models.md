@@ -51,7 +51,8 @@ use them on code you are allowed to share. For private code, use a paid key with
   the whole suite, so while NVIDIA is down, no supported model can fix `assisted` changes.
 - **NVIDIA: the Fixer model can be down or slow.** On 2026-12-20 every request to it, however small,
   returned HTTP 400 (`DEGRADED function cannot be invoked`). On 2026-12-23 it answered again: one
-  request for 20 tokens took 56 seconds.
+  request for 20 tokens took 56 seconds, and in a real run each request took about 75. A run stops
+  waiting after 30 minutes by default (`budget.max_llm_minutes_per_run`).
 - **Groq: 100 requests a day** for `gpt-oss-120b` on our free key, checked on 2026-12-20. Two scans
   and two runs of one small example with that model for every role used them up.
 

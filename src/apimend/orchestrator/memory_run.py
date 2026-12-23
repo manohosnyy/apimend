@@ -273,8 +273,8 @@ async def _outcome(
         outcome, dropped = await learner.learn(
             merged=record.merged, title=f"API migration {record.release}", comments=comments
         )
-    except BudgetExceededError:
-        notes.append("memory: LLM budget used up; outcomes recorded without learning")
+    except BudgetExceededError as exc:
+        notes.append(f"memory: {exc.what} used up; outcomes recorded without learning")
         return unlearned, None
     except AgentError as exc:
         notes.append(f"memory: could not learn from #{record.number} ({exc})")

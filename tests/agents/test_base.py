@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import time
 from decimal import Decimal
 from typing import cast
 
@@ -37,6 +38,7 @@ from apimend.errors import (
     BudgetExceededError,
     ConfigError,
     ModelUnavailableError,
+    TimeLimitExceededError,
 )
 
 
@@ -359,6 +361,95 @@ def test_a_run_the_budget_stops_is_recorded_as_interrupted() -> None:
         with pytest.raises(BudgetExceededError) as info:
             asyncio.run(run_structured(_agent_for(_raising(over)), "q", deps=None, budget=budget))
         assert budget.interruptions == [str(info.value)]
+
+
+def test_a_request_is_cut_when_the_time_is_up_and_no_other_is_sent() -> None:
+    calls = 0
+
+    async def hang(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        nonlocal calls
+        calls += 1
+        await asyncio.sleep(30)
+        raise AssertionError("the request was not cut")
+
+    budget = RunBudget(1, max_minutes=0.001)
+    for _ in range(2):  # the second run is refused before it asks
+        with pytest.raises(TimeLimitExceededError) as info:
+            asyncio.run(
+                run_structured(_agent_for(FunctionModel(hang)), "q", deps=None, budget=budget)
+            )
+        assert str(info.value) == "LLM time limit for this run is used up (0.001 min)"
+
+    assert calls == 1
+    assert budget.seconds_left() == 0
+    assert budget.interruptions == ["LLM time limit for this run is used up (0.001 min)"] * 2
+
+
+def test_waiting_for_the_model_adds_up_over_a_run() -> None:
+    async def slow(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        await asyncio.sleep(0.05)
+        return _output(info, {"value": 1})
+
+    budget = RunBudget(1, max_minutes=1)
+    assert budget.seconds_left() == 60
+    left: list[float] = []
+    for _ in range(2):
+        asyncio.run(run_structured(_agent_for(FunctionModel(slow)), "q", deps=None, budget=budget))
+        seconds = budget.seconds_left()
+        assert seconds is not None
+        left.append(seconds)
+
+    assert left[0] <= 59.96
+    assert left[1] <= left[0] - 0.04
+
+
+def test_time_in_a_tool_does_not_count_and_a_tool_is_never_cut() -> None:
+    """Only a request is: a Fixer tool stopped half-way would leave half an edit."""
+    finished: list[bool] = []
+
+    def edit() -> str:
+        """Edit."""
+        time.sleep(0.3)
+        finished.append(True)
+        return "done"
+
+    def script(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        if len(messages) == 1:
+            return ModelResponse(parts=[ToolCallPart("edit", {})])
+        return _output(info, {"value": 4})
+
+    agent = make_agent(
+        role="fixer",
+        model=FunctionModel(script),
+        output_type=Answer,
+        deps_type=type(None),
+        instructions="a",
+        tools=[Tool(edit, takes_ctx=False)],
+    )
+    budget = RunBudget(1, max_minutes=0.2 / 60)
+
+    assert asyncio.run(run_structured(agent, "q", deps=None, budget=budget)) == Answer(value=4)
+    assert finished == [True]
+    assert budget.interruptions == []
+
+
+def test_a_timeout_of_the_providers_own_is_not_the_time_limit() -> None:
+    budget = RunBudget(1, max_minutes=1)
+
+    with pytest.raises(TimeoutError):
+        asyncio.run(
+            run_structured(_agent_for(_raising(TimeoutError())), "q", deps=None, budget=budget)
+        )
+
+    assert budget.interruptions == []
+
+
+def test_without_max_minutes_a_run_has_no_time_limit() -> None:
+    budget = RunBudget(1)
+
+    asyncio.run(run_structured(_agent_for(_failing_first([])[0]), "q", deps=None, budget=budget))
+
+    assert budget.seconds_left() is None
 
 
 def test_an_answer_the_model_gets_wrong_is_not_an_interruption() -> None:

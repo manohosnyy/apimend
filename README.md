@@ -46,34 +46,42 @@ No API keys, no workflow, no changes to your code:
 ```bash
 pipx install apimend          # or: uv tool install apimend
 cd your-repo
-apimend registry detect .     # the API versions you use, and the release that comes next
-apimend scan . --manifest github/github-2026-03-10   # use the id that detect printed
+apimend registry detect . --check   # the API versions you use, and the releases to look at
+apimend scan . --manifest github/github-2026-03-10   # use an id that detect printed
 ```
 
 ```text
-github: pinned to 2022-11-28 at issue_bot/issues.py:18
+github: 2022-11-28, GitHub's default; the code sends no X-GitHub-Api-Version (issue_bot/issues.py:15)
   next release: github/github-2026-03-10
+  affects your code: github/github-2026-03-10 (2 call sites)
 
 github/2026-03-10/request-property-removed-repos-owner-repo-issues-assignee  POST /repos/{owner}/{repo}/issues  fixability=assisted
-  issue_bot/issues.py:24:16  requests  POST /repos/{owner}/{repo}/issues
+  issue_bot/issues.py:15:13  requests  POST /repos/{owner}/{repo}/issues
 github/2026-03-10/request-property-removed-repos-owner-repo-issues-issue  PATCH /repos/{owner}/{repo}/issues/{issue_number}  fixability=assisted
-  issue_bot/issues.py:36:16  requests  PATCH /repos/{owner}/{repo}/issues/{issue_number}
+  issue_bot/issues.py:26:13  requests  PATCH /repos/{owner}/{repo}/issues/{issue_number}
 github/2026-03-10/api-version-bump  *  fixability=auto
-  issue_bot/issues.py:24:16  requests  POST /repos/{owner}/{repo}/issues
-  issue_bot/issues.py:36:16  requests  PATCH /repos/{owner}/{repo}/issues/{issue_number}
+  issue_bot/issues.py:15:13  requests  POST /repos/{owner}/{repo}/issues
+  issue_bot/issues.py:26:13  requests  PATCH /repos/{owner}/{repo}/issues/{issue_number}
 4 affected call sites across 3 changes.
 ```
 
-Every change of the release is listed by its id, with the operation it affects and its
+`--check` runs that scan for the release after GitHub's default version, as here, and for every
+release your version is already past: upgrading stripe-python moves the version your code sends, not
+the parameters it passes. It downloads the public OpenAPI specs and uses no model. On a large
+repository it can take a few minutes. Without `--check`, `detect` stays offline and can't tell which
+of those releases affect your code. The release after a version your code or your SDK sets is always
+the next one to adopt, so `--check` doesn't scan for it: `scan` shows what it affects.
+
+In the scan, every change of the release is listed by its id, with the operation it affects and its
 `fixability`: `auto` changes are fixed by a deterministic rewrite, `assisted` ones need a model,
 `report_only` ones need a human. Under each change are the call sites it affects, as
 `file:line:column` and call style, or `(no affected call sites)` when your code doesn't use it.
-`api-version-bump` moves the API version your code sends, so a call can appear there and under
-another change. `scan` makes no edits. Without a model it also prints
+`api-version-bump` is the move to the release's API version, so a call can appear there and under
+another change. This example sends no version, and apimend doesn't add GitHub's header: its PR tells
+you to send `2026-03-10` when you merge. `scan` makes no edits. Without a model it also prints
 `note: LLM analysis off: no model chosen`: the deterministic analysis above needs none.
 
-If `detect` finds no next release, it says why. A repo that calls GitHub and sends no version gets
-GitHub's default one, `2022-11-28`. `apimend registry list` shows every bundled
+If `detect` finds no next release, it says why. `apimend registry list` shows every bundled
 manifest, and `scan` takes any of those ids. OpenAI's API has no version to detect, so pick its
 manifest from that list.
 
@@ -88,7 +96,7 @@ code needs to adopt.
    ```bash
    mkdir -p .github/workflows
    curl -fsSL -o .github/workflows/apimend.yml \
-     https://raw.githubusercontent.com/manohosnyy/apimend/v0.5.4/examples/workflows/apimend.yml
+     https://raw.githubusercontent.com/manohosnyy/apimend/v0.6.0/examples/workflows/apimend.yml
    ```
 
    - The example sets `manifest:` in both jobs to the bundled Stripe release
@@ -114,7 +122,7 @@ copy [`examples/workflows/apimend-respond.yml`](https://github.com/manohosnyy/ap
 the same edits, and the same `model-env` on its `respond` step) and comment
 `/apimend fix <instruction>` on the PR: apimend pushes one verified revision and replies.
 
-The examples pin `manohosnyy/apimend@v0.5.4`; for the strictest setup, pin that release's
+The examples pin `manohosnyy/apimend@v0.6.0`; for the strictest setup, pin that release's
 commit SHA instead. Every command, input and option is in
 [docs/guide.md](https://github.com/manohosnyy/apimend/blob/main/docs/guide.md).
 

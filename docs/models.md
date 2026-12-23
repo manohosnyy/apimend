@@ -46,13 +46,14 @@ use them on code you are allowed to share. For private code, use a paid key with
 
 ### Limits of the free tiers
 
-Checked on 2026-12-20:
-
-- **NVIDIA: the Fixer model was down.** Every request to `nemotron-3-ultra-550b-a55b`, however
-  small, returned HTTP 400 (`DEGRADED function cannot be invoked`). The only other
-  model that passed the fix suite has been retired.
-- **Groq: 100 requests a day** for `gpt-oss-120b` on our free key. Two scans and two runs of one
-  small example with that model for every role used them up.
+- **There is no tested backup for the Fixer.** `nemotron-3-ultra-550b-a55b` is the only model that
+  has passed the fix suite and is still served. No model from another provider has been measured on
+  the whole suite, so while NVIDIA is down, no supported model can fix `assisted` changes.
+- **NVIDIA: the Fixer model can be down or slow.** On 2026-12-20 every request to it, however small,
+  returned HTTP 400 (`DEGRADED function cannot be invoked`). On 2026-12-23 it answered again: one
+  request for 20 tokens took 56 seconds.
+- **Groq: 100 requests a day** for `gpt-oss-120b` on our free key, checked on 2026-12-20. Two scans
+  and two runs of one small example with that model for every role used them up.
 
 When a model is down, apimend still runs its deterministic analysis and fixes, but `assisted`
 changes are not fixed: they become an issue for a human. To check that a model answers before you
@@ -65,7 +66,10 @@ curl -sS "$OPENAI_BASE_URL/chat/completions" \
        "messages": [{"role": "user", "content": "Say ok"}]}'
 ```
 
-Any other `provider:model` can be used meanwhile, but none is measured for fixes. Its work is
+An answer with a `choices` list means the model is up, even if its `content` is `null`: the model
+can spend all 20 tokens on reasoning.
+
+Any other `provider:model` can be used meanwhile, but none has passed the fix suite. Its work is
 still held to the same checks, and is never more than a draft PR.
 
 ## Adding a model

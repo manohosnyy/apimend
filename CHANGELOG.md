@@ -6,10 +6,12 @@ All notable changes to apimend are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-23
+
 ### Added
 
 - `registry detect` finds the exact stripe-python release in more files: `Pipfile.lock`, `stripe==X` in `pyproject.toml` (`[project]` dependencies, extras and dependency groups), and the `.txt` files in a `requirements` directory.
-- A repo on any version of a named Stripe release gets the next one. From `2025-09-30.clover`, for example, `registry detect` now picks `stripe/stripe-2026-03-25.dahlia`, and the PR moves every `clover` version in the code. Before, it picked a release only from the version right before it, so most versions got nothing until you moved the pin yourself. Manifests list these versions in the new optional field `release.also_from` (manifest version `0.3.2`).
+- A repo on any `basil`, `clover` or `dahlia` version of Stripe gets the next named release. From `2025-09-30.clover`, for example, `registry detect` now picks `stripe/stripe-2026-03-25.dahlia`, and the PR moves every `clover` version in the code. Before, it picked a release only from the version right before it, so most versions got nothing until you moved the pin yourself. Manifests list these versions in the new optional field `release.also_from` (manifest version `0.3.2`).
 - `registry detect` lists the bundled releases your version is already past, and `registry detect --check` scans your code for each of them and picks those that may still affect it. An SDK upgrade moves the version your code sends, not your calls. `--check` downloads the releases' specs and uses no model; plain `detect` still works offline.
 - `registry detect` also covers a repo that calls GitHub's REST API and never names `X-GitHub-Api-Version`: GitHub then uses `2022-11-28`. The release after it is picked only with `--check`, when the scan finds an affected call. Its PR is at most a draft that says to send the new version when you merge it; an issue and the report of a local `fix` say so too. Manifests hold the default in the new optional fields `provider.versioning.default_version` and `hosts` (manifest version `0.3.2`).
 - `apimend prepare --analysis static`, and the Action input `analysis`, look for affected calls without a model. The Planner, Fixer and Critic still use theirs.
@@ -17,11 +19,13 @@ All notable changes to apimend are documented here. The format follows
 
 ### Changed
 
-- **`apimend-auto.yml` can now open PRs and issues for releases your version is already past**, since `command: detect` always uses `--check`. It takes longer (10 to 40 seconds for each past Stripe release on a large repository) and downloads public specs, still without a token or model keys. Copy the new `apimend-auto.yml` too: the old one works, but asks your Analyst model about those releases on every run.
+- **`apimend-auto.yml` can now open PRs and issues for releases your version is already past**, and for the release after GitHub's default version when your code names none, since `command: detect` always uses `--check`. It takes longer (20 to 45 seconds for each past Stripe release on a repository with 1,300 Python files) and downloads public specs, still without a token or model keys. Update your copy of `apimend-auto.yml` too: the old one works, but asks your Analyst model about those releases on every run. If you edited it, add only the `static` output of its `detect` job and the `analysis` input of its `prepare` job.
 - The PR for a release your version is already past is titled `fix(stripe): update code for API <version>` and says that no version moves. When the code sends another version than the one a release starts from, the skipped version bump says so; it used to say that no version is pinned.
 - A migration PR's first sentence names the version your code had, not the one the release starts from.
-- One of the newly read files can disagree with your lock file, such as an old pin in `examples/pyproject.toml`. `registry detect` then chooses nothing and names both places, and `fix` opens an issue that says to set `stripe.api_version` by hand. Before, when two files disagreed, it left out the version bump without saying so and could still open a PR with the release's other fixes.
-- When a provider answers a model request with HTTP 400 or 413 because the model is down, the account has no credit or reached a spend or token limit, or the API key is wrong, the report says which. It used to say only the status.
+- One of the newly read files can disagree with your lock file, such as an old pin in `examples/pyproject.toml`. `registry detect` then chooses nothing and names both places. If you name the manifest yourself, the Action and `apimend run` open an issue that says to set `stripe.api_version` by hand; a local `fix` doesn't warn about it. Before, when two files disagreed, a run left out the version bump without saying so and could still open a PR with the release's other fixes.
+- When NVIDIA, Anthropic, Google or Groq answers a model request with HTTP 400 or 413 because the model is down (NVIDIA), the account has no credit or reached its spend limit (Anthropic), the API key is wrong (Google) or a token limit is reached (Groq), the report says so. It used to say only the status.
+- The example workflows and the README pin `manohosnyy/apimend@v0.6.0`. The README's Quickstart uses `registry detect --check`.
+- `docs/models.md` says that no backup for the Fixer model has been measured, and that Nemotron Ultra, down on 2026-12-20, answered again on 2026-12-23.
 - When a repo's version is the newest one apimend bundles or later, `registry detect` says that no later release is bundled and names the newest. It used to say that no release starts at a version later than the newest one.
 
 ### Fixed
@@ -177,7 +181,8 @@ First public release.
 
 - Breaking: the Action moved from `action/` to the repository root (`uses: manohosnyy/apimend@...`). Existing SHA pins to `.../action@<sha>` keep working, but `uses: manohosnyy/apimend/action@main` no longer resolves.
 
-[Unreleased]: https://github.com/manohosnyy/apimend/compare/v0.5.4...HEAD
+[Unreleased]: https://github.com/manohosnyy/apimend/compare/v0.6.0...HEAD
+[0.6.0]: https://github.com/manohosnyy/apimend/compare/v0.5.4...v0.6.0
 [0.5.4]: https://github.com/manohosnyy/apimend/compare/v0.5.3...v0.5.4
 [0.5.3]: https://github.com/manohosnyy/apimend/compare/v0.5.2...v0.5.3
 [0.5.2]: https://github.com/manohosnyy/apimend/compare/v0.5.1...v0.5.2

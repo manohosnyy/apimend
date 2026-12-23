@@ -66,7 +66,10 @@ if [[ "$cmd" == "publish" ]]; then
   exec uv run --locked --project "$GITHUB_ACTION_PATH" apimend "${args[@]}"
 fi
 
+# `info`, so the job's log shows what a model is being asked about: a slow model can take
+# minutes for each change, and the default level prints nothing meanwhile.
 args=(
+  --log-level info
   "$cmd" "$INPUT_WORKING_DIRECTORY"
   --manifest "$INPUT_MANIFEST"
 )

@@ -273,6 +273,9 @@ def test_respond_two_jobs_end_to_end(
 
     assert prepared.exit_code == 0, prepared.stderr + prepared.stdout
     assert prepared.stdout.startswith("planned: revision")
+    # The Action's log shows what a model is asked about, never what the comment says.
+    assert "model.asked" in prepared.stderr
+    assert ASK not in prepared.stderr
     assert len(world.fake.writes) == writes  # no GitHub write in the read-only job
     assert world.remote_head() == world.head
     plan_file = respond_temp / "apimend-plan.json"

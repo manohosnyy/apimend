@@ -11,8 +11,8 @@ id -> URL) holds back a release's version bump at routing.
 Verification includes the repair loop: while a fix fails verification for a reason a
 repair can address, a `RepairingFixer` gets the feedback, up to `max_repair_rounds`.
 An LLM fix that still fails is dropped: the workspace is reset and the codemods are
-verified on their own. Running out of LLM budget stops LLM work the same way, with a
-note; it never fails the run.
+verified on their own. Running out of LLM budget or time stops LLM work the same way,
+with a note; it never fails the run.
 """
 
 from __future__ import annotations
@@ -166,8 +166,8 @@ class Pipeline:
                     continue
                 try:
                     plans.append(await current.plan(event, impact, state))
-                except BudgetExceededError:
-                    notes.append(_budget_note("planning"))
+                except BudgetExceededError as exc:
+                    notes.append(_budget_note(exc, "planning"))
                     current = StaticPlanner()  # the routing table: no more model calls
                     plans.append(await current.plan(event, impact, state))
             _log.info("pipeline.stage", stage=Stage.PLANNED.value, plans=len(plans))
@@ -180,9 +180,9 @@ class Pipeline:
         async def step(state: RunState) -> RunState:
             try:
                 patch = await fixer.fix(state.plans, state)
-            except BudgetExceededError:
-                state = _noted(state, _budget_note("fixing"))
-                patch = await _codemod_only(state, None, "LLM work stopped: LLM budget used up")
+            except BudgetExceededError as exc:
+                state = _noted(state, _budget_note(exc, "fixing"))
+                patch = await _codemod_only(state, None, _stopped(exc))
             _log.info("pipeline.stage", stage=Stage.FIXED.value, files=len(patch.files))
             return state.model_copy(update={"stage": Stage.FIXED, "patch": patch})
 
@@ -195,7 +195,7 @@ class Pipeline:
             patch = state.patch
             report: VerificationReport | None = None
             rounds: list[RepairRound] = []
-            budget_hit = False
+            stopped: str | None = None  # why LLM work stopped early
             if patch is not None and patch.diff:
                 phase = "verification"
                 try:
@@ -218,26 +218,22 @@ class Pipeline:
                                 round=feedback.round, feedback=feedback, passed=report.passed
                             )
                         )
-                except BudgetExceededError:
-                    state = _noted(state, _budget_note(phase))
-                    budget_hit, report = True, None
+                except BudgetExceededError as exc:
+                    state = _noted(state, _budget_note(exc, phase))
+                    stopped = _stopped(exc)  # `report` stays the last one: never a pass
             state = state.model_copy(update={"repair_rounds": [*state.repair_rounds, *rounds]})
-            # With no codemods to fall back to, a failed LLM fix keeps its failed report
-            # and a budget stop leaves it unverified (report None): policy never ships it.
+            # An LLM edit that work stopped on goes: nobody finished checking it. One that
+            # failed goes too, unless there are no codemods to fall back to: then it stays
+            # with its failed report, and policy never ships it.
             has_codemods = any(p.strategy == "codemod" for p in state.plans)
             if (
-                has_codemods
-                and patch is not None
+                patch is not None
                 and _llm_edited(patch)
-                and (report is None or not report.passed)
+                and (stopped or (has_codemods and (report is None or not report.passed)))
             ):
-                reason = (
-                    "LLM work stopped: LLM budget used up"
-                    if budget_hit
-                    else f"LLM fix not verified after {len(rounds)} repair rounds"
-                )
+                reason = stopped or f"LLM fix not verified after {len(rounds)} repair rounds"
                 patch = await _codemod_only(state, patch, reason)
-                state = _noted(state, _DROPPED)
+                state = _noted(state, _DROPPED_FOR_CODEMODS if has_codemods else _DROPPED)
                 fresh = state.model_copy(update={"patch": patch})
                 report = await verifier.verify(patch, fresh) if patch.diff else None
             _log.info(
@@ -269,11 +265,16 @@ class Pipeline:
         return step
 
 
-_DROPPED = "LLM edits dropped; codemod changes verified on their own"
+_DROPPED = "LLM edits dropped"
+_DROPPED_FOR_CODEMODS = f"{_DROPPED}; codemod changes verified on their own"
 
 
-def _budget_note(stage: str) -> str:
-    return f"LLM budget used up during {stage}; LLM work stopped"
+def _budget_note(exc: BudgetExceededError, stage: str) -> str:
+    return f"{exc.what} used up during {stage}; LLM work stopped"
+
+
+def _stopped(exc: BudgetExceededError) -> str:
+    return f"LLM work stopped: {exc.what} used up"
 
 
 def _assumed_note(events: list[ChangeEvent], impacts: list[ImpactReport]) -> str | None:

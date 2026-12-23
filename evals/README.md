@@ -9,6 +9,8 @@ A case says nothing about a model that never got to answer. When a provider erro
 - Provider errors are HTTP 401, 402, 403, 404, 408, 410, 429 and every 5xx; no usable response at all (a refused connection, a timeout, an HTTP 200 with an error or no completion in it); an HTTP 400 whose body says that the model is down (NVIDIA's `DEGRADED`), that the account has no credit or reached its spend limit, or that the API key is wrong; and Groq's HTTP 413 for a request over the account's tokens a minute (`rate_limit_exceeded`).
 - Any other HTTP 400 or 413, or a 422, is about the request apimend sent, so it stays the model's failure. So do an answer that never fits the schema, a tool used wrongly too often and the limit of 30 requests per agent run.
 
+The fix suite gives each case a day of waiting for the model, not the default 30 minutes of a normal run: a slow model is still measured, but a user of it may have to raise `budget.max_llm_minutes_per_run`.
+
 Results in `RESULTS.md` from before 2026-12-23 were scored without this rule. The Analyst run of 2026-12-03 has a case the model never answered: on `sample-repo` Groq stopped `openai/gpt-oss-120b` with HTTP 429 and `qwen/qwen3.8-27b` with HTTP 413. The first wouldn't pass today, and neither would the second if its 413 was the token limit, which wasn't recorded.
 
 ## Analyst (S4)

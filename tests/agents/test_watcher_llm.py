@@ -15,6 +15,7 @@ from pydantic_ai.messages import (
     UserPromptPart,
 )
 from pydantic_ai.models.function import AgentInfo, FunctionModel
+from structlog.testing import capture_logs
 from watcher_fakes import CHANGELOG, inputs, oasdiff_entries
 
 from apimend.agents.base import RunBudget
@@ -307,6 +308,13 @@ def test_batches_and_limit(specs: SpecPair) -> None:
     assert "changelog-only changes" in prompts[0]
     assert "changelog-only changes" not in prompts[1]
     assert len(manifest.changes) == 130
+
+
+def test_the_log_counts_the_batches(specs: SpecPair) -> None:
+    with capture_logs() as logs:
+        _enrich(_answer([_rename()]), specs)
+
+    assert [e["about"] for e in logs if e["event"] == "model.asked"] == ["batch 1 of 1"]
 
 
 def test_budget_stop_keeps_rest(specs: SpecPair) -> None:

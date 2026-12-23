@@ -1072,6 +1072,7 @@ class LLMFixer:
                 prompt,
                 deps=FixerDeps(workspace, editable),
                 budget=self._budget,
+                about=plan.change_id,
             )
         except AgentError as exc:
             _log.warning("fixer.llm_failed", change_id=plan.change_id, error=str(exc))

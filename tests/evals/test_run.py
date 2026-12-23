@@ -38,6 +38,7 @@ from pydantic_ai.models.function import AgentInfo, FunctionModel
 from pydantic_ai.models.test import TestModel
 from pydantic_ai.usage import RunUsage
 
+from apimend.config import ApimendConfig
 from apimend.errors import ApimendError
 from apimend.orchestrator.stages import Stages
 
@@ -325,6 +326,22 @@ def test_max_cost_covers_every_run_of_a_model(monkeypatch: pytest.MonkeyPatch) -
 
     assert caps == pytest.approx([1.0, 0.6, 0.2])
     assert [run.cost for run in result.runs] == [Decimal("0.4")] * 3
+
+
+def test_the_fix_suite_waits_a_day_for_a_slow_model(monkeypatch: pytest.MonkeyPatch) -> None:
+    """It measures whether a model is right, not how fast it is."""
+    minutes: list[float] = []
+
+    def spy(config: ApimendConfig, **kwargs: object) -> Stages:
+        minutes.append(config.budget.max_llm_minutes_per_run)
+        raise ApimendError("stopped by the test")
+
+    monkeypatch.setattr(evals.run, "build_stages", spy)
+
+    with pytest.raises(ApimendError):
+        asyncio.run(evaluate_fix(TestModel(), "m", [_fix_case("refund-desk")], max_cost_usd=1.0))
+
+    assert minutes == [1440]
 
 
 def test_main_repeats_the_fix_suite(

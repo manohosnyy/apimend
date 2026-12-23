@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 
 from apimend.agents.liaison import StaticLiaison, error_note, release_mismatch_note, render_reply
-from apimend.errors import GitHubError
+from apimend.errors import BudgetExceededError, GitHubError, TimeLimitExceededError
 from apimend.models import (
     Action,
     BumpVersionSpec,
@@ -453,6 +453,28 @@ def test_error_note_masks_the_message_and_names_the_type() -> None:
     assert "acme/shop" not in note
     assert "ghp_secret" not in note
     assert "failed" in note
+
+
+@pytest.mark.parametrize(
+    ("error", "what", "setting"),
+    [
+        (BudgetExceededError("spent"), "LLM budget", "budget.max_llm_cost_per_run"),
+        (TimeLimitExceededError("late"), "LLM time limit", "budget.max_llm_minutes_per_run"),
+    ],
+    ids=["money", "time"],
+)
+def test_a_reply_says_which_limit_stopped_the_run_and_where_to_raise_it(
+    error: BudgetExceededError, what: str, setting: str
+) -> None:
+    """Only "comment again" would cost the same wait and end the same way."""
+    reply = render_reply(RevisionResult(notes=[error_note(error)]), 1, "r1", None)
+
+    assert (
+        f"apimend could not finish this revision: {what} used up. "
+        f"Raise `{setting}` in `.apimend.yml` or use another model, then comment again."
+    ) in reply
+    assert "***" not in reply
+    assert "Nothing was pushed." in reply
 
 
 def test_reply_never_shows_critic_objections() -> None:

@@ -15,6 +15,7 @@ from apimend import errors
         errors.SecretGuardError,
         errors.AgentError,
         errors.BudgetExceededError,
+        errors.TimeLimitExceededError,
         errors.NotImplementedYetError,
     ],
 )
@@ -33,6 +34,12 @@ def test_every_apimend_error_derives_from_the_base(exc_type: type[Exception]) ->
 )
 def test_tool_failures_are_tool_errors(exc_type: type[Exception]) -> None:
     assert issubclass(exc_type, errors.ToolError)
+
+
+def test_a_time_limit_stops_a_run_like_the_spending_cap_and_names_itself() -> None:
+    assert issubclass(errors.TimeLimitExceededError, errors.BudgetExceededError)
+    assert errors.BudgetExceededError("m").what == "LLM budget"
+    assert errors.TimeLimitExceededError("m").what == "LLM time limit"
 
 
 def test_branch_moved_is_a_github_error_with_the_reply_text() -> None:

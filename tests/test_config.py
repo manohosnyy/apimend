@@ -18,6 +18,7 @@ models:
   fixer: anthropic:claude-opus-5-5
 budget:
   max_llm_cost_per_run: 2.00
+  max_llm_minutes_per_run: 30
   max_repair_rounds: 3
 conventions:
   http_client: app.clients.http.session
@@ -96,6 +97,20 @@ def test_non_mapping_top_level_is_a_config_error(tmp_path: Path) -> None:
 def test_explicit_missing_config_is_an_error(tmp_path: Path) -> None:
     with pytest.raises(ConfigError, match="not found"):
         find_config(tmp_path, tmp_path / "nope.yml")
+
+
+def test_a_run_waits_for_models_for_30_minutes_by_default(tmp_path: Path) -> None:
+    text = "budget:\n  max_llm_minutes_per_run: 90\n"
+
+    assert ApimendConfig().budget.max_llm_minutes_per_run == 30
+    assert load_config(_write(tmp_path, text)).budget.max_llm_minutes_per_run == 90
+
+
+@pytest.mark.parametrize("minutes", ["0", "-1", ".inf", ".nan"])
+def test_the_time_limit_is_a_number_of_minutes_above_zero(tmp_path: Path, minutes: str) -> None:
+    """0 could mean no time or no limit, so it means neither."""
+    with pytest.raises(ConfigError, match=r"budget\.max_llm_minutes_per_run: "):
+        load_config(_write(tmp_path, f"budget:\n  max_llm_minutes_per_run: {minutes}\n"))
 
 
 def test_conventions_learn_defaults_true() -> None:

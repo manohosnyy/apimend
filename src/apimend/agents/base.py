@@ -7,9 +7,12 @@ import `pydantic_ai.models` or a provider SDK.
 
 from __future__ import annotations
 
+import asyncio
 import re
+import time
 import warnings
-from collections.abc import Sequence
+from collections.abc import AsyncGenerator, Sequence
+from contextlib import asynccontextmanager
 from dataclasses import replace
 from decimal import Decimal
 from importlib import resources
@@ -39,6 +42,7 @@ from apimend.errors import (
     BudgetExceededError,
     ConfigError,
     ModelUnavailableError,
+    TimeLimitExceededError,
 )
 from apimend.log import get_logger
 
@@ -225,17 +229,20 @@ def make_agent(
 
 
 class RunBudget:
-    """LLM spend across one apimend run (`budget.max_llm_cost_per_run`, in USD).
+    """What one apimend run may use of its models: USD (`budget.max_llm_cost_per_run`) and
+    minutes of waiting for their answers (`budget.max_llm_minutes_per_run`; None: no limit).
 
     Costs come from the model library's price table. A model it can't price (a local
     model, say) adds nothing: it is counted in `unpriced_runs` and bounded only by the
-    per-run request limit.
+    minutes and the per-run request limit.
     """
 
-    def __init__(self, max_cost_usd: float | Decimal) -> None:
+    def __init__(self, max_cost_usd: float | Decimal, max_minutes: float | None = None) -> None:
         self._max = Decimal(str(max_cost_usd))
         self._spent = Decimal(0)
         self._unpriced = 0
+        self._max_minutes = max_minutes
+        self._waited = 0.0  # seconds
         # Why agent runs stopped for a reason outside the model: a provider error, or this
         # budget's limit. The agents handle these like any failure, so an eval reads here
         # whether a case measured the model at all.
@@ -252,7 +259,44 @@ class RunBudget:
     def remaining(self) -> Decimal:
         return self._max - self._spent
 
+    def seconds_left(self) -> float | None:
+        """How long this run may still wait for models. None: no limit."""
+        if self._max_minutes is None:
+            return None
+        return max(self._max_minutes * 60 - self._waited, 0.0)
+
+    @asynccontextmanager
+    async def waiting(self) -> AsyncGenerator[None]:
+        """Counts the time spent inside, and stops it once the run's time is up."""
+        left = self.seconds_left()
+        if left is None:
+            yield
+            return
+        if left == 0:
+            raise self._time_is_up()
+        limit = asyncio.timeout(left)
+        start = time.monotonic()
+        try:
+            async with limit:
+                yield
+        except TimeoutError:
+            if not limit.expired():
+                raise  # the provider's own
+            self._waited += left  # the clocks may differ by a tick: nothing is left
+            raise self._time_is_up() from None
+        finally:
+            self._waited += time.monotonic() - start
+
+    def _time_is_up(self) -> TimeLimitExceededError:
+        return self.interrupted(
+            TimeLimitExceededError(
+                f"LLM time limit for this run is used up ({self._max_minutes:g} min)"
+            )
+        )
+
     def limits(self, request_limit: int) -> UsageLimits:
+        if self.seconds_left() == 0:
+            raise self._time_is_up()
         remaining = self.remaining()
         if remaining <= 0:
             raise self.interrupted(
@@ -280,6 +324,34 @@ class RunBudget:
             self._unpriced += 1
 
 
+def _log_question(agent: str | None, about: str, budget: RunBudget) -> None:
+    """One line before each agent run: a slow model must not look like a stuck job."""
+    fields: dict[str, object] = {"agent": agent}
+    if about:
+        fields["about"] = about
+    if (left := budget.seconds_left()) is not None:
+        fields["minutes_left"] = round(left / 60, 1)
+    _log.info("model.asked", **fields)
+
+
+class _TimeLimitedModel(WrapperModel):
+    """Counts the time each request takes against the run's budget. Only requests: a tool
+    is never stopped half-way, and what it takes doesn't count."""
+
+    def __init__(self, wrapped: Model, budget: RunBudget) -> None:
+        super().__init__(wrapped)
+        self._budget = budget
+
+    async def request(
+        self,
+        messages: list[ModelMessage],
+        model_settings: ModelSettings | None,
+        model_request_parameters: ModelRequestParameters,
+    ) -> ModelResponse:
+        async with self._budget.waiting():
+            return await self.wrapped.request(messages, model_settings, model_request_parameters)
+
+
 async def run_structured(
     agent: Agent[DepsT, OutputT],
     prompt: str,
@@ -287,17 +359,23 @@ async def run_structured(
     deps: DepsT,
     budget: RunBudget,
     request_limit: int = DEFAULT_REQUEST_LIMIT,
+    about: str = "",
 ) -> OutputT:
     """Run `agent` within `budget`. Failures are `AgentError` / `BudgetExceededError`,
-    with messages that never carry a prompt or a response body."""
+    with messages that never carry a prompt or a response body. `about`: what the log says
+    the model is asked about, ids only."""
     limits = budget.limits(request_limit)
+    _log_question(agent.name, about, budget)
     usage = RunUsage()
+    model = _TimeLimitedModel(cast(Model, agent.model), budget)  # `make_agent` gave it one
     try:
         with warnings.catch_warnings():
             # `RunBudget.record` reports an unpriced model once per run; the library
             # would warn again on stderr for every agent run. Runs are sequential.
             warnings.simplefilter("ignore", CostNotFoundWarning)
-            result = await agent.run(prompt, deps=deps, usage_limits=limits, usage=usage)
+            result = await agent.run(
+                prompt, deps=deps, model=model, usage_limits=limits, usage=usage
+            )
     except UsageLimitExceeded as exc:
         if "cost_limit" in str(exc):
             raise budget.interrupted(

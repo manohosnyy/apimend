@@ -227,8 +227,8 @@ UNSCANNED_REASON = (
     "version bump: the scan can't follow the client or object these calls are made on: "
 )
 UNCHECKED_REASON = (
-    "version bump: the model's check of these changes failed, so a call they break may be "
-    "missing; check your code for them before you merge: "
+    "version bump: the model did not finish checking these changes, so a call they break "
+    "may be missing; check your code for them before you merge: "
 )
 
 
@@ -241,7 +241,7 @@ def _version_bump_decisions(
     PR), the bump is at most a draft PR whose reason names them: the PR's fixes are only
     right on the new version, and the rest breaks on it. So it is when no test request sent
     the new version, when calls the release may break look made on an SDK client
-    or object the scan can't follow, or when the model's check of another change failed
+    or object the scan can't follow, or when the model didn't finish checking another change
     (`llm_failed`). When no edit can move the version
     (`unmovable_version`), the bump and every change that had a PR get an issue instead:
     their fixes are for a version the repo doesn't send."""

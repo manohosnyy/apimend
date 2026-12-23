@@ -8,9 +8,11 @@ import shutil
 from collections.abc import Sequence
 from pathlib import Path
 
+import pytest
+
 from apimend.agents.fixer import StaticFixer
 from apimend.agents.planner import StaticPlanner
-from apimend.errors import BudgetExceededError
+from apimend.errors import BudgetExceededError, TimeLimitExceededError
 from apimend.models import (
     AddRequiredFieldSpec,
     CallSite,
@@ -32,6 +34,7 @@ from apimend.models import (
     VerificationReport,
 )
 from apimend.orchestrator.pipeline import Pipeline
+from apimend.orchestrator.policy import route_all
 from apimend.orchestrator.repair import feedback_from
 from apimend.tools import sandbox
 
@@ -290,29 +293,127 @@ def test_budget_exhaustion_during_fix_stops_cleanly_with_note(tmp_path: Path) ->
     assert state.verification.passed
 
 
+class LateFixer(FakeFixer):
+    """Its time is up in `stage`, after its edits are already in the files."""
+
+    def __init__(self, stage: str) -> None:
+        super().__init__()
+        self.stage = stage
+
+    async def fix(self, plans: Sequence[MigrationPlan], state: RunState) -> Patch:
+        patch = await super().fix(plans, state)
+        if self.stage == "fixing":
+            raise TimeLimitExceededError("time")
+        return patch
+
+    async def repair(
+        self, plans: Sequence[MigrationPlan], feedback: RepairFeedback, state: RunState
+    ) -> Patch:
+        await super().repair(plans, feedback, state)
+        raise TimeLimitExceededError("time")
+
+
+class LateVerifier(ScriptedVerifier):
+    """The Critic's time is up in `verification`; otherwise LLM edits fail."""
+
+    def __init__(self, stage: str) -> None:
+        super().__init__(llm_fails=True)
+        self.stage = stage
+
+    async def verify(self, patch: Patch, state: RunState) -> VerificationReport:
+        if self.stage == "verification" and patch.llm_edits:
+            raise TimeLimitExceededError("time")
+        return await super().verify(patch, state)
+
+
+@pytest.mark.parametrize("stage", ["fixing", "verification", "repair"])
+def test_when_time_is_up_half_made_edits_go_and_the_codemods_ship(
+    tmp_path: Path, stage: str
+) -> None:
+    repo = _repo(tmp_path)
+
+    state = _run(repo, LateFixer(stage), LateVerifier(stage), AUTO, ASSISTED)
+
+    assert f"LLM time limit used up during {stage}; LLM work stopped" in state.notes
+    assert state.patch is not None
+    llm = next(o for o in state.patch.outcomes if o.change_id == ASSISTED.change_id)
+    assert (llm.status, llm.detail) == (
+        "unresolved",
+        "LLM work stopped: LLM time limit used up",
+    )
+    source = (repo / "refunds.py").read_text(encoding="utf-8")
+    assert "# llm" not in source
+    assert '"charge_id"' in source
+    assert state.verification is not None
+    assert state.verification.passed
+
+
+@pytest.mark.parametrize("stage", ["fixing", "verification", "repair"])
+def test_when_time_is_up_without_codemods_no_edit_is_reported_as_made(
+    tmp_path: Path, stage: str
+) -> None:
+    """The Critic never answered, so the issue must not say that it refused the edit."""
+    repo = _repo(tmp_path)
+
+    state = _run(repo, LateFixer(stage), LateVerifier(stage), ASSISTED)
+
+    assert state.patch is not None
+    [outcome] = state.patch.outcomes
+    assert (outcome.status, outcome.detail) == (
+        "unresolved",
+        "LLM work stopped: LLM time limit used up",
+    )
+    assert (state.patch.diff, state.patch.llm_edits, state.verification) == ("", False, None)
+    assert "# llm" not in (repo / "refunds.py").read_text(encoding="utf-8")
+    assert not any("codemod" in note for note in state.notes)
+    assert ("LLM edits dropped" in state.notes) == (stage != "fixing")
+    [decision] = route_all(state, "draft_pr")
+    assert (decision.action, decision.reasons) == (
+        "issue",
+        ["no call site could be rewritten automatically"],
+    )
+
+
+def test_codemods_that_fail_keep_their_report_when_no_time_is_left_to_repair(
+    tmp_path: Path,
+) -> None:
+    """The issue shows the check that failed, not that nothing was verified."""
+    state = _run(
+        _repo(tmp_path), LateFixer("fixing"), ScriptedVerifier(False, False), AUTO, ASSISTED
+    )
+
+    assert "LLM time limit used up during repair; LLM work stopped" in state.notes
+    assert state.verification is not None
+    assert [c.name for c in state.verification.checks if c.status == "failed"] == ["tests"]
+    [auto] = [d for d in route_all(state, "draft_pr") if d.change_id == AUTO.change_id]
+    assert (auto.action, auto.reasons) == ("issue", ["fix not verified against the new spec"])
+
+
 class BrokeBudgetPlanner:
-    def __init__(self) -> None:
+    def __init__(self, error: BudgetExceededError) -> None:
         self.calls = 0
+        self.error = error
 
     async def plan(
         self, event: ChangeEvent, impact: ImpactReport, state: RunState
     ) -> MigrationPlan:
         self.calls += 1
-        raise BudgetExceededError("LLM budget used up during apimend-planner")
+        raise self.error
 
 
+@pytest.mark.parametrize("error", [BudgetExceededError("money"), TimeLimitExceededError("time")])
 def test_budget_exhaustion_during_planning_escalates_remaining_assisted_changes(
-    tmp_path: Path,
+    tmp_path: Path, error: BudgetExceededError
 ) -> None:
     other = _event("other", "assisted", ADD)
-    planner = BrokeBudgetPlanner()
+    planner = BrokeBudgetPlanner(error)
     pipeline = Pipeline(watcher=Events(ASSISTED, other), analyst=OneSite(), planner=planner)
 
     state = asyncio.run(pipeline.run(RunState(repo=tmp_path), stop_after=Stage.PLANNED))
 
     assert planner.calls == 1
     assert [p.strategy for p in state.plans] == ["escalate", "escalate"]
-    assert "LLM budget used up during planning; LLM work stopped" in state.notes
+    assert f"{error.what} used up during planning; LLM work stopped" in state.notes
 
 
 def test_fallback_also_drops_llm_edits_the_fixer_did_not_claim(tmp_path: Path) -> None:

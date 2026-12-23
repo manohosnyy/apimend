@@ -17,6 +17,7 @@ from pydantic_ai.messages import (
 )
 from pydantic_ai.models.function import AgentInfo, FunctionModel
 from pydantic_ai.models.test import TestModel
+from structlog.testing import capture_logs
 
 from apimend.agents.analyst import (
     MAX_LISTED_CALLS,
@@ -115,6 +116,13 @@ def _analyze(repo: Path, script: Script, budget: RunBudget | None = None) -> Imp
     )
     state = RunState(repo=repo)
     return asyncio.run(analyst.analyze(_event(repo), state))
+
+
+def test_the_log_names_the_change_the_analyst_asks_about(repo: Path) -> None:
+    with capture_logs() as logs:
+        report = _analyze(repo, _answer([]))
+
+    assert [e["about"] for e in logs if e["event"] == "model.asked"] == [report.change_id]
 
 
 def test_llm_site_is_added_with_confidence_and_reason(repo: Path) -> None:

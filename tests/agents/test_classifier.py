@@ -4,6 +4,7 @@ import asyncio
 
 from pydantic_ai.messages import ModelMessage, ModelResponse, ToolCallPart, UserPromptPart
 from pydantic_ai.models.function import AgentInfo, FunctionModel
+from structlog.testing import capture_logs
 
 from apimend.agents.base import RunBudget
 from apimend.agents.responder import Classification, CommentClassifier
@@ -36,6 +37,16 @@ def _classify(
 
     classifier = CommentClassifier(model=FunctionModel(respond), budget=RunBudget(1))
     return asyncio.run(classifier.classify(comment))
+
+
+def test_the_log_names_the_comment_by_its_id_only() -> None:
+    comment = _comment()
+
+    with capture_logs() as logs:
+        _classify(comment, {"kind": "other", "instruction": ""})
+
+    assert [e["about"] for e in logs if e["event"] == "model.asked"] == [f"comment {comment.id}"]
+    assert comment.body not in repr(logs)
 
 
 def test_change_request_keeps_instruction() -> None:

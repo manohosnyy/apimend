@@ -852,6 +852,7 @@ class LLMWatcher:
                     deps=WatcherDeps(specs),
                     budget=self._budget,
                     request_limit=WATCHER_REQUEST_LIMIT,
+                    about=f"batch {number} of {len(batches)}",
                 )
             except BudgetExceededError as exc:
                 notes.append(f"batch {number}: stopped, {exc}; the rest stays as drafted")

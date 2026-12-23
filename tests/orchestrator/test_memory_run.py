@@ -61,14 +61,14 @@ def _add_pr(fake: FakeGitHub, *, state: str = "closed", outcome: Outcome | None 
 
 
 def _learner(
-    args: dict[str, object], calls: list[str] | None = None, budget: float = 1.0
+    args: dict[str, object], calls: list[str] | None = None, budget: RunBudget | None = None
 ) -> OutcomeLearner:
     def respond(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
         if calls is not None:
             calls.append("called")
         return ModelResponse(parts=[ToolCallPart(info.output_tools[0].name, args)])
 
-    return OutcomeLearner(model=FunctionModel(respond), budget=RunBudget(budget))
+    return OutcomeLearner(model=FunctionModel(respond), budget=budget or RunBudget(1))
 
 
 def _broken_learner() -> OutcomeLearner:
@@ -230,7 +230,14 @@ def test_model_error_records_unlearned_outcome_with_a_note() -> None:
     assert notes[0].startswith("memory: could not learn from #1 (")
 
 
-def test_budget_used_up_stops_learning_and_records_unlearned_outcomes() -> None:
+@pytest.mark.parametrize(
+    ("budget", "what"),
+    [(RunBudget(0), "LLM budget"), (RunBudget(1, max_minutes=0), "LLM time limit")],
+    ids=["money", "time"],
+)
+def test_budget_used_up_stops_learning_and_records_unlearned_outcomes(
+    budget: RunBudget, what: str
+) -> None:
     fake = FakeGitHub()
     _add_pr(fake)
     _add_pr(fake)
@@ -238,12 +245,12 @@ def test_budget_used_up_stops_learning_and_records_unlearned_outcomes() -> None:
     fake.add_comment(2, "Not now either.")
     calls: list[str] = []
 
-    memory, notes = _record(fake, _learner({"rules": []}, calls, budget=0))
+    memory, notes = _record(fake, _learner({"rules": []}, calls, budget))
 
     assert calls == []
     for number in ("1", "2"):
         assert memory.items[number].outcome == Outcome(status="closed", learned=False)
-    assert notes == ["memory: LLM budget used up; outcomes recorded without learning"]
+    assert notes == [f"memory: {what} used up; outcomes recorded without learning"]
 
 
 def test_dropped_model_items_are_counted_in_a_note() -> None:

@@ -33,8 +33,8 @@ class ImpactReport(BaseModel):
     change_id: str
     call_sites: list[CallSite] = Field(default_factory=list[CallSite])
     notes: list[str] = Field(default_factory=list[str])  # e.g. why the LLM pass stopped
-    # The LLM pass started and stopped (model error, budget used up): `call_sites` holds only
-    # what static analysis found. False when no model is set up.
+    # The LLM pass started and stopped (model error, budget or time used up): `call_sites`
+    # holds only what static analysis found. False when no model is set up.
     llm_failed: bool = False
     # A version bump only: what looks like a call another change of the release breaks, on an
     # SDK client or object the scan can't follow, `<symbol> (<file>:<line>)`. It is no site of

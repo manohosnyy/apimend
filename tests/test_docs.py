@@ -95,6 +95,21 @@ def test_readme_names_the_bundled_stripe_steps() -> None:
     assert set(re.findall(f"{version} → {version}", _prose(README))) == steps
 
 
+def test_every_fix_command_in_the_docs_is_a_local_one() -> None:
+    """`apimend fix` without `--local` stops with an error."""
+    for doc in (README, GUIDE, MODELS):
+        text = doc.read_text(encoding="utf-8").replace("\\\n", " ")
+        commands = re.findall(r"apimend fix [^`\n]*--manifest[^`\n]*", text)
+        assert [c for c in commands if "--local" not in c] == [], doc.name
+
+
+def test_the_changelog_links_the_released_version() -> None:
+    text = (ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
+    pyproject = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
+    version = pyproject["project"]["version"]
+    assert f"/compare/v{version}...HEAD\n[{version}]: https://" in text
+
+
 def test_guide_model_env_refusals_match_the_cli() -> None:
     text = GUIDE.read_text(encoding="utf-8")
     names = (

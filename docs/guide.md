@@ -272,9 +272,10 @@ and for a pre-release, a release before 6.0.0 (those use your account's default 
 newer than the table. A range such as `stripe>=12` is not read. Neither is a stripe-python that
 the project installs from git, a path or a URL, or one that no Python file imports.
 
-If these files disagree and you give `fix` a manifest yourself, the release becomes an issue that
-names both places and says to set `stripe.api_version` by hand: apimend can't tell which version
-your code sends.
+If these files disagree and you name the manifest yourself in the Action or `apimend run`, the
+release becomes an issue that names both places and says to set `stripe.api_version` by hand:
+apimend can't tell which version your code sends. A local `fix` doesn't warn about it, so run
+`detect` first.
 
 From the pin it chooses at most one next release per provider:
 
@@ -346,9 +347,9 @@ stripe: 2026-11-18.endive, pinned by SDK stripe 17.1.0 (requirements.txt:100); t
 
 `--check` runs the same deterministic scan as `apimend scan --static` for each of those releases,
 and drops one where only the version bump has something to do. It downloads their OpenAPI specs
-(cached afterwards) and uses no model. Each Stripe release took about 45 seconds on a repository
-with 1,300 Python files. Without `--check`, `detect` never uses the network. With `--json`, the ids of the releases
-that affect your code come before the provider's next one. If a release can't be checked (its spec
+(cached afterwards) and uses no model. Each Stripe release took 20 to 45 seconds on a repository
+with 1,300 Python files. Without `--check`, `detect` never uses the network. With `--json`, the ids
+of the releases that affect your code come before the provider's next one. If a release can't be checked (its spec
 can't be downloaded, say), `detect` warns, says `not checked` for it and still prints the rest.
 
 `fix` and the Action then work as for any release, except that no version moves: the PR is titled
@@ -361,7 +362,8 @@ sends. Four limits:
   closed issue isn't opened again.
 - Two past releases can change the same call. Each is fixed and checked on its own, so when one
   removed a value the call still sends, the check of the other fails and it becomes an issue. That
-  issue isn't retried once the first PR is merged: run `apimend fix . --manifest <id>` yourself then.
+  issue isn't retried once the first PR is merged: run
+  `apimend fix . --local --manifest <id>` yourself then.
 - A call only a model can find is not found here. Run
   `apimend scan . --manifest <id> --model <provider:model>` once for a release you are past, to
   look for those.
@@ -370,13 +372,16 @@ sends. Four limits:
 
 ### What the PR does to your version
 
-A migration PR also changes the version string your code sends to
-the release's `to_version` (for `github/github-2026-03-10`, `X-GitHub-Api-Version: 2026-03-10`),
-so once it merges `detect` picks the next release. It moves every version the release can start
-from, so two files on two different `clover` versions both end on `2026-03-25.dahlia`, test files
-included. A PR may hold only that bump, when the rest of the release needs nothing in your code. While other changes of the release are not fixed (sent to
-an issue, or an earlier apimend PR not merged), the PR is a draft that names them: merge it
-after them.
+When your code sends a version the release can start from, the migration PR also changes it to the
+release's `to_version` (for `github/github-2026-03-10`, `X-GitHub-Api-Version: 2026-03-10`), so
+once it merges `detect` picks the next release. No version moves for a release you are already past,
+or when your code names no GitHub version.
+
+The PR moves every version the release can start from, so two files on two different `clover`
+versions both end on `2026-03-25.dahlia`, test files included. A PR may hold only that bump, when
+the rest of the release needs nothing in your code. While other changes of the release are not
+fixed (sent to an issue, or an earlier apimend PR not merged), the PR is a draft that names them:
+merge it after them.
 
 This works for stripe-python too, wherever the code sets the version itself. The PR is a draft in
 two more cases: no test request sends the new version (the tests mock the SDK), or a call the
@@ -392,7 +397,7 @@ the release failed, because the service was down or the budget ran out. The PR n
 check your code for them before you merge, since once the pin moves past the release, `detect` finds
 only the calls the deterministic scan can.
 
-**When the code sets no version**, the PR adds one: `stripe.api_version = "..."` after each
+**When the code sets no Stripe version**, the PR adds one: `stripe.api_version = "..."` after each
 `stripe.api_key = ...`, and `stripe_version="..."` on each `StripeClient(...)`. From then on,
 upgrading stripe-python no longer changes the API version your code uses: apimend or you move it.
 If the code has neither (the key is passed on each call, say), there is nowhere safe to add it, so

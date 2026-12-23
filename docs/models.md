@@ -69,7 +69,7 @@ curl -sS "$OPENAI_BASE_URL/chat/completions" \
 An answer with a `choices` list means the model is up, even if its `content` is `null`: the model
 can spend all 20 tokens on reasoning.
 
-Any other `provider:model` can be used meanwhile, but none is measured for fixes. Its work is
+Any other `provider:model` can be used meanwhile, but none has passed the fix suite. Its work is
 still held to the same checks, and is never more than a draft PR.
 
 ## Adding a model

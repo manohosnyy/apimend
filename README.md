@@ -46,7 +46,7 @@ No API keys, no workflow, no changes to your code:
 ```bash
 pipx install apimend          # or: uv tool install apimend
 cd your-repo
-apimend registry detect . --check   # the API versions you use, and the releases that affect your code
+apimend registry detect . --check   # the API versions you use, and the releases to look at
 apimend scan . --manifest github/github-2026-03-10   # use an id that detect printed
 ```
 
@@ -69,14 +69,16 @@ github/2026-03-10/api-version-bump  *  fixability=auto
 release your version is already past: upgrading stripe-python moves the version your code sends, not
 the parameters it passes. It downloads the public OpenAPI specs and uses no model. On a large
 repository it can take a few minutes. Without `--check`, `detect` stays offline and can't tell which
-of those releases affect your code.
+of those releases affect your code. The release after a version your code or your SDK sets is always
+the next one to adopt, so `--check` doesn't scan for it: `scan` shows what it affects.
 
 In the scan, every change of the release is listed by its id, with the operation it affects and its
 `fixability`: `auto` changes are fixed by a deterministic rewrite, `assisted` ones need a model,
 `report_only` ones need a human. Under each change are the call sites it affects, as
 `file:line:column` and call style, or `(no affected call sites)` when your code doesn't use it.
 `api-version-bump` is the move to the release's API version, so a call can appear there and under
-another change. `scan` makes no edits. Without a model it also prints
+another change. This example sends no version, and apimend doesn't add GitHub's header: its PR tells
+you to send `2026-03-10` when you merge. `scan` makes no edits. Without a model it also prints
 `note: LLM analysis off: no model chosen`: the deterministic analysis above needs none.
 
 If `detect` finds no next release, it says why. `apimend registry list` shows every bundled

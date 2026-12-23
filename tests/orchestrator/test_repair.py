@@ -34,6 +34,7 @@ from apimend.models import (
     VerificationReport,
 )
 from apimend.orchestrator.pipeline import Pipeline
+from apimend.orchestrator.policy import route_all
 from apimend.orchestrator.repair import feedback_from
 from apimend.tools import sandbox
 
@@ -345,6 +346,47 @@ def test_when_time_is_up_half_made_edits_go_and_the_codemods_ship(
     assert '"charge_id"' in source
     assert state.verification is not None
     assert state.verification.passed
+
+
+@pytest.mark.parametrize("stage", ["fixing", "verification", "repair"])
+def test_when_time_is_up_without_codemods_no_edit_is_reported_as_made(
+    tmp_path: Path, stage: str
+) -> None:
+    """The Critic never answered, so the issue must not say that it refused the edit."""
+    repo = _repo(tmp_path)
+
+    state = _run(repo, LateFixer(stage), LateVerifier(stage), ASSISTED)
+
+    assert state.patch is not None
+    [outcome] = state.patch.outcomes
+    assert (outcome.status, outcome.detail) == (
+        "unresolved",
+        "LLM work stopped: LLM time limit used up",
+    )
+    assert (state.patch.diff, state.patch.llm_edits, state.verification) == ("", False, None)
+    assert "# llm" not in (repo / "refunds.py").read_text(encoding="utf-8")
+    assert not any("codemod" in note for note in state.notes)
+    assert ("LLM edits dropped" in state.notes) == (stage != "fixing")
+    [decision] = route_all(state, "draft_pr")
+    assert (decision.action, decision.reasons) == (
+        "issue",
+        ["no call site could be rewritten automatically"],
+    )
+
+
+def test_codemods_that_fail_keep_their_report_when_no_time_is_left_to_repair(
+    tmp_path: Path,
+) -> None:
+    """The issue shows the check that failed, not that nothing was verified."""
+    state = _run(
+        _repo(tmp_path), LateFixer("fixing"), ScriptedVerifier(False, False), AUTO, ASSISTED
+    )
+
+    assert "LLM time limit used up during repair; LLM work stopped" in state.notes
+    assert state.verification is not None
+    assert [c.name for c in state.verification.checks if c.status == "failed"] == ["tests"]
+    [auto] = [d for d in route_all(state, "draft_pr") if d.change_id == AUTO.change_id]
+    assert (auto.action, auto.reasons) == ("issue", ["fix not verified against the new spec"])
 
 
 class BrokeBudgetPlanner:

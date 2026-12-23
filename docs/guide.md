@@ -566,7 +566,9 @@ Setup and your tests don't count, so a job can take longer than this. When the t
 asks no model again and finishes with what it has: fixes that need no model still ship, and changes
 that need one become an issue. A PR that moves a version is then a draft that names the changes the
 model didn't finish checking; any other PR lists them under Notes. If this happens often, raise the
-limit or choose a faster model. apimend before 0.6.1 refuses a config that has this key.
+limit or choose a faster model. That helps later changes only: apimend doesn't try a change again
+once it has an issue or a PR, even a closed one, so fix those by hand. apimend before 0.6.1 refuses
+a config that has this key.
 
 To see where a run is, look for `model.asked` in the Action's log: there is one line each time a
 role starts on a change, with the minutes left. Locally, `apimend --log-level info fix …` prints the

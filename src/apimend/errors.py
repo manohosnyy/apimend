@@ -78,15 +78,18 @@ class ModelUnavailableError(AgentError):
 
 
 class BudgetExceededError(ApimendError):
-    """A run used up what its config lets it spend on models. `what` names it in a note."""
+    """A run used up what its config lets it spend on models. `what` names it in a note, and
+    `setting` is the config key that raises it."""
 
     what: ClassVar[str] = "LLM budget"
+    setting: ClassVar[str] = "budget.max_llm_cost_per_run"
 
 
 class TimeLimitExceededError(BudgetExceededError):
     """A run waited for models as long as its config lets it."""
 
     what: ClassVar[str] = "LLM time limit"
+    setting: ClassVar[str] = "budget.max_llm_minutes_per_run"
 
 
 class NotImplementedYetError(ApimendError):

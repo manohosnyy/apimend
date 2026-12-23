@@ -220,20 +220,20 @@ class Pipeline:
                         )
                 except BudgetExceededError as exc:
                     state = _noted(state, _budget_note(exc, phase))
-                    stopped, report = _stopped(exc), None
+                    stopped = _stopped(exc)  # `report` stays the last one: never a pass
             state = state.model_copy(update={"repair_rounds": [*state.repair_rounds, *rounds]})
-            # With no codemods to fall back to, a failed LLM fix keeps its failed report
-            # and a budget stop leaves it unverified (report None): policy never ships it.
+            # An LLM edit that work stopped on goes: nobody finished checking it. One that
+            # failed goes too, unless there are no codemods to fall back to: then it stays
+            # with its failed report, and policy never ships it.
             has_codemods = any(p.strategy == "codemod" for p in state.plans)
             if (
-                has_codemods
-                and patch is not None
+                patch is not None
                 and _llm_edited(patch)
-                and (report is None or not report.passed)
+                and (stopped or (has_codemods and (report is None or not report.passed)))
             ):
                 reason = stopped or f"LLM fix not verified after {len(rounds)} repair rounds"
                 patch = await _codemod_only(state, patch, reason)
-                state = _noted(state, _DROPPED)
+                state = _noted(state, _DROPPED_FOR_CODEMODS if has_codemods else _DROPPED)
                 fresh = state.model_copy(update={"patch": patch})
                 report = await verifier.verify(patch, fresh) if patch.diff else None
             _log.info(
@@ -265,7 +265,8 @@ class Pipeline:
         return step
 
 
-_DROPPED = "LLM edits dropped; codemod changes verified on their own"
+_DROPPED = "LLM edits dropped"
+_DROPPED_FOR_CODEMODS = f"{_DROPPED}; codemod changes verified on their own"
 
 
 def _budget_note(exc: BudgetExceededError, stage: str) -> str:

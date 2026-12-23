@@ -18,6 +18,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from apimend.agents.base import ModelSpec, RunBudget, load_prompt, make_agent, run_structured
 from apimend.agents.repo_tools import repo_data
+from apimend.errors import BudgetExceededError
 from apimend.models import (
     BumpVersionSpec,
     ChangeAuthHeaderSpec,
@@ -468,7 +469,13 @@ def release_mismatch_note(pr_release: str, ran_release: str) -> str:
 
 def error_note(error: BaseException) -> str:
     """A known error as reply text: its type, and its message masked like validator
-    messages in PR bodies (a tool message can quote anything)."""
+    messages in PR bodies (a tool message can quote anything). A used-up budget is told in
+    our own words, with the setting to raise: a retry alone would end the same way."""
+    if isinstance(error, BudgetExceededError):
+        return (
+            f"apimend could not finish this revision: {error.what} used up. "
+            f"Raise `{error.setting}` in `.apimend.yml` or use another model, then comment again."
+        )
     return (
         f"apimend could not finish this revision ({type(error).__name__}: "
         f"{_cell(_mask_values(str(error)))}). Comment again to retry."

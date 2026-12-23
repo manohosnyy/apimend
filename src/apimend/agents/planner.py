@@ -246,7 +246,11 @@ class LLMPlanner:
         )
         try:
             decision = await run_structured(
-                self._agent, prompt, deps=PlannerDeps(files), budget=self._budget
+                self._agent,
+                prompt,
+                deps=PlannerDeps(files),
+                budget=self._budget,
+                about=event.change_id,
             )
         except AgentError as exc:
             _log.warning("planner.llm_failed", change_id=event.change_id, error=str(exc))

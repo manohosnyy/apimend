@@ -825,7 +825,11 @@ class LLMCritic:
         prompt = build_critic_prompt(diff, events, excerpts)
         try:
             review = await run_structured(
-                self._agent, prompt, deps=CriticDeps(RepoFiles(root)), budget=self._budget
+                self._agent,
+                prompt,
+                deps=CriticDeps(RepoFiles(root)),
+                budget=self._budget,
+                about=", ".join(e.change_id for e in events),
             )
         except AgentError as exc:
             _log.warning("critic.llm_failed", error=str(exc))

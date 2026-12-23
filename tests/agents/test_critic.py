@@ -15,6 +15,7 @@ from pydantic_ai.messages import (
     ToolCallPart,
 )
 from pydantic_ai.models.function import AgentInfo, FunctionModel
+from structlog.testing import capture_logs
 
 from apimend.agents.base import RunBudget
 from apimend.agents.fixer import LLMFixer
@@ -134,6 +135,16 @@ def test_critic_reject_without_objections_counts_as_one() -> None:
     report = _verify(_passed(), _critic(_review(False, [], [])), _llm_patch())
 
     assert [o.problem for o in report.objections] == ["rejected without a reason"]
+
+
+def test_the_log_names_the_changes_the_critic_reviews() -> None:
+    other = EVENT.model_copy(update={"change_id": f"{CHANGE}-2"})
+    critic = _critic(_review(True, [], []))
+
+    with capture_logs() as logs:
+        asyncio.run(critic.review("diff", [EVENT, other], Path("/r")))
+
+    assert [e["about"] for e in logs if e["event"] == "model.asked"] == [f"{CHANGE}, {CHANGE}-2"]
 
 
 def test_critic_accept_passes() -> None:

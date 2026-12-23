@@ -9,6 +9,7 @@ All notable changes to apimend are documented here. The format follows
 ### Added
 
 - `budget.max_llm_minutes_per_run` in `.apimend.yml`: how long one run waits for model answers, 30 minutes by default. When the time is up, apimend asks no model again and finishes with what it has. A PR that moves a version is then a draft that names the changes the model didn't finish checking. Before, only `max_llm_cost_per_run` stopped a run, and it can't stop a model whose price isn't known: one run on a slow free tier was cancelled after two hours. apimend before 0.6.1 refuses a config that has this key.
+- The Action's `prepare` and `respond` log a `model.asked` line each time a role starts on a change, with the change's id and the minutes left. Before, a slow model and a stuck job looked the same. They now run with `--log-level info`, so their logs also show the steps that need no model.
 
 ## [0.6.0] - 2026-12-23
 

@@ -568,6 +568,10 @@ that need one become an issue. A PR that moves a version is then a draft that na
 model didn't finish checking; any other PR lists them under Notes. If this happens often, raise the
 limit or choose a faster model. apimend before 0.6.1 refuses a config that has this key.
 
+To see where a run is, look for `model.asked` in the Action's log: there is one line each time a
+role starts on a change, with the minutes left. Locally, `apimend --log-level info fix …` prints the
+same lines.
+
 Unknown keys are refused. With `tests.paths` or `tests.args` set, the report's `tests` line names
 them, so a reviewer can see what ran. A narrow selection can't pass an HTTP fix on its own: a
 rewritten call site that no test request came from fails the contract check. Mocked SDK calls

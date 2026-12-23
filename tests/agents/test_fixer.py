@@ -15,6 +15,7 @@ from pydantic_ai.messages import (
     UserPromptPart,
 )
 from pydantic_ai.models.function import AgentInfo, FunctionModel
+from structlog.testing import capture_logs
 
 from apimend.agents.analyst import StaticAnalyst
 from apimend.agents.base import RunBudget
@@ -722,6 +723,15 @@ def _applied(line: int = 7, note: str = "added reason") -> dict[str, object]:
 def _run_fix(repo: Path, model: FunctionModel, *plans: MigrationPlan) -> Patch:
     state = RunState(repo=repo, workspace=repo)
     return asyncio.run(_fixer(model).fix(list(plans) or [_llm_plan()], state))
+
+
+def test_the_log_names_the_change_the_fixer_works_on(refunds_repo: Path) -> None:
+    plan = _llm_plan()
+
+    with capture_logs() as logs:
+        _run_fix(refunds_repo, _scripted([], [], []), plan)
+
+    assert [e["about"] for e in logs if e["event"] == "model.asked"] == [plan.change_id]
 
 
 def test_llm_fixer_applies_edit_and_maps_outcome_line(refunds_repo: Path) -> None:

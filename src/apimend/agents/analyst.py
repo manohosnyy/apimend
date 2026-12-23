@@ -543,7 +543,11 @@ class LLMAnalyst:
         )
         try:
             findings = await run_structured(
-                self._agent, prompt, deps=AnalystDeps(files), budget=self._budget
+                self._agent,
+                prompt,
+                deps=AnalystDeps(files),
+                budget=self._budget,
+                about=event.change_id,
             )
         except (AgentError, BudgetExceededError) as exc:
             _log.warning("analyst.llm_failed", change_id=event.change_id, error=type(exc).__name__)

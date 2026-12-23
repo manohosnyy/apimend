@@ -452,6 +452,51 @@ def test_without_max_minutes_a_run_has_no_time_limit() -> None:
     assert budget.seconds_left() is None
 
 
+def test_each_question_is_logged_with_its_subject_and_the_time_left() -> None:
+    budget = RunBudget(1, max_minutes=30)
+    agent = _agent_for(_failing_first([])[0])
+
+    with capture_logs() as logs:
+        asyncio.run(
+            run_structured(agent, "PROMPT-7c1", deps=None, budget=budget, about="stripe/x/y")
+        )
+
+    asked = [e for e in logs if e["event"] == "model.asked"]
+    assert asked == [
+        {
+            "event": "model.asked",
+            "log_level": "info",
+            "logger": "apimend.agents.base",
+            "agent": "apimend-analyst",
+            "about": "stripe/x/y",
+            "minutes_left": 30.0,
+        }
+    ]
+    assert "PROMPT-7c1" not in repr(logs)
+
+
+def test_a_question_without_a_subject_or_a_time_limit_logs_neither() -> None:
+    with capture_logs() as logs:
+        asyncio.run(
+            run_structured(_agent_for(_failing_first([])[0]), "q", deps=None, budget=RunBudget(1))
+        )
+
+    [asked] = [e for e in logs if e["event"] == "model.asked"]
+    assert set(asked) == {"event", "log_level", "logger", "agent"}
+
+
+@pytest.mark.parametrize(
+    "budget", [RunBudget(0), RunBudget(1, max_minutes=0)], ids=["money", "time"]
+)
+def test_a_question_the_budget_refuses_is_not_logged_as_asked(budget: RunBudget) -> None:
+    with capture_logs() as logs, pytest.raises(BudgetExceededError):
+        asyncio.run(
+            run_structured(_agent_for(_failing_first([])[0]), "q", deps=None, budget=budget)
+        )
+
+    assert "model.asked" not in [e["event"] for e in logs]
+
+
 def test_an_answer_the_model_gets_wrong_is_not_an_interruption() -> None:
     def text(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
         return ModelResponse(parts=[TextPart("value is 3")])

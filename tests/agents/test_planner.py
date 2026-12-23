@@ -6,6 +6,7 @@ from pathlib import Path
 import pytest
 from pydantic_ai.messages import ModelMessage, ModelResponse, ToolCallPart, UserPromptPart
 from pydantic_ai.models.function import AgentInfo, FunctionModel
+from structlog.testing import capture_logs
 
 from apimend.agents.base import RunBudget
 from apimend.agents.planner import (
@@ -177,6 +178,15 @@ def test_planner_without_model_routes_assisted_to_escalate(repo: Path) -> None:
 
     assert (plan.strategy, plan.sites, plan.escalated) == ("escalate", [], [_site(3)])
     assert plan.reason == "assisted: no fixer model configured"
+
+
+def test_the_log_names_the_change_the_planner_asks_about(repo: Path) -> None:
+    event = _event("assisted", [ADD])
+
+    with capture_logs() as logs:
+        _plan(repo, event, [_site(3)], model=_decide())
+
+    assert [e["about"] for e in logs if e["event"] == "model.asked"] == [event.change_id]
 
 
 def test_planner_llm_escalates_named_site_and_keeps_others(repo: Path) -> None:

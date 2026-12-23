@@ -324,6 +324,16 @@ class RunBudget:
             self._unpriced += 1
 
 
+def _log_question(agent: str | None, about: str, budget: RunBudget) -> None:
+    """One line before each agent run: a slow model must not look like a stuck job."""
+    fields: dict[str, object] = {"agent": agent}
+    if about:
+        fields["about"] = about
+    if (left := budget.seconds_left()) is not None:
+        fields["minutes_left"] = round(left / 60, 1)
+    _log.info("model.asked", **fields)
+
+
 class _TimeLimitedModel(WrapperModel):
     """Counts the time each request takes against the run's budget. Only requests: a tool
     is never stopped half-way, and what it takes doesn't count."""
@@ -349,10 +359,13 @@ async def run_structured(
     deps: DepsT,
     budget: RunBudget,
     request_limit: int = DEFAULT_REQUEST_LIMIT,
+    about: str = "",
 ) -> OutputT:
     """Run `agent` within `budget`. Failures are `AgentError` / `BudgetExceededError`,
-    with messages that never carry a prompt or a response body."""
+    with messages that never carry a prompt or a response body. `about`: what the log says
+    the model is asked about, ids only."""
     limits = budget.limits(request_limit)
+    _log_question(agent.name, about, budget)
     usage = RunUsage()
     model = _TimeLimitedModel(cast(Model, agent.model), budget)  # `make_agent` gave it one
     try:

@@ -227,6 +227,8 @@ def test_entrypoint_builds_the_expected_argv(tmp_path: Path) -> None:
         "--project",
         str(ROOT),
         "apimend",
+        "--log-level",
+        "info",
         "prepare",
         ".",
         "--manifest",
@@ -283,6 +285,8 @@ def test_entrypoint_passes_optional_inputs_as_separate_arguments(tmp_path: Path)
     )
 
     assert argv[5:] == [
+        "--log-level",
+        "info",
         "prepare",
         "svc; rm -rf /",
         "--manifest",
@@ -364,6 +368,8 @@ def test_entrypoint_builds_respond_argv(tmp_path: Path) -> None:
     )
 
     assert argv[5:] == [
+        "--log-level",
+        "info",
         "respond",
         ".",
         "--manifest",
@@ -439,6 +445,8 @@ def test_entrypoint_builds_prepare_argv(tmp_path: Path) -> None:
     )
 
     assert argv[5:] == [
+        "--log-level",
+        "info",
         "prepare",
         ".",
         "--manifest",

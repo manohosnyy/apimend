@@ -58,7 +58,11 @@ class CommentClassifier:
 
     async def classify(self, comment: ReviewComment) -> Classification:
         raw = await run_structured(
-            self._agent, build_classify_prompt(comment), deps=None, budget=self._budget
+            self._agent,
+            build_classify_prompt(comment),
+            deps=None,
+            budget=self._budget,
+            about=f"comment {comment.id}",
         )
         if raw.kind == "other":
             return Classification(kind="other", instruction="")

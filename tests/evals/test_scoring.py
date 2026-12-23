@@ -61,7 +61,13 @@ def test_scores_are_micro_averaged() -> None:
 # --- fix suite ---------------------------------------------------------------------------
 
 from evals.fix_cases import FixCase  # noqa: E402
-from evals.scoring import FIX_TARGET, FixScore, score_fix_case  # noqa: E402
+from evals.scoring import (  # noqa: E402
+    FIX_TARGET,
+    ClassifyScore,
+    FixScore,
+    OutcomeScore,
+    score_fix_case,
+)
 
 from apimend.models import CheckResult, Decision, VerificationReport  # noqa: E402
 
@@ -142,3 +148,29 @@ def test_fix_scores_add_up_against_the_target() -> None:
 
     assert total.verified_rate == 0.8 >= FIX_TARGET
     assert total.passes
+
+
+def test_a_score_with_an_unmeasured_case_never_passes() -> None:
+    hit = FixScore(expected_verified=4, verified=4, expected_issue=0, issues=0, bad_prs=0)
+    stopped = FixScore(0, 0, 0, 0, 0, unmeasured=1)
+
+    total = hit + stopped
+
+    assert (total.verified, total.expected_verified, total.unmeasured) == (4, 4, 1)
+    assert total.verified_rate == 1.0
+    assert not total.passes
+    assert (total + stopped).unmeasured == 2
+
+
+def test_no_suite_passes_with_an_unmeasured_case() -> None:
+    perfect = (Score(1, 1, 1), OutcomeScore(1, 1, 1, 1, 1, 1, 0), ClassifyScore(1, 1, 1, 1, 0))
+    stopped = (
+        Score(0, 0, 0, unmeasured=1),
+        OutcomeScore(0, 0, 0, 0, 0, 0, 0, unmeasured=1),
+        ClassifyScore(0, 0, 0, 0, 0, unmeasured=1),
+    )
+
+    assert all(s.passes for s in perfect)
+    assert not (perfect[0] + stopped[0]).passes
+    assert not (perfect[1] + stopped[1]).passes
+    assert not (perfect[2] + stopped[2]).passes

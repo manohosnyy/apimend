@@ -6,7 +6,15 @@ from typing import cast
 
 import pytest
 from pydantic import BaseModel, Field
-from pydantic_ai import Agent, ModelHTTPError, ModelRetry, Tool
+from pydantic_ai import (
+    Agent,
+    ModelAPIError,
+    ModelHTTPError,
+    ModelRetry,
+    Tool,
+    UsageLimitExceeded,
+)
+from pydantic_ai.exceptions import ModelEmptyResponseError, ModelInvalidResponseError
 from pydantic_ai.messages import ModelMessage, ModelResponse, TextPart, ToolCallPart
 from pydantic_ai.models.function import AgentInfo, FunctionModel
 from pydantic_ai.models.test import TestModel
@@ -24,7 +32,12 @@ from apimend.agents.base import (
     run_structured,
 )
 from apimend.config import ApimendConfig
-from apimend.errors import AgentError, BudgetExceededError, ConfigError
+from apimend.errors import (
+    AgentError,
+    BudgetExceededError,
+    ConfigError,
+    ModelUnavailableError,
+)
 
 
 class Answer(BaseModel):
@@ -227,6 +240,137 @@ def test_model_http_error_message_has_no_body() -> None:
     assert "500" in str(info.value)
     assert "sk-live-secret" not in str(info.value)
     assert "sk-live-secret" not in repr(logs)
+
+
+def _raising(error: Exception) -> FunctionModel:
+    def fail(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        raise error
+
+    return FunctionModel(fail)
+
+
+@pytest.mark.parametrize("status", [401, 402, 403, 404, 408, 410, 429, 500, 502, 503, 529])
+def test_a_provider_error_is_not_the_models_failure(status: int) -> None:
+    error = ModelHTTPError(status_code=status, model_name="m", body="sk-live-secret")
+    budget = RunBudget(1)
+
+    with pytest.raises(ModelUnavailableError) as info:
+        asyncio.run(run_structured(_agent_for(_raising(error)), "q", deps=None, budget=budget))
+
+    assert str(info.value) == f"apimend-analyst: model request failed: HTTP {status}"
+    assert budget.interruptions == [str(info.value)]
+
+
+def test_a_connection_error_is_not_the_models_failure() -> None:
+    error = ModelAPIError(model_name="m", message="Connection error to sk-live-secret")
+    budget = RunBudget(1)
+
+    with pytest.raises(ModelUnavailableError) as info:
+        asyncio.run(run_structured(_agent_for(_raising(error)), "q", deps=None, budget=budget))
+
+    assert str(info.value) == "apimend-analyst: model request failed: ModelAPIError"
+    assert budget.interruptions == [str(info.value)]
+
+
+@pytest.mark.parametrize("error", [ModelEmptyResponseError, ModelInvalidResponseError])
+def test_a_200_without_an_answer_in_it_is_not_the_models_failure(
+    error: type[ModelEmptyResponseError | ModelInvalidResponseError],
+) -> None:
+    """A gateway can report its own error with HTTP 200, or send a completion with no
+    choices. pydantic-ai also calls these unexpected model behavior."""
+    budget = RunBudget(1)
+    broken = error("m", "no choices", body={"error": "sk-live-secret"})
+
+    with pytest.raises(ModelUnavailableError) as info:
+        asyncio.run(run_structured(_agent_for(_raising(broken)), "q", deps=None, budget=budget))
+
+    assert str(info.value) == f"apimend-analyst: model request failed: {error.__name__}"
+    assert budget.interruptions == [str(info.value)]
+
+
+def test_groqs_token_limit_is_not_the_models_failure() -> None:
+    """Groq answers 413, not 429, when one request is over the account's tokens a minute."""
+    error = ModelHTTPError(
+        status_code=413,
+        model_name="m",
+        body={"error": {"message": "Request too large", "code": "rate_limit_exceeded"}},
+    )
+    budget = RunBudget(1)
+
+    with pytest.raises(ModelUnavailableError) as info:
+        asyncio.run(run_structured(_agent_for(_raising(error)), "q", deps=None, budget=budget))
+
+    assert str(info.value) == (
+        "apimend-analyst: model request failed: HTTP 413 (over the account's token limit)"
+    )
+    assert budget.interruptions == [str(info.value)]
+
+
+@pytest.mark.parametrize(
+    ("body", "reason"),
+    [
+        # NVIDIA, 2026-12-20: every request to a model that was down
+        ({"detail": "Function id 'x': DEGRADED function cannot be invoked"}, "the model is down"),
+        ("DEGRADED function cannot be invoked", "the model is down"),
+        # Anthropic: an empty balance, then a spend limit the account's owner set
+        (
+            {"error": {"message": "Your credit balance is too low to access the Anthropic API."}},
+            "no credit left",
+        ),
+        (
+            {"error": {"message": "You have reached your specified API usage limits."}},
+            "the account's spend limit is reached",
+        ),
+        # Google: a wrong key
+        ([{"error": {"details": [{"reason": "API_KEY_INVALID"}]}}], "the API key is not valid"),
+    ],
+)
+def test_a_bad_request_that_the_provider_blames_on_itself_or_the_account(
+    body: object, reason: str
+) -> None:
+    error = ModelHTTPError(status_code=400, model_name="m", body=body)
+    budget = RunBudget(1)
+
+    with pytest.raises(ModelUnavailableError) as info:
+        asyncio.run(run_structured(_agent_for(_raising(error)), "q", deps=None, budget=budget))
+
+    assert str(info.value) == f"apimend-analyst: model request failed: HTTP 400 ({reason})"
+    assert budget.interruptions == [str(info.value)]
+
+
+@pytest.mark.parametrize("status", [400, 413, 422])
+def test_a_request_the_provider_rejects_stays_the_models_failure(status: int) -> None:
+    error = ModelHTTPError(status_code=status, model_name="m", body={"error": "sk-live-secret"})
+    budget = RunBudget(1)
+
+    with pytest.raises(AgentError) as info:
+        asyncio.run(run_structured(_agent_for(_raising(error)), "q", deps=None, budget=budget))
+
+    assert not isinstance(info.value, ModelUnavailableError)
+    assert str(info.value) == f"apimend-analyst: model request failed: HTTP {status}"
+    assert budget.interruptions == []
+
+
+def test_a_run_the_budget_stops_is_recorded_as_interrupted() -> None:
+    over = UsageLimitExceeded("Exceeded the `cost_limit` of 1 (`usage.cost`=2)")
+    stopped, refused = RunBudget(1), RunBudget(0)
+
+    for budget in (stopped, refused):
+        with pytest.raises(BudgetExceededError) as info:
+            asyncio.run(run_structured(_agent_for(_raising(over)), "q", deps=None, budget=budget))
+        assert budget.interruptions == [str(info.value)]
+
+
+def test_an_answer_the_model_gets_wrong_is_not_an_interruption() -> None:
+    def text(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        return ModelResponse(parts=[TextPart("value is 3")])
+
+    budget = RunBudget(1)
+    with pytest.raises(AgentError) as info:
+        asyncio.run(run_structured(_agent_for(FunctionModel(text)), "q", deps=None, budget=budget))
+
+    assert not isinstance(info.value, ModelUnavailableError)
+    assert budget.interruptions == []
 
 
 def test_plain_text_answer_is_retried_not_accepted() -> None:

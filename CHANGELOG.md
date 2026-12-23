@@ -21,10 +21,12 @@ All notable changes to apimend are documented here. The format follows
 - The PR for a release your version is already past is titled `fix(stripe): update code for API <version>` and says that no version moves. When the code sends another version than the one a release starts from, the skipped version bump says so; it used to say that no version is pinned.
 - A migration PR's first sentence names the version your code had, not the one the release starts from.
 - One of the newly read files can disagree with your lock file, such as an old pin in `examples/pyproject.toml`. `registry detect` then chooses nothing and names both places, and `fix` opens an issue that says to set `stripe.api_version` by hand. Before, when two files disagreed, it left out the version bump without saying so and could still open a PR with the release's other fixes.
+- When a provider answers a model request with HTTP 400 or 413 because the model is down, the account has no credit or reached a spend or token limit, or the API key is wrong, the report says which. It used to say only the status.
 - When a repo's version is the newest one apimend bundles or later, `registry detect` says that no later release is bundled and names the newest. It used to say that no release starts at a version later than the newest one.
 
 ### Fixed
 
+- A model response without a completion in it, such as an error sent with HTTP 200, is reported as a failed request. The report used to blame the model: "no valid structured output after retries".
 - A lock file with a number of more than 4,300 digits no longer stops `registry detect`, `scan` or `fix`. One with extremely long dotted keys, which took minutes to parse, is skipped. A file skipped for these reasons, or because it isn't valid TOML or JSON, is named in a warning.
 
 ## [0.5.4] - 2026-12-21

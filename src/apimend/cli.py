@@ -418,17 +418,17 @@ def _fix_summary(result: FixResult, report: Path) -> tuple[str, int]:
                 1,
             )
         return f"No affected call sites; nothing to fix. Report: {report}", 0
+    unfinished = unfinished_check(state).capitalize()
+    missing = f" {unfinished}, so an affected call may be missing." if unfinished else ""
     if state.verification is None or state.patch is None:
         return (
-            "Not fixed: no call site could be rewritten automatically. "
+            f"Not fixed: no call site could be rewritten automatically.{missing} "
             f"No branch created. Report: {report}",
             1,
         )
     outcomes = state.patch.outcomes
     applied = sum(o.status == "applied" for o in outcomes)
     manual = sum(o.status == "unresolved" for o in outcomes)
-    unfinished = unfinished_check(state).capitalize()
-    missing = f" {unfinished}, so an affected call may be missing." if unfinished else ""
     if state.verification.passed and result.commit_error:
         return (
             f"Verified, but the branch was not created: {result.commit_error}.{missing} "
@@ -438,7 +438,7 @@ def _fix_summary(result: FixResult, report: Path) -> tuple[str, int]:
     if not state.verification.passed or result.branch is None or result.commit is None:
         failed = [c.name for c in state.verification.checks if c.status in ("failed", "error")]
         return (
-            f"Not verified: {', '.join(failed) or 'incomplete checks'}. "
+            f"Not verified: {', '.join(failed) or 'incomplete checks'}.{missing} "
             f"No branch created. Report: {report}",
             1,
         )

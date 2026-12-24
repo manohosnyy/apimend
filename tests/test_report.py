@@ -182,6 +182,24 @@ def test_a_verified_report_says_what_the_model_did_not_check() -> None:
     assert render_report(_result()).splitlines()[2] == "**Verified**"
 
 
+def test_a_failed_report_says_what_the_model_did_not_check() -> None:
+    failed = _result(contract="failed", branch=None)
+    untouched = replace(failed, state=failed.state.model_copy(update={"verification": None}))
+    rest = (
+        "the model did not finish checking 1 change, so an affected call may be missing; see the "
+        "notes."
+    )
+
+    assert render_report(_unchecked(failed)).splitlines()[2] == f"**Not verified**, and {rest}"
+    assert render_report(_unchecked(untouched)).splitlines()[2] == (
+        f"**Not verified**: no call site could be rewritten automatically, and {rest}"
+    )
+    assert render_report(failed).splitlines()[2] == "**Not verified**"
+    assert render_report(untouched).splitlines()[2] == (
+        "**Not verified**: no call site could be rewritten automatically."
+    )
+
+
 def test_nothing_found_is_not_an_all_clear_when_the_model_did_not_finish() -> None:
     unchecked = render_report(_nothing_found(_unchecked(_result())))
     checked = render_report(_nothing_found(_result()))

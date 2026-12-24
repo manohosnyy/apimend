@@ -223,10 +223,14 @@ def is_version_bump(event: ChangeEvent) -> bool:
 
 def unchecked_changes(state: RunState) -> list[str]:
     """The changes whose model check stopped before it finished, in run order: a call they
-    break may be missing. A version bump doesn't count: its edit is a search for the old
-    version, and the Verifier checks the requests."""
+    break may be missing. A version bump with a site doesn't count: its edit is a search for
+    the old version, and the Verifier checks the requests. With no site neither runs."""
     bumps = {e.change_id for e in state.events if is_version_bump(e)}
-    return [i.change_id for i in state.impacts if i.llm_failed and i.change_id not in bumps]
+    return [
+        i.change_id
+        for i in state.impacts
+        if i.llm_failed and not (i.change_id in bumps and i.call_sites)
+    ]
 
 
 UNCHECKED_SKIP_REASON = "no call sites found, but the model did not finish checking this change"

@@ -575,6 +575,18 @@ def test_unchecked_changes_leaves_out_the_version_bump() -> None:
     assert unchecked_changes(state.model_copy(update={"impacts": failed})) == [CHANGE]
 
 
+def test_a_version_bump_with_no_site_found_is_unchecked_like_any_change() -> None:
+    """No edit and no request to verify then: only the model could have found the version."""
+    state = _bump_state("applied", "applied")
+    own = state.impacts[0].model_copy(update={"llm_failed": True, "call_sites": []})
+    state = state.model_copy(update={"impacts": [own, state.impacts[1]]})
+
+    [bump, _] = route_all(state, "pr")
+
+    assert unchecked_changes(state) == [BUMP]
+    assert (bump.action, bump.reasons) == ("skip", [UNCHECKED_SKIP_REASON])
+
+
 def test_version_bump_never_rises_above_its_own_route() -> None:
     """A failed verification sends everything to an issue; autonomy still caps it."""
     failed = route_all(_bump_state("applied", "applied", passed=False), "pr")

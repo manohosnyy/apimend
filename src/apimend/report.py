@@ -68,13 +68,14 @@ def _verdict(result: FixResult) -> str:
         if why := not_an_all_clear(state, "some handler references"):
             return f"**Not fixed**: no call sites found, but {why}; see the notes."
         return "Nothing to fix: no affected call sites."
+    unfinished = unfinished_check(state)
+    rest = f"{unfinished}, so an affected call may be missing; see the notes."
     if state.verification is None:
-        return "**Not verified**: no call site could be rewritten automatically."
+        verdict = "**Not verified**: no call site could be rewritten automatically"
+        return f"{verdict}, and {rest}" if unfinished else f"{verdict}."
     if not state.verification.passed:
-        return "**Not verified**"
-    if unfinished := unfinished_check(state):
-        return f"**Verified**, but {unfinished}, so an affected call may be missing; see the notes."
-    return "**Verified**"
+        return f"**Not verified**, and {rest}" if unfinished else "**Not verified**"
+    return f"**Verified**, but {rest}" if unfinished else "**Verified**"
 
 
 def _change_section(result: FixResult, plan: MigrationPlan) -> list[str]:

@@ -115,16 +115,16 @@ requires-dist = [
     { name = "libcst", specifier = ">=1.9.0" },
     { name = "openapi-core", specifier = ">=0.23.1" },
     { name = "pydantic", specifier = ">=2.7" },
-    { name = "pydantic-ai-slim", specifier = ">=1.0" },
-    { name = "pydantic-ai-slim", extras = ["anthropic"], marker = "extra == 'anthropic'", specifier = ">=1.0" },
-    { name = "pydantic-ai-slim", extras = ["google"], marker = "extra == 'google'", specifier = ">=1.0" },
-    { name = "pydantic-ai-slim", extras = ["groq"], marker = "extra == 'groq'", specifier = ">=1.0" },
-    { name = "pydantic-ai-slim", extras = ["openai"], marker = "extra == 'openai'", specifier = ">=1.0" },
+    { name = "pydantic-ai-slim", specifier = ">=2.75.0" },
+    { name = "pydantic-ai-slim", extras = ["anthropic"], marker = "extra == 'anthropic'", specifier = ">=2.75.0" },
+    { name = "pydantic-ai-slim", extras = ["google"], marker = "extra == 'google'", specifier = ">=2.75.0" },
+    { name = "pydantic-ai-slim", extras = ["groq"], marker = "extra == 'groq'", specifier = ">=2.75.0" },
+    { name = "pydantic-ai-slim", extras = ["openai"], marker = "extra == 'openai'", specifier = ">=2.75.0" },
     { name = "pytest", marker = "extra == 'demo'", specifier = ">=8.0" },
     { name = "pyyaml", specifier = ">=6.0.4" },
     { name = "respx", marker = "extra == 'demo'", specifier = ">=0.21" },
     { name = "structlog", specifier = ">=24.1" },
-    { name = "typer", specifier = ">=0.12" },
+    { name = "typer", specifier = ">=0.19.0" },
 ]
 provides-extras = ["openai", "anthropic", "google", "groq", "demo"]
 

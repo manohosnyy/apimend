@@ -114,6 +114,15 @@ def test_ci_has_package_smoke_job() -> None:
     assert "apimend registry list" in runs
 
 
+def test_ci_starts_apimend_with_its_lowest_versions() -> None:
+    """Of the project itself: with `--with dist/*.whl`, uv takes the lowest version of the
+    wheel and the newest of everything it needs, which proves nothing."""
+    runs = [s.get("run", "") for s in _steps(_workflow(CI), "package")]
+
+    [lowest] = [run for run in runs if "--resolution lowest-direct ." in run]
+    assert "registry list" in lowest
+
+
 def test_release_setup_uv_never_uses_the_actions_cache() -> None:
     # setup-uv's post step fails the job when the cache dir is missing (publish never creates it).
     wf = _workflow(RELEASE)
@@ -139,7 +148,7 @@ def test_wheel_smoke_steps_run_under_bash_for_pipefail() -> None:
     for path in (RELEASE, CI):
         for job in _workflow(path)["jobs"].values():
             for step in job["steps"]:
-                if "apimend registry list" in step.get("run", ""):
+                if "registry list" in step.get("run", ""):
                     found += 1
                     assert step.get("shell") == "bash", (path, step)
-    assert found == 2
+    assert found == 3

@@ -28,11 +28,13 @@ from apimend.models import (
 from apimend.orchestrator.policy import (
     NO_PIN_REASON,
     UNCHECKED_REASON,
+    UNCHECKED_SKIP_REASON,
     is_version_bump,
     most_conservative,
     route,
     route_all,
     route_feature,
+    unchecked_changes,
 )
 
 CHANGE = "acmepay/2026-11-01/charges-source-renamed"
@@ -127,6 +129,20 @@ def test_no_call_sites_is_skip() -> None:
 
     assert decision.action == "skip"
     assert decision.reasons == ["no affected call sites"]
+
+
+def test_a_change_the_model_did_not_finish_checking_is_not_called_unaffected() -> None:
+    state = RunState(
+        repo=Path("."),
+        events=[_event()],
+        impacts=[ImpactReport(change_id=CHANGE, llm_failed=True)],
+    )
+
+    [decision] = route_all(state, "pr")
+
+    assert decision.action == "skip"
+    assert decision.reasons == [UNCHECKED_SKIP_REASON]
+    assert "did not finish checking" in UNCHECKED_SKIP_REASON
 
 
 def test_report_only_never_exceeds_issue() -> None:
@@ -549,6 +565,26 @@ def test_a_failed_model_check_of_the_bump_itself_does_not_hold_it() -> None:
     [bump] = route_all(state.model_copy(update={"impacts": [own]}), "pr")
 
     assert bump.action == "pr"
+
+
+def test_unchecked_changes_leaves_out_the_version_bump() -> None:
+    state = _bump_state("applied", "applied")
+    failed = [i.model_copy(update={"llm_failed": True}) for i in state.impacts]
+
+    assert unchecked_changes(state) == []
+    assert unchecked_changes(state.model_copy(update={"impacts": failed})) == [CHANGE]
+
+
+def test_a_version_bump_with_no_site_found_is_unchecked_like_any_change() -> None:
+    """No edit and no request to verify then: only the model could have found the version."""
+    state = _bump_state("applied", "applied")
+    own = state.impacts[0].model_copy(update={"llm_failed": True, "call_sites": []})
+    state = state.model_copy(update={"impacts": [own, state.impacts[1]]})
+
+    [bump, _] = route_all(state, "pr")
+
+    assert unchecked_changes(state) == [BUMP]
+    assert (bump.action, bump.reasons) == ("skip", [UNCHECKED_SKIP_REASON])
 
 
 def test_version_bump_never_rises_above_its_own_route() -> None:

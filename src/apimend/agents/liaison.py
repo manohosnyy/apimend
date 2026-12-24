@@ -379,6 +379,17 @@ def _joined(items: Sequence[str]) -> str:
     return f"{', '.join(rest)} and {last}" if rest else last
 
 
+def shown_summary(state: RunState, event: ChangeEvent) -> str:
+    """The summary of `event` for a reader. A bump that starts from several versions ends its
+    summary with "(was `<from_version>`)" (manifest spec §6); the versions the code had go
+    there. The manifest's own text can't change: `change_digest` covers it."""
+    bump = next((t for t in event.transforms if isinstance(t, BumpVersionSpec)), None)
+    if bump is None or not bump.also_from:
+        return event.summary
+    had = _joined([f"`{version}`" for version in _old_versions(state, event)])
+    return event.summary.replace(f"(was `{bump.from_version}`)", f"(was {had})")
+
+
 def _change_section(state: RunState, event: ChangeEvent, decision: Decision) -> list[str]:
     impact = next((r for r in state.impacts if r.change_id == event.change_id), None)
     outcomes: dict[tuple[str, int, int], SiteOutcome] = {}
@@ -391,7 +402,8 @@ def _change_section(state: RunState, event: ChangeEvent, decision: Decision) -> 
     meta = f"**Operation:** `{_code(str(event.operation))}` · **Fixability:** `{event.fixability}`"
     if event.sunset_at:
         meta += f" · **Sunset:** {event.sunset_at.isoformat()}"
-    lines = [f"### `{event.change_id}`", "", _untrusted_block(event.summary.strip()), "", meta, ""]
+    summary = _untrusted_block(shown_summary(state, event).strip())
+    lines = [f"### `{event.change_id}`", "", summary, "", meta, ""]
     lines += [f"**Routing:** {_reasons(decision.reasons)}", ""]
     lines += [f"**Edited by:** {edited_by(list(outcomes.values()))}", ""]
     if needs_admin(event):

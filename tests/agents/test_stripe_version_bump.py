@@ -671,10 +671,25 @@ def test_an_older_version_of_the_starting_release_moves_too(tmp_path: Path, bill
     assert decision.action == "pr"
 
 
-def _intro(state: RunState, decision: Decision) -> str:
+def _body(state: RunState, decision: Decision) -> str:
     decided = state.model_copy(update={"decisions": [decision]})
     [delivery] = asyncio.run(StaticLiaison().compose(decided))
-    return delivery.body.splitlines()[0]
+    return delivery.body
+
+
+def _intro(state: RunState, decision: Decision) -> str:
+    return _body(state, decision).splitlines()[0]
+
+
+def test_the_pr_never_names_a_version_the_code_did_not_have(tmp_path: Path) -> None:
+    """As in the live run of 2026-12-24, whose PR named the version the release starts from."""
+    state, decision = _run(_repo(tmp_path, API_VERSION.replace(OLD, DAHLIA)))
+
+    body = _body(state, decision)
+
+    assert decision.action == "pr"
+    assert f"(was `{DAHLIA}`)" in body
+    assert OLD not in body
 
 
 @pytest.mark.parametrize(

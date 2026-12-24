@@ -6,6 +6,16 @@ All notable changes to apimend are documented here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- **A local `fix` that finds nothing now exits with 1 when the model didn't finish checking every change**, and says "Not fixed". It used to say "nothing to fix" and exit with 0, also when the model never answered. A run without a model, and one whose model finished, still exit with 0.
+
+### Fixed
+
+- When a PR, an issue or the report of a local `fix` moves your code to a new Stripe version, the change's description names the version your code had. It used to name the version the release starts from, such as `2026-08-26.dahlia` for code on `2026-03-25.dahlia`.
+- When the model didn't finish checking some changes, a local `fix` says how many, in its result line and at the top of the report. Before, it said only "Verified" or "Not verified", and you had to find the rest in the report's notes. The Action's job summary no longer says "no affected call sites" for such a change.
+- apimend asks for `pydantic-ai-slim` 2.75.0 or later and `typer` 0.19.0 or later. It allowed 1.0 and 0.12, but doesn't start with such old versions. An install now upgrades them, or is refused if something else pins the old version.
+
 ## [0.6.1] - 2026-12-24
 
 ### Added

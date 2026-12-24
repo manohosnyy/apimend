@@ -4,15 +4,21 @@ from __future__ import annotations
 
 import asyncio
 import json
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
 import pytest
+from pydantic_ai.exceptions import ModelHTTPError
+from pydantic_ai.messages import ModelMessage, ModelResponse, ToolCallPart
+from pydantic_ai.models.function import AgentInfo, FunctionModel
 from typer.testing import CliRunner, Result
 
+from apimend import cli
 from apimend.agents.liaison import StaticLiaison
 from apimend.cli import app
 from apimend.models import Delivery, RunState
+from apimend.orchestrator import stages as stages_module
 from apimend.orchestrator.pipeline import fix as run_pipeline_fix
 from apimend.orchestrator.policy import route_all
 from apimend.registry.loader import load_manifest
@@ -35,6 +41,7 @@ def _fix(
     *,
     manifest: Path = MANIFEST,
     to_spec: Path = NEW_SPEC,
+    more: Sequence[str] = (),
 ) -> Result:
     return runner.invoke(
         app,
@@ -52,6 +59,7 @@ def _fix(
             str(python),
             "--report",
             str(report),
+            *more,
         ],
     )
 
@@ -150,6 +158,168 @@ def test_fix_with_no_affected_sites_does_nothing(tmp_path: Path, sample_python: 
     assert result.exit_code == 0, result.stderr
     assert result.stdout.startswith("No affected call sites; nothing to fix.")
     assert "Nothing to fix" in report.read_text(encoding="utf-8")
+
+
+# --- a model that doesn't finish checking ----------------------------------------------
+
+NOT_CHECKED = "The model did not finish checking 1 change, so an affected call may be missing."
+
+
+def _analyst_down(monkeypatch: pytest.MonkeyPatch, about: str = "") -> list[str]:
+    """The arguments that give `fix` an Analyst model which answers every request about the
+    change `about` (default: about any) with HTTP 404, as NVIDIA did on 2026-12-24, and finds
+    nothing in the others. No other role has a model."""
+
+    def down(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        if about in str(messages):
+            raise ModelHTTPError(status_code=404, model_name="m", body="not found")
+        return ModelResponse(parts=[ToolCallPart(info.output_tools[0].name, {"sites": []})])
+
+    def scripted(config: object, **kwargs: object) -> stages_module.Stages:
+        models = {"analyst": FunctionModel(down)}
+        return stages_module.build_stages(config, **{**kwargs, "models": models})  # type: ignore[arg-type]
+
+    monkeypatch.setattr(cli, "build_stages", scripted)
+    return ["--model", "test:scripted"]
+
+
+@pytest.fixture
+def analyst_down(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    return _analyst_down(monkeypatch)
+
+
+def test_fix_says_which_part_the_model_did_not_check(
+    sample_git_repo: Path, sample_python: Path, tmp_path: Path, analyst_down: list[str]
+) -> None:
+    report = tmp_path / "r.md"
+
+    result = _fix(sample_git_repo, sample_python, report, more=analyst_down)
+
+    assert result.exit_code == 0, result.stderr + result.stdout
+    assert result.stdout.startswith(
+        f"Verified: 4 call sites rewritten in 3 files. {NOT_CHECKED} Branch {BRANCH} ("
+    )
+    text = report.read_text(encoding="utf-8")
+    assert "**Verified**, but the model did not finish checking 1 change" in text
+    assert text.count("LLM analysis stopped: ") == 1
+
+
+def test_a_verified_fix_without_a_branch_says_it_too(
+    sample_git_repo: Path,
+    sample_python: Path,
+    tmp_path: Path,
+    analyst_down: list[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from apimend.errors import SandboxError
+    from apimend.tools import sandbox
+
+    async def failing_commit(*args: object, **kwargs: object) -> str:
+        raise SandboxError("git commit failed: boom")
+
+    monkeypatch.setattr(sandbox, "commit_branch", failing_commit)
+
+    result = _fix(sample_git_repo, sample_python, tmp_path / "r.md", more=analyst_down)
+
+    assert result.exit_code == 1
+    assert result.stdout.startswith(
+        f"Verified, but the branch was not created: git commit failed: boom. {NOT_CHECKED} Report: "
+    )
+
+
+def _small_repo(repo: Path, name: str, text: str) -> Path:
+    repo.mkdir()
+    (repo / name).write_text(text, encoding="utf-8")
+    _git(repo, "init", "-q", "-b", "main")
+    _git(repo, "add", "-A")
+    _git(repo, "-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "-m", "i")
+    return repo
+
+
+@pytest.mark.parametrize(
+    ("code", "why"),
+    [
+        ("X = 1\n", "the model did not finish checking 1 change"),
+        (
+            'from acme_handlers import on_charge\n\nHANDLERS = {"charge.succeeded": on_charge}\n',
+            "1 handler reference could not be followed and the model did not finish checking "
+            "1 change",
+        ),
+    ],
+)
+def test_fix_is_no_all_clear_when_the_model_did_not_finish(
+    tmp_path: Path, sample_python: Path, analyst_down: list[str], code: str, why: str
+) -> None:
+    repo = _small_repo(tmp_path / "small", "app.py", code)
+    report = tmp_path / "r.md"
+
+    result = _fix(repo, sample_python, report, more=analyst_down)
+
+    assert result.exit_code == 1, result.stderr + result.stdout
+    assert result.stdout.startswith(
+        f"Not fixed: no call sites found, but {why}. No branch created. Report: {report}"
+    )
+    assert "**Not fixed**: " in report.read_text(encoding="utf-8")
+    assert _git(repo, "branch", "--list", BRANCH).strip() == ""
+
+
+def test_an_unchecked_version_bump_with_no_site_is_no_all_clear(
+    tmp_path: Path, sample_python: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A release's bump is its last change, so it is the one a time limit hits."""
+    more = _analyst_down(monkeypatch, about="acmepay/2026-11-01/api-version-bump")
+    repo = _small_repo(tmp_path / "small", "app.py", "X = 1\n")
+    report = tmp_path / "r.md"
+
+    result = _fix(repo, sample_python, report, manifest=STAR_BUMP, more=more)
+
+    assert report.read_text(encoding="utf-8").count("LLM analysis stopped: ") == 1
+    assert result.exit_code == 1, result.stderr + result.stdout
+    assert result.stdout.startswith(
+        "Not fixed: no call sites found, but the model did not finish checking 1 change."
+    )
+
+
+def test_a_fix_that_is_not_verified_says_it_too(
+    sample_git_repo: Path, sample_python: Path, tmp_path: Path, analyst_down: list[str]
+) -> None:
+    manifest = tmp_path / "wrong.yaml"
+    manifest.write_text(
+        MANIFEST.read_text().replace(
+            "rename_field: { from: /source, to: /payment_method }",
+            "rename_field: { from: /source, to: /payment_methods }",
+        ),
+        encoding="utf-8",
+    )
+
+    result = _fix(
+        sample_git_repo, sample_python, tmp_path / "r.md", manifest=manifest, more=analyst_down
+    )
+
+    assert result.exit_code == 1
+    assert result.stdout.startswith(
+        f"Not verified: contract. {NOT_CHECKED} No branch created. Report: "
+    )
+
+
+def test_a_fix_with_nothing_to_rewrite_says_it_too(
+    tmp_path: Path, sample_python: Path, analyst_down: list[str]
+) -> None:
+    """The bump's site is a call that sends no version: nothing to move."""
+    code = (
+        "import requests\n\n\ndef charge(cid):\n"
+        '    return requests.get(f"https://api.acmepay.example/v1/charges/{cid}", timeout=5)\n'
+    )
+    repo = _small_repo(tmp_path / "small", "app.py", code)
+
+    result = _fix(repo, sample_python, tmp_path / "r.md", manifest=STAR_BUMP, more=analyst_down)
+
+    assert result.exit_code == 1, result.stderr + result.stdout
+    assert result.stdout.startswith(
+        "Not fixed: no call site could be rewritten automatically. The model did not finish "
+        "checking "
+    ), result.stdout
+    assert "so an affected call may be missing. No branch created. Report: " in result.stdout
 
 
 def _spy_python(tmp_path: Path, real: Path) -> tuple[Path, Path]:

@@ -570,6 +570,10 @@ limit or choose a faster model. That helps later changes only: apimend doesn't t
 once it has an issue or a PR, even a closed one, so fix those by hand. apimend before 0.6.1 refuses
 a config that has this key.
 
+A local `fix` says how many changes the model didn't finish checking, whatever stopped it: the time,
+the cost limit or an error. If it found nothing to fix either, it says "Not fixed" and exits with 1,
+because a call may be missing.
+
 To see where a run is, look for `model.asked` in the Action's log: there is one line each time a
 role starts on a change, with the minutes left. Locally, `apimend --log-level info fix …` prints the
 same lines.

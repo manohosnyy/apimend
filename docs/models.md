@@ -47,11 +47,13 @@ use them on code you are allowed to share. For private code, use a paid key with
 ### Limits of the free tiers
 
 - **There is no tested backup for the Fixer.** `nemotron-3-ultra-550b-a55b` is the only model that
-  has passed the fix suite and is still served. No model from another provider has been measured on
-  the whole suite, so while NVIDIA is down, no supported model can fix `assisted` changes.
+  has passed the fix suite and that NVIDIA still lists. No model from another provider has been
+  measured on the whole suite, so while NVIDIA is down, no supported model can fix `assisted`
+  changes.
 - **NVIDIA: the Fixer model can be down or slow.** On 2026-12-20 every request to it, however small,
   returned HTTP 400 (`DEGRADED function cannot be invoked`). On 2026-12-23 it answered again: one
-  request for 20 tokens took 56 seconds, and in a real run each request took about 75. A run stops
+  request for 20 tokens took 56 seconds, and in a real run each request took about 75. On 2026-12-24
+  all 17 requests of a run returned HTTP 404, though NVIDIA still listed the model. A run stops
   waiting after 30 minutes by default (`budget.max_llm_minutes_per_run`).
 - **Groq: 100 requests a day** for `gpt-oss-120b` on our free key, checked on 2026-12-20. Two scans
   and two runs of one small example with that model for every role used them up.

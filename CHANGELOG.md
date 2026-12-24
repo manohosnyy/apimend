@@ -6,6 +6,8 @@ All notable changes to apimend are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.6.1] - 2026-12-24
+
 ### Added
 
 - `budget.max_llm_minutes_per_run` in `.apimend.yml`: how long one run waits for model answers, 30 minutes by default. When the time is up, apimend asks no model again and finishes with what it has. A PR that moves a version is then a draft that names the changes the model didn't finish checking. Before, only `max_llm_cost_per_run` stopped a run, and it can't stop a model whose price isn't known: one run on a slow free tier was cancelled after two hours. apimend before 0.6.1 refuses a config that has this key.
@@ -15,6 +17,8 @@ All notable changes to apimend are documented here. The format follows
 
 - **A run that waits more than 30 minutes for models now stops asking them.** If your runs take longer, set `budget.max_llm_minutes_per_run` higher when you upgrade: a change that becomes an issue because the time was up isn't tried again later.
 - When `max_llm_cost_per_run` or the new limit stops a `/apimend fix`, the reply names the setting to raise. Before, most words of the reason were masked.
+- The example workflows and the README pin `manohosnyy/apimend@v0.6.1`.
+- `docs/models.md` says that Nemotron Ultra, the only supported Fixer model, was down again on 2026-12-24: NVIDIA answered all 17 requests of a run with HTTP 404.
 
 ### Fixed
 
@@ -195,7 +199,8 @@ First public release.
 
 - Breaking: the Action moved from `action/` to the repository root (`uses: manohosnyy/apimend@...`). Existing SHA pins to `.../action@<sha>` keep working, but `uses: manohosnyy/apimend/action@main` no longer resolves.
 
-[Unreleased]: https://github.com/manohosnyy/apimend/compare/v0.6.0...HEAD
+[Unreleased]: https://github.com/manohosnyy/apimend/compare/v0.6.1...HEAD
+[0.6.1]: https://github.com/manohosnyy/apimend/compare/v0.6.0...v0.6.1
 [0.6.0]: https://github.com/manohosnyy/apimend/compare/v0.5.4...v0.6.0
 [0.5.4]: https://github.com/manohosnyy/apimend/compare/v0.5.3...v0.5.4
 [0.5.3]: https://github.com/manohosnyy/apimend/compare/v0.5.2...v0.5.3

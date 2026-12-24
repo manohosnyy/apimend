@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import re
 
+from apimend.agents.liaison import shown_summary
 from apimend.agents.repo_tools import sanitize
 from apimend.models import CheckResult, MigrationPlan, RunState, SiteOutcome, WritePlan
 from apimend.orchestrator.github_run import RunResult
@@ -76,7 +77,7 @@ def _change_section(result: FixResult, plan: MigrationPlan) -> list[str]:
         meta = f"{event.operation} · fixability `{event.fixability}`"
         if event.sunset_at:
             meta += f" · sunset {event.sunset_at.isoformat()}"
-        lines += [event.summary, "", meta, ""]
+        lines += [shown_summary(result.state, event), "", meta, ""]
         if event.guidance:
             lines += [f"> {event.guidance.strip()}", ""]
     lines += [f"Strategy: `{plan.strategy}` ({_cell(plan.reason)})", ""]

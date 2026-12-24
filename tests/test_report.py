@@ -5,6 +5,7 @@ from datetime import date
 from pathlib import Path
 
 from apimend.models import (
+    BumpVersionSpec,
     CallSite,
     ChangeEvent,
     CheckResult,
@@ -123,6 +124,25 @@ def test_report_for_verified_run() -> None:
     assert "| tests | passed | 11 passed |" in report
     assert "| contract | passed | c |" in report
     assert "```diff\n" + DIFF in report
+
+
+def test_report_names_the_version_the_code_had() -> None:
+    result = _result()
+    [event], [impact] = result.state.events, result.state.impacts
+    bump = BumpVersionSpec(
+        header="Acme-Version",
+        from_version="2026-05-01",
+        to_version="2026-11-01",
+        also_from=("2026-03-01",),
+    )
+    summary = "Send `Acme-Version: 2026-11-01` (was `2026-05-01`)."
+    event = event.model_copy(update={"summary": summary, "transforms": [bump]})
+    impact = impact.model_copy(update={"code_versions": ["2026-03-01"]})
+    state = result.state.model_copy(update={"events": [event], "impacts": [impact]})
+
+    report = render_report(replace(result, state=state))
+
+    assert "Send `Acme-Version: 2026-11-01` (was `2026-03-01`).\n" in report
 
 
 def test_report_for_unverified_run_says_no_branch() -> None:

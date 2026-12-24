@@ -6,6 +6,10 @@ All notable changes to apimend are documented here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- The PR or issue for a Stripe version update names the version your code had in the change's description too, as its first sentence already did, and so does the report of a local `fix`. The description used to name the version the release starts from, such as `2026-08-26.dahlia` for code on `2026-03-25.dahlia`.
+
 ## [0.6.1] - 2026-12-24
 
 ### Added

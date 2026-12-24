@@ -666,6 +666,68 @@ def test_pr_intro_names_the_version_the_code_had(code_versions: list[str], named
     assert pr.body.startswith(f"Migrates 1 change from acmepay API {named} to 2026-11-01. ")
 
 
+def _bumped(summary: str, code_versions: list[str]) -> RunState:
+    """A version bump that starts from three versions, in code that sends `code_versions`."""
+    state = _with_transforms(
+        BumpVersionSpec(
+            header="Acme-Version",
+            from_version="2026-05-01",
+            to_version="2026-11-01",
+            also_from=("2026-03-01", "2026-04-01"),
+        ),
+    )
+    [event], [report] = state.events, state.impacts
+    return state.model_copy(
+        update={
+            "events": [event.model_copy(update={"summary": summary})],
+            "impacts": [report.model_copy(update={"code_versions": code_versions})],
+        }
+    )
+
+
+BUMP_SUMMARY = (
+    "Send `Acme-Version: 2026-11-01`, the version this release's fixes are written\n"
+    "for (was `2026-05-01`)."
+)
+
+
+@pytest.mark.parametrize(
+    ("code_versions", "was"),
+    [
+        (["2026-03-01"], "(was `2026-03-01`)"),
+        (["2026-03-01", "2026-05-01"], "(was `2026-03-01` and `2026-05-01`)"),
+        ([], "(was `2026-05-01`)"),  # not known: the manifest's own text
+    ],
+)
+def test_a_bumps_summary_names_the_versions_the_code_had(
+    code_versions: list[str], was: str
+) -> None:
+    (pr,) = _compose(_bumped(BUMP_SUMMARY, code_versions))
+
+    assert f"for {was}.\n" in pr.body
+    assert pr.body.count("(was ") == 1
+
+
+def test_only_the_was_phrase_of_a_summary_is_corrected() -> None:
+    rest = " Requests pinned to `2026-05-01` stop working."
+
+    (pr,) = _compose(_bumped(BUMP_SUMMARY + rest, ["2026-03-01"]))
+
+    assert f"for (was `2026-03-01`).{rest}\n" in pr.body
+
+
+def test_a_bump_that_starts_from_one_version_keeps_its_summary() -> None:
+    state = _bumped(BUMP_SUMMARY, ["2026-03-01"])
+    [event] = state.events
+    one = BumpVersionSpec(header="Acme-Version", from_version="2026-05-01", to_version="2026-11-01")
+
+    (pr,) = _compose(
+        state.model_copy(update={"events": [event.model_copy(update={"transforms": [one]})]})
+    )
+
+    assert "for (was `2026-05-01`).\n" in pr.body
+
+
 def _sending(versions: list[str], moved: dict[str, list[str]] | None = None) -> RunState:
     """A run whose version bump found `versions` in the code, and moved `moved`."""
     state = _with_transforms(

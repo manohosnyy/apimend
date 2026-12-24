@@ -15,6 +15,7 @@ from apimend.registry.schema import (
     AddRequiredField,
     AddRequiredFieldTransform,
     Adoption,
+    BumpVersionTransform,
     Change,
     ChangeDefault,
     ChangeDefaultTransform,
@@ -717,6 +718,22 @@ def test_another_providers_release_is_not_skipped(manifest: Manifest) -> None:
     )
 
     assert release_problems(_also_from(manifest, "2026-03-01"), [other]) == []
+
+
+def test_a_bump_from_several_versions_says_was_from_version() -> None:
+    """The Liaison puts the versions the code had there; without the phrase, a PR would name
+    a version the code may never have had."""
+    manifests = [load_manifest(path) for path in sorted(PROVIDERS.rglob("*.yaml"))]
+    summaries = {
+        change.id: (change.summary, f"(was `{m.release.from_version}`)")
+        for m in manifests
+        if m.release.also_from
+        for change in m.changes
+        if any(isinstance(t, BumpVersionTransform) for t in change.migration.transforms)
+    }
+
+    assert len(summaries) >= 3
+    assert [i for i, (summary, was) in summaries.items() if summary.count(was) != 1] == []
 
 
 # --- default_version -------------------------------------------------------------------

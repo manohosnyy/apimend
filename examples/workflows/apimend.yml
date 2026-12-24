@@ -40,7 +40,7 @@ jobs:
         run: uv sync --locked
       # Third-party actions are pinned to commit SHAs; let Dependabot or Renovate update
       # the pins. Pin apimend to a release tag, or better its commit SHA.
-      - uses: manohosnyy/apimend@v0.6.1
+      - uses: manohosnyy/apimend@v0.6.2
         with:
           command: prepare
           # A bundled manifest id (see `apimend registry list`). The others:
@@ -74,7 +74,7 @@ jobs:
       # Give publish the same manifest as prepare, and the same working-directory and config
       # inputs if you set any. Paths are relative to the repository root (checked out at the
       # workspace root). Publish refuses a plan that names a different manifest.
-      - uses: manohosnyy/apimend@v0.6.1
+      - uses: manohosnyy/apimend@v0.6.2
         with:
           command: publish
           manifest: stripe/stripe-2026-09-30.endive

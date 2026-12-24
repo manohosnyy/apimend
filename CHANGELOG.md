@@ -6,9 +6,12 @@ All notable changes to apimend are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.6.2] - 2026-12-24
+
 ### Changed
 
 - **A local `fix` that finds nothing now exits with 1 when the model didn't finish checking every change**, and says "Not fixed". It used to say "nothing to fix" and exit with 0, also when the model never answered. A run without a model, and one whose model finished, still exit with 0.
+- The example workflows and the README pin `manohosnyy/apimend@v0.6.2`.
 
 ### Fixed
 
@@ -209,7 +212,8 @@ First public release.
 
 - Breaking: the Action moved from `action/` to the repository root (`uses: manohosnyy/apimend@...`). Existing SHA pins to `.../action@<sha>` keep working, but `uses: manohosnyy/apimend/action@main` no longer resolves.
 
-[Unreleased]: https://github.com/manohosnyy/apimend/compare/v0.6.1...HEAD
+[Unreleased]: https://github.com/manohosnyy/apimend/compare/v0.6.2...HEAD
+[0.6.2]: https://github.com/manohosnyy/apimend/compare/v0.6.1...v0.6.2
 [0.6.1]: https://github.com/manohosnyy/apimend/compare/v0.6.0...v0.6.1
 [0.6.0]: https://github.com/manohosnyy/apimend/compare/v0.5.4...v0.6.0
 [0.5.4]: https://github.com/manohosnyy/apimend/compare/v0.5.3...v0.5.4

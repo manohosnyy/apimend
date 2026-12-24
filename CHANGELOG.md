@@ -6,9 +6,14 @@ All notable changes to apimend are documented here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- **A local `fix` that finds nothing now exits with 1 when the model didn't finish checking every change**, and says "Not fixed". It used to say "nothing to fix" and exit with 0, also when the model never answered. A run without a model, and one whose model finished, still exit with 0.
+
 ### Fixed
 
 - The PR or issue for a Stripe version update names the version your code had in the change's description too, as its first sentence already did, and so does the report of a local `fix`. The description used to name the version the release starts from, such as `2026-08-26.dahlia` for code on `2026-03-25.dahlia`.
+- When the model didn't finish checking some changes, a local `fix` says how many, on its last line and at the top of the report. Before, it said only "Verified", and you had to find the reason in the report's notes. The Action's job summary no longer says "no affected call sites" for such a change.
 
 ## [0.6.1] - 2026-12-24
 

@@ -10,7 +10,7 @@ from apimend.agents.repo_tools import sanitize
 from apimend.models import CheckResult, MigrationPlan, RunState, SiteOutcome, WritePlan
 from apimend.orchestrator.github_run import RunResult
 from apimend.orchestrator.pipeline import FixResult
-from apimend.orchestrator.policy import unfollowed_in
+from apimend.orchestrator.policy import unchecked_changes, unfollowed_in
 from apimend.tools.memory_text import WORD_JOINER
 
 _ENTITIES = {"&": "&amp;", "<": "&lt;", ">": "&gt;"}
@@ -49,18 +49,32 @@ def _cell(text: str) -> str:
     return text.replace("|", "\\|").replace("\n", " ")
 
 
+def unfinished_check(state: RunState) -> str:
+    """`the model did not finish checking 2 changes`, or nothing when it did."""
+    n = len(unchecked_changes(state))
+    return f"the model did not finish checking {n} change{'' if n == 1 else 's'}" if n else ""
+
+
+def not_an_all_clear(state: RunState, handlers: str) -> str:
+    """Why finding no call site proves nothing in this run, or nothing when it does.
+    `handlers`: how to name the handler references that could not be followed."""
+    unfollowed = f"{handlers} could not be followed" if unfollowed_in(state) else ""
+    return " and ".join(reason for reason in (unfollowed, unfinished_check(state)) if reason)
+
+
 def _verdict(result: FixResult) -> str:
     state = result.state
     if not state.plans:
-        if unfollowed_in(state):
-            return (
-                "**Not fixed**: no call sites found, but some handler references could not"
-                " be followed; see the notes."
-            )
+        if why := not_an_all_clear(state, "some handler references"):
+            return f"**Not fixed**: no call sites found, but {why}; see the notes."
         return "Nothing to fix: no affected call sites."
     if state.verification is None:
         return "**Not verified**: no call site could be rewritten automatically."
-    return "**Verified**" if state.verification.passed else "**Not verified**"
+    if not state.verification.passed:
+        return "**Not verified**"
+    if unfinished := unfinished_check(state):
+        return f"**Verified**, but {unfinished}, so an affected call may be missing; see the notes."
+    return "**Verified**"
 
 
 def _change_section(result: FixResult, plan: MigrationPlan) -> list[str]:

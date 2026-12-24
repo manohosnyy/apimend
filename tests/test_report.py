@@ -22,6 +22,7 @@ from apimend.models import (
     SiteOutcome,
     Stage,
     VerificationReport,
+    WebhookRef,
 )
 from apimend.orchestrator.github_run import RunResult
 from apimend.orchestrator.pipeline import FixResult
@@ -150,6 +151,71 @@ def test_report_for_unverified_run_says_no_branch() -> None:
 
     assert "**Not verified**" in report
     assert "No branch created." in report
+
+
+def _unchecked(result: FixResult, *others: str) -> FixResult:
+    """`result` where the model stopped on its change, and on `others` with no site."""
+    [impact] = result.state.impacts
+    stopped = [
+        impact.model_copy(update={"llm_failed": True}),
+        *(ImpactReport(change_id=other, llm_failed=True) for other in others),
+    ]
+    return replace(result, state=result.state.model_copy(update={"impacts": stopped}))
+
+
+def _nothing_found(result: FixResult) -> FixResult:
+    """`result` when no change had a call site."""
+    impacts = [i.model_copy(update={"call_sites": []}) for i in result.state.impacts]
+    update = {"impacts": impacts, "plans": [], "patch": None, "verification": None}
+    return replace(result, state=result.state.model_copy(update=update), branch=None, commit=None)
+
+
+def test_a_verified_report_says_what_the_model_did_not_check() -> None:
+    one = render_report(_unchecked(_result()))
+    two = render_report(_unchecked(_result(), "acmepay/2026-11-01/other"))
+
+    assert one.splitlines()[2] == (
+        "**Verified**, but the model did not finish checking 1 change, so an affected call may "
+        "be missing; see the notes."
+    )
+    assert "did not finish checking 2 changes, so" in two.splitlines()[2]
+    assert render_report(_result()).splitlines()[2] == "**Verified**"
+
+
+def test_nothing_found_is_not_an_all_clear_when_the_model_did_not_finish() -> None:
+    unchecked = render_report(_nothing_found(_unchecked(_result())))
+    checked = render_report(_nothing_found(_result()))
+
+    assert unchecked.splitlines()[2] == (
+        "**Not fixed**: no call sites found, but the model did not finish checking 1 change; "
+        "see the notes."
+    )
+    assert checked.splitlines()[2] == "Nothing to fix: no affected call sites."
+
+
+def test_nothing_found_names_both_reasons_why_it_is_not_an_all_clear() -> None:
+    hook = "acmepay/2026-11-01/hook"
+    result = _nothing_found(_unchecked(_result(), "acmepay/2026-11-01/other"))
+    [event] = result.state.events
+    webhook = event.model_copy(
+        update={"change_id": hook, "operation": WebhookRef(event="charge.succeeded")}
+    )
+    impacts = [*result.state.impacts, ImpactReport(change_id=hook, notes=["a.py:3: imported"])]
+    state = result.state.model_copy(update={"events": [event, webhook], "impacts": impacts})
+
+    both = render_report(replace(result, state=state))
+    handlers = render_report(
+        replace(result, state=state.model_copy(update={"impacts": impacts[-1:]}))
+    )
+
+    assert both.splitlines()[2] == (
+        "**Not fixed**: no call sites found, but some handler references could not be followed "
+        "and the model did not finish checking 2 changes; see the notes."
+    )
+    assert handlers.splitlines()[2] == (
+        "**Not fixed**: no call sites found, but some handler references could not be followed; "
+        "see the notes."
+    )
 
 
 def test_report_omits_diff_when_secret_guard_failed() -> None:

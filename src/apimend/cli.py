@@ -66,7 +66,13 @@ from apimend.registry.loader import (
 )
 from apimend.registry.schema import Manifest
 from apimend.registry.sdk_pins import load_sdk_pins
-from apimend.report import render_opened, render_report, render_summary
+from apimend.report import (
+    not_an_all_clear,
+    render_opened,
+    render_report,
+    render_summary,
+    unfinished_check,
+)
 from apimend.tools import sandbox
 from apimend.tools.checks import find_python
 from apimend.tools.github import GitHubClient
@@ -405,12 +411,10 @@ def _plural(n: int, word: str) -> str:
 def _fix_summary(result: FixResult, report: Path) -> tuple[str, int]:
     state = result.state
     if not state.plans:
-        unfollowed = unfollowed_in(state)
-        if unfollowed:  # not an all-clear: a person checks what the resolver couldn't
+        handlers = _plural(len(unfollowed_in(state)), "handler reference")
+        if why := not_an_all_clear(state, handlers):  # a person has to look
             return (
-                "Not fixed: no call sites found, but "
-                f"{_plural(len(unfollowed), 'handler reference')} could not be followed. "
-                f"No branch created. Report: {report}",
+                f"Not fixed: no call sites found, but {why}. No branch created. Report: {report}",
                 1,
             )
         return f"No affected call sites; nothing to fix. Report: {report}", 0
@@ -423,9 +427,12 @@ def _fix_summary(result: FixResult, report: Path) -> tuple[str, int]:
     outcomes = state.patch.outcomes
     applied = sum(o.status == "applied" for o in outcomes)
     manual = sum(o.status == "unresolved" for o in outcomes)
+    unfinished = unfinished_check(state).capitalize()
+    missing = f" {unfinished}, so an affected call may be missing." if unfinished else ""
     if state.verification.passed and result.commit_error:
         return (
-            f"Verified, but the branch was not created: {result.commit_error}. Report: {report}",
+            f"Verified, but the branch was not created: {result.commit_error}.{missing} "
+            f"Report: {report}",
             1,
         )
     if not state.verification.passed or result.branch is None or result.commit is None:
@@ -441,7 +448,7 @@ def _fix_summary(result: FixResult, report: Path) -> tuple[str, int]:
     )
     if manual:
         line += f" {_plural(manual, 'call site')} need a manual fix."
-    line += f" Branch {result.branch} ({result.commit[:12]}). Report: {report}"
+    line += f"{missing} Branch {result.branch} ({result.commit[:12]}). Report: {report}"
     return line, 0
 
 

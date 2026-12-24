@@ -7,7 +7,8 @@ manifest's trust tier, the Verifier's result for that change, and the repo's
 A change with no call sites is `skip`, unless it is a webhook change whose analysis
 left notes: handler references the resolver saw but could not follow (an imported
 table value, a lambda). That is not an all-clear, so it goes to a person as an
-`issue` (still capped by `autonomy`).
+`issue` (still capped by `autonomy`). A change the model didn't finish checking
+(`unchecked_changes`) stays `skip`, but its reason says so.
 
 A release-wide version bump (`is_version_bump`) is routed after the rest: `skip` when
 the code pins no version, and at most a draft PR, naming what is left, while any other
@@ -137,9 +138,11 @@ def route(
     llm_found: bool = False,
     unfollowed: Sequence[str] = (),
     assumed: str | None = None,
+    unchecked: bool = False,
 ) -> Decision:
     """The action for one change and the reasons that bound it. `unfollowed`: the
-    change's `unfollowed_notes`. `assumed`: the release's `assumed_version`."""
+    change's `unfollowed_notes`. `assumed`: the release's `assumed_version`.
+    `unchecked`: it is one of the run's `unchecked_changes`."""
     if call_sites == 0 and unfollowed:
         n = len(unfollowed)
         noun = "handler reference" if n == 1 else "handler references"
@@ -149,9 +152,8 @@ def route(
         ]
         return _decision(event, caps)
     if call_sites == 0:
-        return Decision(
-            change_id=event.change_id, action="skip", reasons=["no affected call sites"]
-        )
+        reason = UNCHECKED_SKIP_REASON if unchecked else "no affected call sites"
+        return Decision(change_id=event.change_id, action="skip", reasons=[reason])
     kind_cap = _kind_cap(event)
     caps: list[tuple[Action, str]] = [
         _fixability_cap(event),
@@ -219,6 +221,15 @@ def is_version_bump(event: ChangeEvent) -> bool:
     )
 
 
+def unchecked_changes(state: RunState) -> list[str]:
+    """The changes whose model check stopped before it finished, in run order: a call they
+    break may be missing. A version bump doesn't count: its edit is a search for the old
+    version, and the Verifier checks the requests."""
+    bumps = {e.change_id for e in state.events if is_version_bump(e)}
+    return [i.change_id for i in state.impacts if i.llm_failed and i.change_id not in bumps]
+
+
+UNCHECKED_SKIP_REASON = "no call sites found, but the model did not finish checking this change"
 NO_PIN_REASON = "the code doesn't pin the version this release starts from: nothing to bump"
 UNSENT_BUMP_REASON = (
     "version bump: no test request sent the new version, so only the source was checked"
@@ -268,7 +279,7 @@ def _version_bump_decisions(
             for d in decisions
         ]
     unscanned = {i.change_id: i.unscanned_calls for i in state.impacts}
-    unchecked = [i.change_id for i in state.impacts if i.llm_failed and i.change_id not in bumps]
+    unchecked = unchecked_changes(state)
     from_source = state.verification.bumps_from_source if state.verification else []
     routed: list[Decision] = []
     for decision in decisions:
@@ -311,6 +322,7 @@ def route_all(
     }
     # The fixes of a release are for its new version, so what holds for one holds for all.
     assumed = next((i.assumed_version for i in state.impacts if i.assumed_version), None)
+    unchecked = unchecked_changes(state)
     decisions = [
         route(
             event,
@@ -321,6 +333,7 @@ def route_all(
             llm_found=event.change_id in llm_found,
             unfollowed=unfollowed_notes(event, impacts.get(event.change_id)),
             assumed=assumed,
+            unchecked=event.change_id in unchecked,
         )
         for event in state.events
     ]

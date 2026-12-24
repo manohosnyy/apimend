@@ -111,3 +111,9 @@ jobs:
       - name: Smoke-test the wheel
         shell: bash
         run: uv run --isolated --no-project --with dist/*.whl apimend registry list | grep -F github/github-2026-03-10
+      - name: Start with the lowest versions we allow
+        shell: bash
+        run: |
+          uv venv "$RUNNER_TEMP/lowest"
+          uv pip install --python "$RUNNER_TEMP/lowest" --resolution lowest-direct .
+          "$RUNNER_TEMP/lowest/bin/apimend" registry list | grep -F github/github-2026-03-10
